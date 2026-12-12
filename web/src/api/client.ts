@@ -2,19 +2,23 @@ import type * as A from './types/activity'
 import type * as T from './types/api'
 import type { Fact } from './types/memory'
 import type { CheckResult, Provider } from './types/providers'
+import type { LinkStatus as OutputLink, Output } from './types/outputs'
 import type { Chat, Source } from './types/sources'
 import type { Context, Task } from './types/tasks'
 
-export type { Chat, CheckResult, Context, Fact, Provider, Source, Task }
+export type { Chat, CheckResult, Context, Fact, Output, OutputLink, Provider, Source, Task }
 export type ActivityEntry = A.Entry
 export type Proposals = A.Proposals
 
 export class ApiError extends Error {
   readonly status: number
+  // step is where a source's sign-in stands after a rejected answer.
+  readonly step?: string
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, step?: string) {
     super(message)
     this.status = status
+    this.step = step
   }
 }
 
@@ -32,8 +36,8 @@ async function request<R = void>(method: string, path: string, body?: unknown, s
     }),
   )
   if (!response.ok) {
-    const detail = (await response.json().catch(() => null)) as T.ErrorResponse | null
-    throw new ApiError(response.status, detail?.error ?? response.statusText)
+    const detail = (await response.json().catch(() => null)) as (T.ErrorResponse & Partial<T.LinkError>) | null
+    throw new ApiError(response.status, detail?.error ?? response.statusText, detail?.step)
   }
   return (response.status === 204 ? undefined : await response.json()) as R
 }
@@ -71,8 +75,17 @@ export const api = {
   sourceChats: (id: number, signal?: AbortSignal) => request<T.ChatList>('GET', `/api/sources/${id}/chats`, undefined, signal),
   setSourceFilter: (id: number, body: T.SetFilterRequest) => request<Source>('PUT', `/api/sources/${id}/filter`, body),
   connectSource: (id: number) => request<T.ConnectResponse>('POST', `/api/sources/${id}/connect`),
+  linkStatus: (id: number, signal?: AbortSignal) => request<T.LinkStatus>('GET', `/api/sources/${id}/link`, undefined, signal),
+  submitLink: (id: number, body: T.LinkRequest) => request<T.LinkStatus>('POST', `/api/sources/${id}/link`, body),
   disconnectSource: (id: number) => request<Source>('POST', `/api/sources/${id}/disconnect`),
   syncSource: (id: number) => request<T.SyncResponse>('POST', `/api/sources/${id}/sync`),
+
+  listOutputs: (signal?: AbortSignal) => request<T.OutputList>('GET', '/api/outputs', undefined, signal),
+  createOutput: (body: T.CreateOutputRequest) => request<Output>('POST', '/api/outputs', body),
+  updateOutput: (id: number, body: T.UpdateOutputRequest) => request<Output>('PATCH', `/api/outputs/${id}`, body),
+  deleteOutput: (id: number) => request('DELETE', `/api/outputs/${id}`),
+  outputLink: (id: number, signal?: AbortSignal) => request<OutputLink>('GET', `/api/outputs/${id}/link`, undefined, signal),
+  sendOutput: (id: number) => request('POST', `/api/outputs/${id}/send`),
 
   activity: (limit: number, signal?: AbortSignal) => request<T.ActivityList>('GET', `/api/activity?limit=${limit}`, undefined, signal),
   stats: (days: number, signal?: AbortSignal) => request<Proposals>('GET', `/api/stats?days=${days}`, undefined, signal),

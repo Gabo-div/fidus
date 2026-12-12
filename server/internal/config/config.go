@@ -21,10 +21,17 @@ type Config struct {
 	GoogleClientID     string
 	GoogleClientSecret string
 	SyncInterval       time.Duration
+	// TelegramAppID and TelegramAppHash identify this app to Telegram (my.telegram.org → API development tools).
+	TelegramAppID   int
+	TelegramAppHash string
 }
 
 func (c Config) GoogleEnabled() bool {
 	return c.PublicURL != "" && c.GoogleClientID != "" && c.GoogleClientSecret != ""
+}
+
+func (c Config) TelegramEnabled() bool {
+	return c.TelegramAppID != 0 && c.TelegramAppHash != ""
 }
 
 func Load(getenv func(string) string) (Config, error) {
@@ -52,6 +59,13 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, errors.New("ASSISTANT_PUBLIC_URL must start with https:// or http://")
 	}
 	c.GoogleClientID, c.GoogleClientSecret = getenv("GOOGLE_CLIENT_ID"), getenv("GOOGLE_CLIENT_SECRET")
+	if id, hash := getenv("TELEGRAM_APP_ID"), getenv("TELEGRAM_APP_HASH"); id != "" || hash != "" {
+		appID, err := strconv.Atoi(id)
+		if err != nil || appID <= 0 || hash == "" {
+			return Config{}, errors.New("TELEGRAM_APP_ID (a number) and TELEGRAM_APP_HASH must be set together")
+		}
+		c.TelegramAppID, c.TelegramAppHash = appID, hash
+	}
 	c.SyncInterval = 10 * time.Minute
 	if raw := getenv("ASSISTANT_SYNC_MINUTES"); raw != "" {
 		minutes, err := strconv.Atoi(raw)

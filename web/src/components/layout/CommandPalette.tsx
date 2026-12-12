@@ -1,4 +1,4 @@
-import { Bot, BookMarked, Cable, LayoutGrid, Plus, Search, SquareKanban, Workflow } from 'lucide-react'
+import { Bot, BookMarked, Cable, LayoutGrid, Plus, Search, Send, SquareKanban, Workflow } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
@@ -43,6 +43,7 @@ function Palette({ onClose }: { onClose: () => void }) {
       { id: 'flow', label: 'Go to Flow', hint: 'Page', icon: <Workflow className="size-4" />, run: go('/flow') },
       { id: 'sources', label: 'Go to Sources', hint: 'Page', icon: <Cable className="size-4" />, run: go('/sources') },
       { id: 'agents', label: 'Go to Agents', hint: 'Page', icon: <Bot className="size-4" />, run: go('/agents') },
+      { id: 'outputs', label: 'Go to Outputs', hint: 'Page', icon: <Send className="size-4" />, run: go('/outputs') },
     ]
     const q = query.trim().toLowerCase()
     const matchedActions = q ? actions.filter((a) => a.label.toLowerCase().includes(q)) : actions

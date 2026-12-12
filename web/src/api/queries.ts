@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { useMemo } from 'react'
-import { api, ApiError, type Fact, type Provider, type Source, type Task } from './client'
+import { api, ApiError, type Fact, type Output, type Provider, type Source, type Task } from './client'
 import type * as T from './types/api'
 
 export const keys = {
@@ -11,6 +11,10 @@ export const keys = {
   providers: ['providers'] as const,
   sources: ['sources'] as const,
   chats: (id: number) => ['sources', id, 'chats'] as const,
+  link: (id: number) => ['sources', id, 'link'] as const,
+  defaultSync: ['default-sync'] as const,
+  outputs: ['outputs'] as const,
+  outputLink: (id: number) => ['outputs', id, 'link'] as const,
   activity: ['activity'] as const,
   stats: (days: number) => ['stats', days] as const,
 }
@@ -202,7 +206,20 @@ export function useCheckProvider() {
 }
 
 export function useSources() {
-  return useQuery({ queryKey: keys.sources, queryFn: async ({ signal }) => (await api.listSources(signal)).sources })
+  const client = useQueryClient()
+  return useQuery({
+    queryKey: keys.sources,
+    queryFn: async ({ signal }) => {
+      const r = await api.listSources(signal)
+      client.setQueryData(keys.defaultSync, r.default_sync_minutes)
+      return r.sources
+    },
+  })
+}
+
+// useDefaultSync is the server's interval for sources without their own; useSources fills it in.
+export function useDefaultSync() {
+  return useQuery<number>({ queryKey: keys.defaultSync, queryFn: () => Promise.reject(new Error('filled by useSources')), enabled: false }).data
 }
 
 export function useCreateSource() {
@@ -217,9 +234,11 @@ export function useUpdateSource() {
     ...optimistic<{ id: number; body: T.UpdateSourceRequest }, Source[]>(keys.sources, (old, v) =>
       old.map((s) => {
         if (s.id !== v.id) return s
-        const next = { ...s, ...v.body } as Source & { clear_provider?: boolean }
+        const next = { ...s, ...v.body } as Source & { clear_provider?: boolean; clear_sync_minutes?: boolean }
         if (v.body.clear_provider) next.provider_id = null
+        if (v.body.clear_sync_minutes) next.sync_minutes = null
         delete next.clear_provider
+        delete next.clear_sync_minutes
         return next
       }),
     )(client),
@@ -254,6 +273,22 @@ export function useConnectSource() {
   return useMutation({ mutationFn: (id: number) => api.connectSource(id) })
 }
 
+// useLinkStatus polls while a WhatsApp QR code is waiting to be scanned; codes rotate every 20 seconds or so.
+export function useLinkStatus(id: number, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.link(id),
+    queryFn: ({ signal }) => api.linkStatus(id, signal),
+    enabled,
+    staleTime: 0,
+    gcTime: 0,
+    refetchInterval: (q) => (q.state.data?.step === 'qr' ? 2000 : false),
+  })
+}
+
+export function useSubmitLink() {
+  return useMutation({ mutationFn: ({ id, value }: { id: number; value: string }) => api.submitLink(id, { value }) })
+}
+
 export function useDisconnectSource() {
   const client = useQueryClient()
   return useMutation({ mutationFn: (id: number) => api.disconnectSource(id), onSettled: refresh(client, keys.sources) })
@@ -281,4 +316,45 @@ export function useAreas() {
     () => [...new Set([...(tasks.data ?? []), ...(facts.data ?? []), ...(sources.data ?? [])].map((x) => x.area).filter(Boolean))],
     [tasks.data, facts.data, sources.data],
   )
+}
+
+export function useOutputs() {
+  return useQuery({ queryKey: keys.outputs, queryFn: async ({ signal }) => (await api.listOutputs(signal)).outputs })
+}
+
+export function useCreateOutput() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: api.createOutput, onSettled: refresh(client, keys.outputs) })
+}
+
+export function useUpdateOutput() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: T.UpdateOutputRequest }) => api.updateOutput(id, body),
+    ...optimistic<{ id: number; body: T.UpdateOutputRequest }, Output[]>(keys.outputs, (old, v) => old.map((o) => (o.id === v.id ? { ...o, ...v.body } : o)))(client),
+  })
+}
+
+export function useDeleteOutput() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: number) => api.deleteOutput(id),
+    ...optimistic<number, Output[]>(keys.outputs, (old, id) => old.filter((o) => o.id !== id))(client),
+  })
+}
+
+export function useSendOutput() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: (id: number) => api.sendOutput(id), onSettled: refresh(client, keys.outputs) })
+}
+
+// useOutputLink polls until the owner presses Start in the bot chat.
+export function useOutputLink(id: number) {
+  return useQuery({
+    queryKey: keys.outputLink(id),
+    queryFn: ({ signal }) => api.outputLink(id, signal),
+    staleTime: 0,
+    gcTime: 0,
+    refetchInterval: (q) => (q.state.data?.status === 'pending' ? 2000 : false),
+  })
 }

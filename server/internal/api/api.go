@@ -13,11 +13,14 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
+	"github.com/Gabo-div/n8n-assistant/server/internal/telegram"
+	"github.com/Gabo-div/n8n-assistant/server/internal/whatsapp"
 )
 
 const maxBodyBytes = 1 << 20
@@ -26,6 +29,21 @@ const maxBodyBytes = 1 << 20
 type GoogleAuth interface {
 	Begin(sourceID int64) string
 	Finish(ctx context.Context, state, code string) (sourceID int64, credentials []byte, account string, err error)
+}
+
+// WhatsAppLink links WhatsApp accounts by QR code.
+type WhatsAppLink interface {
+	Pair(sourceID int64) error
+	Pairing(sourceID int64) whatsapp.Pairing
+	Disconnect(ctx context.Context, sourceID int64) error
+}
+
+// TelegramLink signs in to Telegram accounts with the phone, the code and the 2FA password.
+type TelegramLink interface {
+	Begin(sourceID int64) (telegram.Login, error)
+	Submit(ctx context.Context, sourceID int64, value string) (telegram.Login, error)
+	Login(sourceID int64) telegram.Login
+	Disconnect(ctx context.Context, sourceID int64) error
 }
 
 type Deps struct {
@@ -38,9 +56,13 @@ type Deps struct {
 	Activity      *activity.Store
 	Checker       *providers.Checker
 	Location      *time.Location
+	DefaultSync   time.Duration
 	Box           *secretbox.Box
 	Google        GoogleAuth
+	WhatsApp      WhatsAppLink
+	Telegram      TelegramLink
 	Syncer        *syncer.Syncer
+	Outputs       *outputs.Service
 	Static        fs.FS
 	SecureCookies bool
 }
@@ -93,8 +115,17 @@ func NewHandler(d Deps) http.Handler {
 	private.GET("/sources/:id/chats", h.sourceChats)
 	private.PUT("/sources/:id/filter", h.setSourceFilter)
 	private.POST("/sources/:id/connect", h.connectSource)
+	private.GET("/sources/:id/link", h.linkStatus)
+	private.POST("/sources/:id/link", h.submitLink)
 	private.POST("/sources/:id/disconnect", h.disconnectSource)
 	private.POST("/sources/:id/sync", h.syncSource)
+
+	private.GET("/outputs", h.listOutputs)
+	private.POST("/outputs", h.createOutput)
+	private.PATCH("/outputs/:id", h.updateOutput)
+	private.DELETE("/outputs/:id", h.deleteOutput)
+	private.GET("/outputs/:id/link", h.outputLink)
+	private.POST("/outputs/:id/send", h.sendOutput)
 
 	private.GET("/activity", h.listActivity)
 	private.GET("/stats", h.stats)

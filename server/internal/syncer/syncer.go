@@ -25,6 +25,8 @@ type Batch struct {
 	Messages    []ingest.Message
 	Cursor      string
 	Credentials []byte
+	// Buffered means the messages came from a local buffer, so the read proves nothing about the connection.
+	Buffered bool
 }
 
 type Poller interface {
@@ -51,10 +53,15 @@ type Syncer struct {
 	pollers  map[sources.Kind]Poller
 	mu       sync.Mutex
 	running  map[int64]bool
+	// broke holds sources this syncer marked as failed, so a buffered source can clear its own error
+	// without hiding one its live connection reported.
+	broke  map[int64]bool
+	last   map[int64]time.Time
+	failed map[int64]bool
 }
 
 func New(s *sources.Store, box *secretbox.Box, p *ingest.Pipeline, pollers map[sources.Kind]Poller) *Syncer {
-	return &Syncer{sources: s, box: box, pipeline: p, pollers: pollers, running: map[int64]bool{}}
+	return &Syncer{sources: s, box: box, pipeline: p, pollers: pollers, running: map[int64]bool{}, broke: map[int64]bool{}, last: map[int64]time.Time{}, failed: map[int64]bool{}}
 }
 
 func (s *Syncer) claim(id int64) bool {
@@ -123,44 +130,99 @@ func (s *Syncer) SyncSource(ctx context.Context, id int64) (ingest.Result, error
 	if err := s.sources.SetCursor(ctx, id, batch.Cursor); err != nil {
 		return res, err
 	}
+	s.mu.Lock()
+	broke := s.broke[id]
+	delete(s.broke, id)
+	s.mu.Unlock()
+	if batch.Buffered && !broke {
+		return res, nil
+	}
 	return res, s.sources.Recover(ctx, id)
 }
 
 func (s *Syncer) fail(ctx context.Context, id int64, reason string) error {
+	s.mu.Lock()
+	s.broke[id] = true
+	s.mu.Unlock()
 	if err := s.sources.Fail(ctx, id, reason); err != nil {
 		return err
 	}
 	return errors.New(reason)
 }
 
-// SyncAll reads every enabled, connected source that has a connector, one after another.
-func (s *Syncer) SyncAll(ctx context.Context) {
+func (s *Syncer) eligible(ctx context.Context) []sources.Source {
 	list, err := s.sources.List(ctx)
 	if err != nil {
 		slog.Error("sync: list sources", "err", err)
-		return
+		return nil
 	}
+	var out []sources.Source
 	for _, src := range list {
-		if !src.Enabled || src.Status == sources.StatusDisconnected || s.pollers[src.Kind] == nil {
-			continue
+		if src.Enabled && src.Status != sources.StatusDisconnected && s.pollers[src.Kind] != nil {
+			out = append(out, src)
 		}
-		run, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		res, err := s.SyncSource(run, src.ID)
-		cancel()
-		if err != nil && !errors.Is(err, ErrBusy) {
-			slog.Warn("sync failed", "source", src.ID, "err", err)
-		} else if res.New > 0 {
-			slog.Info("synced", "source", src.ID, "new", res.New, "tasks", res.Tasks, "facts", res.Facts)
-		}
+	}
+	return out
+}
+
+func (s *Syncer) syncLogged(ctx context.Context, id int64) error {
+	run, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	res, err := s.SyncSource(run, id)
+	if err != nil && !errors.Is(err, ErrBusy) {
+		slog.Warn("sync failed", "source", id, "err", err)
+	} else if res.New > 0 {
+		slog.Info("synced", "source", id, "new", res.New, "tasks", res.Tasks, "facts", res.Facts)
+	}
+	return err
+}
+
+// SyncAll reads every enabled, connected source that has a connector, one after another.
+func (s *Syncer) SyncAll(ctx context.Context) {
+	for _, src := range s.eligible(ctx) {
+		s.syncLogged(ctx, src.ID)
 	}
 }
 
-// Run syncs every interval until ctx is cancelled.
-func (s *Syncer) Run(ctx context.Context, interval time.Duration) {
-	ticker := time.NewTicker(interval)
+// retryAfter is the longest a failed read waits before it is tried again.
+const retryAfter = 15 * time.Minute
+
+// SyncDue reads the sources whose own interval, or fallback when they have none, has passed since their last read.
+// A failed read is retried within retryAfter; a source that was busy is tried again on the next call.
+func (s *Syncer) SyncDue(ctx context.Context, now time.Time, fallback time.Duration) {
+	for _, src := range s.eligible(ctx) {
+		every := fallback
+		if src.SyncMinutes != nil {
+			every = time.Duration(*src.SyncMinutes) * time.Minute
+		}
+		s.mu.Lock()
+		last, seen := s.last[src.ID]
+		wait := every
+		if s.failed[src.ID] {
+			wait = min(every, retryAfter)
+		}
+		due := !seen || now.Sub(last) >= wait
+		s.mu.Unlock()
+		if !due {
+			continue
+		}
+		err := s.syncLogged(ctx, src.ID)
+		if errors.Is(err, ErrBusy) {
+			continue
+		}
+		s.mu.Lock()
+		s.last[src.ID] = now
+		s.failed[src.ID] = err != nil
+		s.mu.Unlock()
+	}
+}
+
+// Run checks every minute which sources are due until ctx is cancelled.
+func (s *Syncer) Run(ctx context.Context, fallback time.Duration, now func() time.Time) {
+	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
-		s.SyncAll(ctx)
+		s.SyncDue(ctx, now(), fallback)
 		select {
 		case <-ctx.Done():
 			return

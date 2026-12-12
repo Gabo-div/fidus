@@ -156,3 +156,105 @@ func TestCredentialsAreBoundToTheirSource(t *testing.T) {
 		t.Fatalf("raw %q err %v", raw, err)
 	}
 }
+
+func TestBufferedReadsDoNotClearAConnectionError(t *testing.T) {
+	r := setup(t)
+	ctx := context.Background()
+	r.sources.Fail(ctx, r.src.ID, "logged out")
+	r.poller.batch = Batch{Cursor: "5", Buffered: true}
+	if _, err := r.s.SyncSource(ctx, r.src.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.sources.Get(ctx, r.src.ID)
+	if got.Status != sources.StatusError || got.LastError != "logged out" {
+		t.Fatalf("a buffered read says nothing about the connection: %+v", got)
+	}
+	if cursor, _ := r.sources.Cursor(ctx, r.src.ID); cursor != "5" {
+		t.Fatalf("cursor %q", cursor)
+	}
+}
+
+func TestABufferedSourceRecoversFromItsOwnSyncFailure(t *testing.T) {
+	r := setup(t)
+	ctx := context.Background()
+	r.poller.err = errors.New("agent down")
+	r.s.SyncSource(ctx, r.src.ID)
+	if got, _ := r.sources.Get(ctx, r.src.ID); got.Status != sources.StatusError {
+		t.Fatalf("failure not recorded: %+v", got)
+	}
+	r.poller.err = nil
+	r.poller.batch = Batch{Cursor: "6", Buffered: true}
+	if _, err := r.s.SyncSource(ctx, r.src.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.sources.Get(ctx, r.src.ID); got.Status != sources.StatusConnected || got.LastError != "" {
+		t.Fatalf("an error the sync set must clear once a sync works again: %+v", got)
+	}
+}
+
+func TestSyncDueFollowsEachSourceInterval(t *testing.T) {
+	r := setup(t)
+	ctx := context.Background()
+	five := 5
+	r.sources.Update(ctx, r.src.ID, sources.Patch{SyncMinutes: &five})
+	other, _ := r.sources.Create(ctx, sources.New{Name: "Gmail 2", Kind: sources.KindGmail})
+	sealed, _ := Seal(r.box, other.ID, []byte("token-2"))
+	r.sources.Connect(ctx, other.ID, "two@example.com", sealed)
+	r.sources.Update(ctx, other.ID, sources.Patch{Enabled: ptrTo(true), ProviderID: r.src.ProviderID})
+
+	t0 := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	r.s.SyncDue(ctx, t0, 30*time.Minute)
+	if len(r.poller.calls) != 2 {
+		t.Fatalf("first pass reads every source, got %d", len(r.poller.calls))
+	}
+	r.s.SyncDue(ctx, t0.Add(4*time.Minute), 30*time.Minute)
+	if len(r.poller.calls) != 2 {
+		t.Fatalf("nothing is due yet, got %d", len(r.poller.calls))
+	}
+	r.s.SyncDue(ctx, t0.Add(5*time.Minute), 30*time.Minute)
+	if len(r.poller.calls) != 3 {
+		t.Fatalf("only the 5-minute source is due, got %d", len(r.poller.calls))
+	}
+	r.s.SyncDue(ctx, t0.Add(30*time.Minute), 30*time.Minute)
+	if len(r.poller.calls) != 5 {
+		t.Fatalf("both are due at 30 minutes, got %d", len(r.poller.calls))
+	}
+}
+
+func ptrTo[T any](v T) *T { return &v }
+
+func TestAFailedReadIsRetriedSoonerThanItsInterval(t *testing.T) {
+	r := setup(t)
+	ctx := context.Background()
+	day := 1440
+	r.sources.Update(ctx, r.src.ID, sources.Patch{SyncMinutes: &day})
+	r.poller.err = errors.New("gmail answered 503")
+	t0 := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	r.s.SyncDue(ctx, t0, 30*time.Minute)
+	r.s.SyncDue(ctx, t0.Add(10*time.Minute), 30*time.Minute)
+	if len(r.poller.calls) != 1 {
+		t.Fatalf("not hammered every minute: %d", len(r.poller.calls))
+	}
+	r.poller.err = nil
+	r.s.SyncDue(ctx, t0.Add(15*time.Minute), 30*time.Minute)
+	if len(r.poller.calls) != 2 {
+		t.Fatalf("retried after 15 minutes, not a day: %d", len(r.poller.calls))
+	}
+	r.s.SyncDue(ctx, t0.Add(40*time.Minute), 30*time.Minute)
+	if len(r.poller.calls) != 2 {
+		t.Fatalf("after a success the full interval applies again: %d", len(r.poller.calls))
+	}
+}
+
+func TestABusySourceIsTriedAgainNextMinute(t *testing.T) {
+	r := setup(t)
+	ctx := context.Background()
+	r.s.claim(r.src.ID)
+	t0 := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	r.s.SyncDue(ctx, t0, 30*time.Minute)
+	r.s.release(r.src.ID)
+	r.s.SyncDue(ctx, t0.Add(time.Minute), 30*time.Minute)
+	if len(r.poller.calls) != 1 {
+		t.Fatalf("a busy source must not wait a full interval: %d", len(r.poller.calls))
+	}
+}

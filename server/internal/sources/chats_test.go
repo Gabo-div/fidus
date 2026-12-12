@@ -70,3 +70,39 @@ func TestChatFilterKeepsOnlyKnownChats(t *testing.T) {
 		t.Fatalf("missing source chats: %v", err)
 	}
 }
+
+func TestAllowChatLetsOneChatThroughWhateverTheMode(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	src, _ := s.Create(ctx, New{Name: "WA", Kind: KindWhatsApp})
+	s.UpsertChats(ctx, src.ID, []Chat{{Ref: "a", Name: "Laura", Kind: ChatPerson}, {Ref: "b", Name: "Team", Kind: ChatGroup}})
+
+	s.SetFilter(ctx, src.ID, FilterAllow, nil)
+	if err := s.AllowChat(ctx, src.ID, "a"); err != nil {
+		t.Fatal(err)
+	}
+	chats, _ := s.Chats(ctx, src.ID)
+	if sel := selectedRefs(chats); len(sel) != 1 || sel[0] != "a" {
+		t.Fatalf("allow mode selects it: %v", sel)
+	}
+
+	s.SetFilter(ctx, src.ID, FilterBlock, []string{"b"})
+	s.AllowChat(ctx, src.ID, "b")
+	chats, _ = s.Chats(ctx, src.ID)
+	if sel := selectedRefs(chats); len(sel) != 0 {
+		t.Fatalf("block mode unblocks it: %v", sel)
+	}
+	if err := s.AllowChat(ctx, src.ID, "zzz"); !errors.Is(err, ErrUnknownChat) {
+		t.Fatalf("unknown chat: %v", err)
+	}
+}
+
+func selectedRefs(chats []Chat) []string {
+	var out []string
+	for _, c := range chats {
+		if c.Selected {
+			out = append(out, c.Ref)
+		}
+	}
+	return out
+}

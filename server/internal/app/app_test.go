@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,6 +14,9 @@ import (
 	"go.uber.org/fx/fxtest"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
+	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
+	"github.com/Gabo-div/n8n-assistant/server/internal/telegram"
+	"github.com/Gabo-div/n8n-assistant/server/internal/whatsapp"
 )
 
 func setEnv(t *testing.T) {
@@ -59,5 +64,44 @@ func TestStartupFailsWithoutSecretKey(t *testing.T) {
 	app := fx.New(Core(), fx.NopLogger, fx.Invoke(func(*sql.DB) {}))
 	if app.Err() == nil {
 		t.Fatal("started without a secret key")
+	}
+}
+
+func TestServeRunsTheLiveConnectors(t *testing.T) {
+	setEnv(t)
+	t.Setenv("TELEGRAM_APP_ID", "12345")
+	t.Setenv("TELEGRAM_APP_HASH", "hash")
+	var wa *whatsapp.Manager
+	var tg *telegram.Manager
+	app := fxtest.New(t, Serve(), fx.Populate(&wa, &tg))
+	app.RequireStart()
+	defer app.RequireStop()
+	if wa == nil || tg == nil {
+		t.Fatalf("whatsapp %v telegram %v", wa, tg)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("ASSISTANT_DATA_DIR"), "whatsapp.db")); err != nil {
+		t.Fatalf("whatsapp store: %v", err)
+	}
+}
+
+func TestTelegramIsOffWithoutAppCredentials(t *testing.T) {
+	setEnv(t)
+	var tg *telegram.Manager
+	app := fxtest.New(t, Serve(), fx.Populate(&tg))
+	app.RequireStart()
+	defer app.RequireStop()
+	if tg != nil {
+		t.Fatal("telegram must stay off until TELEGRAM_APP_ID and TELEGRAM_APP_HASH are set")
+	}
+}
+
+func TestServeRunsTheOutputs(t *testing.T) {
+	setEnv(t)
+	var svc *outputs.Service
+	app := fxtest.New(t, Serve(), fx.Populate(&svc))
+	app.RequireStart()
+	defer app.RequireStop()
+	if svc == nil {
+		t.Fatal("outputs service not built")
 	}
 }

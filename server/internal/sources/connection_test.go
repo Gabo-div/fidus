@@ -74,3 +74,19 @@ func TestFailAndDisconnect(t *testing.T) {
 		t.Fatalf("missing: %v", err)
 	}
 }
+
+func TestClearErrorOnlyClearsThatReason(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	src, _ := s.Create(ctx, New{Name: "WA", Kind: KindWhatsApp})
+	s.Connect(ctx, src.ID, "+1", []byte("x"))
+	s.Fail(ctx, src.ID, "agent answered 401")
+	s.ClearError(ctx, src.ID, "logged out")
+	if got, _ := s.Get(ctx, src.ID); got.Status != StatusError {
+		t.Fatalf("another reason must stay: %+v", got)
+	}
+	s.ClearError(ctx, src.ID, "agent answered 401")
+	if got, _ := s.Get(ctx, src.ID); got.Status != StatusConnected || got.LastError != "" {
+		t.Fatalf("same reason clears: %+v", got)
+	}
+}

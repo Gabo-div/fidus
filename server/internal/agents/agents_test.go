@@ -102,3 +102,12 @@ func TestClaudeCodeClientUsesTheRunEndpointWithASchema(t *testing.T) {
 		t.Fatalf("proposal %+v job keys %v", p, job)
 	}
 }
+
+func TestPromptCarriesTheOwnersInstructionsOutsideTheMessages(t *testing.T) {
+	p := Prompt(Request{Today: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC), Source: "Work", Instructions: "Support week: HPC first.",
+		Messages: []Message{{Author: "x", Body: "hi"}}})
+	i, m := strings.Index(p, "Support week: HPC first."), strings.Index(p, "<message")
+	if i < 0 || i > m || !strings.Contains(p, "Instructions from the person") {
+		t.Fatalf("prompt:\n%s", p)
+	}
+}

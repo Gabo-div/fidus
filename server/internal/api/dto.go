@@ -5,6 +5,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
@@ -92,22 +93,29 @@ type UpdateProviderRequest struct {
 
 type SourceList struct {
 	Sources []sources.Source `json:"sources"`
+	// DefaultSyncMinutes applies to sources without their own sync_minutes.
+	DefaultSyncMinutes int `json:"default_sync_minutes"`
 }
 
 type CreateSourceRequest struct {
-	Name       string       `json:"name" binding:"required,max=100"`
-	Kind       sources.Kind `json:"kind" binding:"required,oneof=gmail telegram whatsapp"`
-	Enabled    bool         `json:"enabled,omitempty"`
-	ProviderID *int64       `json:"provider_id,omitempty" binding:"omitempty,min=1"`
-	Area       string       `json:"area,omitempty" binding:"max=100"`
+	Name         string       `json:"name" binding:"required,max=100"`
+	Kind         sources.Kind `json:"kind" binding:"required,oneof=gmail telegram whatsapp"`
+	Enabled      bool         `json:"enabled,omitempty"`
+	ProviderID   *int64       `json:"provider_id,omitempty" binding:"omitempty,min=1"`
+	Area         string       `json:"area,omitempty" binding:"max=100"`
+	SyncMinutes  *int         `json:"sync_minutes,omitempty" binding:"omitempty,min=1,max=1440"`
+	Instructions string       `json:"instructions,omitempty" binding:"max=2000"`
 }
 
 type UpdateSourceRequest struct {
-	Name          *string `json:"name,omitempty" binding:"omitempty,min=1,max=100"`
-	Enabled       *bool   `json:"enabled,omitempty"`
-	ProviderID    *int64  `json:"provider_id,omitempty" binding:"omitempty,min=1"`
-	ClearProvider bool    `json:"clear_provider,omitempty"`
-	Area          *string `json:"area,omitempty" binding:"omitempty,max=100"`
+	Name             *string `json:"name,omitempty" binding:"omitempty,min=1,max=100"`
+	Enabled          *bool   `json:"enabled,omitempty"`
+	ProviderID       *int64  `json:"provider_id,omitempty" binding:"omitempty,min=1"`
+	ClearProvider    bool    `json:"clear_provider,omitempty"`
+	Area             *string `json:"area,omitempty" binding:"omitempty,max=100"`
+	SyncMinutes      *int    `json:"sync_minutes,omitempty" binding:"omitempty,min=1,max=1440"`
+	ClearSyncMinutes bool    `json:"clear_sync_minutes,omitempty"`
+	Instructions     *string `json:"instructions,omitempty" binding:"omitempty,max=2000"`
 }
 
 type TaskDetail struct {
@@ -130,6 +138,43 @@ type SetFilterRequest struct {
 
 type ConnectResponse struct {
 	AuthURL string `json:"auth_url,omitempty"`
+	Step    string `json:"step,omitempty"`
+}
+
+// LinkStatus is where linking a WhatsApp or Telegram source stands.
+type LinkStatus struct {
+	Step    string `json:"step"`
+	QR      string `json:"qr,omitempty"`
+	Hint    string `json:"hint,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// LinkError is a sign-in answer the owner can correct, with the step the sign-in is now at.
+type LinkError struct {
+	Error string `json:"error"`
+	Step  string `json:"step"`
+}
+
+type LinkRequest struct {
+	Value string `json:"value" binding:"required,max=256"`
+}
+
+type OutputList struct {
+	Outputs []outputs.Output `json:"outputs"`
+}
+
+type CreateOutputRequest struct {
+	Name  string   `json:"name" binding:"required,max=100"`
+	Token string   `json:"token" binding:"required,max=200"`
+	Times []string `json:"times" binding:"required,max=8"`
+	Days  []int    `json:"days" binding:"required,max=7"`
+}
+
+type UpdateOutputRequest struct {
+	Name    *string  `json:"name,omitempty" binding:"omitempty,min=1,max=100"`
+	Enabled *bool    `json:"enabled,omitempty"`
+	Times   []string `json:"times,omitempty" binding:"omitempty,max=8"`
+	Days    []int    `json:"days,omitempty" binding:"omitempty,max=7"`
 }
 
 type SyncResponse struct {

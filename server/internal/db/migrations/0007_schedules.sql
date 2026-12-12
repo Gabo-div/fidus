@@ -1,0 +1,2 @@
+ALTER TABLE sources ADD COLUMN sync_minutes INTEGER CHECK (sync_minutes BETWEEN 1 AND 1440);
+ALTER TABLE sources ADD COLUMN instructions TEXT NOT NULL DEFAULT '';

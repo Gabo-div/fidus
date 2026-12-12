@@ -3,10 +3,13 @@ package main
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 	_ "time/tzdata"
 
 	"go.uber.org/fx"
@@ -14,12 +17,17 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/app"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
+	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/notion"
+	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
 )
 
-const usage = `usage: assistant [serve | owner]
+const usage = `usage: assistant [serve | owner | import-notion TASKS_DATA_SOURCE MEMORY_DATA_SOURCE]
 
-  serve    run the web app and API (default)
-  owner    create or replace the owner account and its authenticator secret`
+  serve          run the web app and API (default)
+  owner          create or replace the owner account and its authenticator secret
+  import-notion  bring open tasks and kept memory facts over from the n8n workflow's Notion;
+                 asks for the integration secret (or reads NOTION_TOKEN); safe to run again`
 
 func main() {
 	cmd := "serve"
@@ -29,6 +37,15 @@ func main() {
 	switch cmd {
 	case "serve":
 		fx.New(app.Serve(), app.Logger()).Run()
+	case "import-notion":
+		if len(os.Args) != 4 {
+			fmt.Fprintln(os.Stderr, usage)
+			os.Exit(2)
+		}
+		if err := importNotion(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
 	case "owner":
 		if err := owner(); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
@@ -86,4 +103,31 @@ func readSecret(in *bufio.Reader, prompt string) (string, error) {
 	}
 	line, err := in.ReadString('\n')
 	return strings.TrimRight(line, "\r\n"), err
+}
+
+func importNotion(tasksSource, memorySource string) error {
+	token := os.Getenv("NOTION_TOKEN")
+	if token == "" {
+		var err error
+		if token, err = readSecret(bufio.NewReader(os.Stdin), "Notion integration secret: "); err != nil {
+			return err
+		}
+	}
+	var (
+		db  *sql.DB
+		ts  *tasks.Store
+		mem *memory.Store
+	)
+	a := fx.New(app.Core(), fx.NopLogger, fx.Populate(&db, &ts, &mem))
+	if err := a.Start(context.Background()); err != nil {
+		return err
+	}
+	defer a.Stop(context.Background())
+	imp := notion.Importer{
+		Client: notion.Client{HTTP: &http.Client{Timeout: time.Minute}, Base: notion.API, Token: strings.TrimSpace(token)},
+		DB:     db, Tasks: ts, Memory: mem,
+	}
+	res, err := imp.Run(context.Background(), tasksSource, memorySource)
+	fmt.Fprintf(os.Stderr, "Imported %d tasks and %d facts; skipped %d done, rejected or untitled pages.\n", res.Tasks, res.Facts, res.Skipped)
+	return err
 }

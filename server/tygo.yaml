@@ -21,9 +21,13 @@ packages:
     output_path: "../web/src/api/types/activity.ts"
     exclude_files: ["activity.go", "activity_test.go"]
     enum_style: "union"
+  - path: "github.com/Gabo-div/n8n-assistant/server/internal/outputs"
+    output_path: "../web/src/api/types/outputs.ts"
+    exclude_files: ["bot.go", "schedule.go", "service.go", "store.go", "summary.go"]
+    enum_style: "union"
   - path: "github.com/Gabo-div/n8n-assistant/server/internal/api"
     output_path: "../web/src/api/types/api.ts"
-    exclude_files: ["api.go", "handlers.go", "static.go", "sources_handlers.go", "api_test.go"]
+    exclude_files: ["api.go", "handlers.go", "static.go", "sources_handlers.go", "outputs_handlers.go", "api_test.go"]
     type_mappings:
       tasks.Task: "tasks.Task"
       tasks.Status: "tasks.Status"
@@ -36,9 +40,11 @@ packages:
       sources.FilterMode: "sources.FilterMode"
       tasks.Context: "tasks.Context"
       activity.Entry: "activity.Entry"
+      outputs.Output: "outputs.Output"
     frontmatter: |
       import type * as tasks from './tasks'
       import type * as memory from './memory'
       import type * as providers from './providers'
       import type * as sources from './sources'
       import type * as activity from './activity'
+      import type * as outputs from './outputs'

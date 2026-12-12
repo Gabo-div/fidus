@@ -67,6 +67,11 @@ func newHarness(t *testing.T) *harness {
 
 func newHarnessWith(t *testing.T, tweak func(*Deps)) *harness {
 	t.Helper()
+	return newHarnessWithDB(t, func(d *Deps, _ *sql.DB) { tweak(d) })
+}
+
+func newHarnessWithDB(t *testing.T, tweak func(*Deps, *sql.DB)) *harness {
+	t.Helper()
 	conn := testutil.DB(t)
 	clock := testutil.NewClock()
 	box, _ := secretbox.New(bytes.Repeat([]byte{3}, secretbox.KeySize))
@@ -94,7 +99,7 @@ func newHarnessWith(t *testing.T, tweak func(*Deps)) *harness {
 		Static:        fstest.MapFS{"index.html": {Data: []byte("<html>app</html>")}, "assets/app.js": {Data: []byte("js")}},
 		SecureCookies: true,
 	}
-	tweak(&deps)
+	tweak(&deps, conn)
 	h := NewHandler(deps)
 	return &harness{t: t, h: h, clock: clock, secret: e.Secret, db: conn, google: google, box: box}
 }

@@ -13,6 +13,7 @@ var (
 	ErrUnknownProvider = errors.New("sources: unknown provider")
 	ErrUnknownChat     = errors.New("sources: unknown chat")
 	ErrAccountInUse    = errors.New("sources: account already connected to another source")
+	ErrBadInterval     = errors.New("sources: sync interval must be 1 to 1440 minutes")
 )
 
 type New struct {
@@ -21,6 +22,10 @@ type New struct {
 	Enabled    bool
 	ProviderID *int64
 	Area       string
+	// SyncMinutes is how often the source is read; nil uses the server default.
+	SyncMinutes *int
+	// Instructions are the owner's own notes for this source's agent, such as a writing style or a priority.
+	Instructions string
 }
 
 type Patch struct {
@@ -29,6 +34,10 @@ type Patch struct {
 	ProviderID    *int64
 	ClearProvider bool
 	Area          *string
+	SyncMinutes   *int
+	// ClearSyncMinutes goes back to the server default.
+	ClearSyncMinutes bool
+	Instructions     *string
 }
 
 type Store struct {
@@ -40,16 +49,16 @@ func NewStore(db *sql.DB, now func() time.Time) *Store {
 	return &Store{db: db, now: now}
 }
 
-const columns = `id, name, kind, enabled, provider_id, area, filter_mode, status, last_read_at, account, last_error,
+const columns = `id, name, kind, enabled, provider_id, area, sync_minutes, instructions, filter_mode, status, last_read_at, account, last_error,
 	(SELECT COUNT(*) FROM source_chats c WHERE c.source_id = sources.id AND c.selected = 1), created_at, updated_at`
 
 type scanner interface{ Scan(...any) error }
 
 func scan(row scanner) (Source, error) {
 	var s Source
-	var provider, lastRead sql.NullInt64
+	var provider, lastRead, every sql.NullInt64
 	var created, updated int64
-	err := row.Scan(&s.ID, &s.Name, &s.Kind, &s.Enabled, &provider, &s.Area, &s.FilterMode, &s.Status, &lastRead, &s.Account, &s.LastError, &s.SelectedChats, &created, &updated)
+	err := row.Scan(&s.ID, &s.Name, &s.Kind, &s.Enabled, &provider, &s.Area, &every, &s.Instructions, &s.FilterMode, &s.Status, &lastRead, &s.Account, &s.LastError, &s.SelectedChats, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Source{}, ErrNotFound
 	}
@@ -58,6 +67,10 @@ func scan(row scanner) (Source, error) {
 	}
 	if provider.Valid {
 		s.ProviderID = &provider.Int64
+	}
+	if every.Valid {
+		m := int(every.Int64)
+		s.SyncMinutes = &m
 	}
 	if lastRead.Valid {
 		t := time.Unix(lastRead.Int64, 0).UTC()
@@ -110,11 +123,14 @@ func (s *Store) Create(ctx context.Context, n New) (Source, error) {
 	if err := s.check(ctx, n.Enabled, n.ProviderID); err != nil {
 		return Source{}, err
 	}
+	if !validInterval(n.SyncMinutes) {
+		return Source{}, ErrBadInterval
+	}
 	now := s.now().Unix()
 	var id int64
 	if err := s.db.QueryRowContext(ctx, `
-		INSERT INTO sources (name, kind, enabled, provider_id, area, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`, n.Name, n.Kind, n.Enabled, n.ProviderID, n.Area, now, now).Scan(&id); err != nil {
+		INSERT INTO sources (name, kind, enabled, provider_id, area, sync_minutes, instructions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`, n.Name, n.Kind, n.Enabled, n.ProviderID, n.Area, n.SyncMinutes, n.Instructions, now, now).Scan(&id); err != nil {
 		return Source{}, err
 	}
 	return s.Get(ctx, id)
@@ -140,15 +156,31 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Source, error) {
 	if p.Area != nil {
 		current.Area = *p.Area
 	}
+	if p.SyncMinutes != nil {
+		current.SyncMinutes = p.SyncMinutes
+	}
+	if p.ClearSyncMinutes {
+		current.SyncMinutes = nil
+	}
+	if p.Instructions != nil {
+		current.Instructions = *p.Instructions
+	}
 	if err := s.check(ctx, current.Enabled, current.ProviderID); err != nil {
 		return Source{}, err
 	}
+	if !validInterval(current.SyncMinutes) {
+		return Source{}, ErrBadInterval
+	}
 	if _, err := s.db.ExecContext(ctx, `
-		UPDATE sources SET name = ?, enabled = ?, provider_id = ?, area = ?, updated_at = ? WHERE id = ?`,
-		current.Name, current.Enabled, current.ProviderID, current.Area, s.now().Unix(), id); err != nil {
+		UPDATE sources SET name = ?, enabled = ?, provider_id = ?, area = ?, sync_minutes = ?, instructions = ?, updated_at = ? WHERE id = ?`,
+		current.Name, current.Enabled, current.ProviderID, current.Area, current.SyncMinutes, current.Instructions, s.now().Unix(), id); err != nil {
 		return Source{}, err
 	}
 	return s.Get(ctx, id)
+}
+
+func validInterval(m *int) bool {
+	return m == nil || (*m >= 1 && *m <= 1440)
 }
 
 func (s *Store) Delete(ctx context.Context, id int64) error {
@@ -332,5 +364,30 @@ func (s *Store) Fail(ctx context.Context, id int64, reason string) error {
 // Recover clears an error after a successful read.
 func (s *Store) Recover(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sources SET status = ?, last_error = '' WHERE id = ? AND status = ?`, StatusConnected, id, StatusError)
+	return err
+}
+
+// AllowChat lets one chat be read: it is selected in allow mode and unselected in block mode.
+func (s *Store) AllowChat(ctx context.Context, id int64, ref string) error {
+	src, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	selected := src.FilterMode == FilterAllow
+	res, err := s.db.ExecContext(ctx, `UPDATE source_chats SET selected = ? WHERE source_id = ? AND ref = ?`, selected, id, ref)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrUnknownChat
+	}
+	return nil
+}
+
+// ClearError marks the source connected again only if its error is reason, so a connector clears its own
+// failures without hiding one the syncer recorded.
+func (s *Store) ClearError(ctx context.Context, id int64, reason string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sources SET status = ?, last_error = '' WHERE id = ? AND status = ? AND last_error = ?`,
+		StatusConnected, id, StatusError, reason)
 	return err
 }

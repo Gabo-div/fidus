@@ -1,7 +1,7 @@
 import { Check, Eye } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import type { Provider } from '@/api/client'
-import { useAreas, useConnectSource, useCreateSource } from '@/api/queries'
+import type { Provider, Source } from '@/api/client'
+import { useAreas, useConnectSource, useCreateSource, useDefaultSync } from '@/api/queries'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
 import { SOURCE_KINDS } from '@/components/tasks/sourceMeta'
 import { AreaSelect } from '@/components/ui/AreaSelect'
@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { useToast } from '@/components/ui/Toast'
 import { agentBrand } from '@/lib/agents'
+import { syncOptions } from '@/lib/intervals'
 import { redirect } from '@/lib/redirect'
 import { ApiError } from '@/api/client'
 import { cn } from '@/lib/utils'
@@ -38,27 +39,29 @@ export function Steps({ current }: { current: number }) {
   )
 }
 
-export function NewSourceDialog({ providers, onClose }: { providers: Provider[]; onClose: () => void }) {
+export function NewSourceDialog({ providers, onClose, onLink }: { providers: Provider[]; onClose: () => void; onLink: (source: Source) => void }) {
   const create = useCreateSource()
   const areas = useAreas()
   const connect = useConnectSource()
-  const [created, setCreated] = useState<number | null>(null)
+  const [created, setCreated] = useState<Source | null>(null)
   const toast = useToast()
   const [step, setStep] = useState(1)
   const [kind, setKind] = useState<Kind>('gmail')
   const [name, setName] = useState('')
   const [area, setArea] = useState('')
   const [provider, setProvider] = useState('none')
+  const [every, setEvery] = useState('default')
+  const defaultSync = useDefaultSync()
 
   function submit(e: FormEvent) {
     e.preventDefault()
     if (step === 1) return setStep(2)
     if (!name.trim()) return
     create.mutate(
-      { kind, name: name.trim(), area: area.trim(), ...(provider !== 'none' && { provider_id: Number(provider) }) },
+      { kind, name: name.trim(), area: area.trim(), ...(provider !== 'none' && { provider_id: Number(provider) }), ...(every !== 'default' && { sync_minutes: Number(every) }) },
       {
         onSuccess: (src) => {
-          setCreated(src.id)
+          setCreated(src)
           setStep(3)
         },
         onError: () => toast.show('Could not create the source.', { tone: 'error' }),
@@ -89,7 +92,7 @@ export function NewSourceDialog({ providers, onClose }: { providers: Provider[];
               variant="primary"
               disabled={connect.isPending}
               onClick={() =>
-                connect.mutate(created, {
+                connect.mutate(created.id, {
                   onSuccess: (r) => r.auth_url && redirect(r.auth_url),
                   onError: (e) =>
                     toast.show(
@@ -103,6 +106,11 @@ export function NewSourceDialog({ providers, onClose }: { providers: Provider[];
             >
               Connect with Google
             </Button>
+          </>
+        ) : created ? (
+          <>
+            <Button onClick={onClose}>Later</Button>
+            <Button variant="primary" onClick={() => onLink(created)}>{kind === 'whatsapp' ? 'Link WhatsApp' : 'Sign in to Telegram'}</Button>
           </>
         ) : (
           <Button variant="primary" onClick={onClose}>Done</Button>
@@ -153,6 +161,9 @@ export function NewSourceDialog({ providers, onClose }: { providers: Provider[];
                 options={[{ value: 'none', label: 'Choose later' }, ...providers.map((p) => ({ value: String(p.id), label: p.name, hint: p.model, icon: <BrandIcon brand={agentBrand(p)} size={16} /> }))]}
               />
             </Field>
+            <Field id="ns-every" label="Read every" hint={kind === 'gmail' ? 'How often Fidus checks the inbox.' : 'Messages arrive live; this is how often they go to the agent.'}>
+              <Select id="ns-every" label="Read every" value={every} onChange={setEvery} options={syncOptions(defaultSync)} />
+            </Field>
             <p className="flex gap-2.5 rounded-xl border border-hover bg-surface px-3.5 py-3 text-[13px] leading-[18px] text-ink-3">
               <Eye aria-hidden className="mt-px size-4 shrink-0" />
               <span>Fidus asks for <b className="font-medium text-ink">read-only</b> access. It never sends, deletes or marks messages.</span>
@@ -166,7 +177,9 @@ export function NewSourceDialog({ providers, onClose }: { providers: Provider[];
             <p className="max-w-md text-[13.5px] leading-5 text-muted">
               {kind === 'gmail'
                 ? 'Connect it with Google to start reading. You will be asked for read-only access.'
-                : `Connecting ${SOURCE_KINDS[kind].label} comes in the next version. Meanwhile you can assign it an agent and, once it is connected, choose which chats it reads.`}
+                : kind === 'whatsapp'
+                  ? 'Link it by scanning a QR code from WhatsApp › Linked devices. Then choose which chats it reads.'
+                  : 'Sign in with your number and the code Telegram sends you. Then choose which chats it reads.'}
             </p>
           </div>
         )}

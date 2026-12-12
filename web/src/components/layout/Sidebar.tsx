@@ -1,4 +1,4 @@
-import { BookMarked, Cable, LayoutGrid, LogOut, PanelLeft, Search, ShieldCheck, SquareKanban, Workflow, Bot, type LucideIcon } from 'lucide-react'
+import { BookMarked, Cable, LayoutGrid, LogOut, PanelLeft, Search, ShieldCheck, SquareKanban, Workflow, Bot, Send, type LucideIcon } from 'lucide-react'
 import { NavLink } from 'react-router'
 import { useFacts, useLogout, useMe, useTasks } from '@/api/queries'
 import { Logo } from '@/components/brand/Logo'
@@ -48,6 +48,7 @@ export function Sidebar({ collapsed, onToggle, onSearch }: Props) {
     { to: '/flow', label: 'Flow', icon: Workflow },
     { to: '/sources', label: 'Sources', icon: Cable },
     { to: '/agents', label: 'Agents', icon: Bot },
+    { to: '/outputs', label: 'Outputs', icon: Send },
   ]
 
   return (
@@ -100,7 +101,7 @@ export function Sidebar({ collapsed, onToggle, onSearch }: Props) {
             <ShieldCheck aria-hidden className="size-3.5" />
             Read-only
           </span>
-          <span className="text-[13px] leading-[18px] text-ink-2">Fidus reads your sources and suggests. It never sends or deletes anything.</span>
+          <span className="text-[13px] leading-[18px] text-ink-2">Fidus reads your sources and suggests. It never sends from your accounts or deletes anything.</span>
         </div>
       )}
       <div className={cn('flex items-center gap-2.5 rounded-[14px] border border-[#242424] bg-[#1A1A1A] p-2', collapsed && 'flex-col')}>

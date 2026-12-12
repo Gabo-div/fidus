@@ -49,6 +49,8 @@ type Source struct {
 	Enabled       bool       `json:"enabled"`
 	ProviderID    *int64     `json:"provider_id" tstype:"number | null"`
 	Area          string     `json:"area"`
+	SyncMinutes   *int       `json:"sync_minutes" tstype:"number | null"`
+	Instructions  string     `json:"instructions"`
 	FilterMode    FilterMode `json:"filter_mode"`
 	SelectedChats int        `json:"selected_chats"`
 	Status        Status     `json:"status"`

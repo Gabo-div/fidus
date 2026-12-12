@@ -102,3 +102,23 @@ func TestConnectorSettings(t *testing.T) {
 		t.Fatal("google sign-in needs the public URL for its callback")
 	}
 }
+
+func TestTelegramSettings(t *testing.T) {
+	c, err := Load(env(map[string]string{"ASSISTANT_SECRET_KEY": validKey}))
+	if err != nil || c.TelegramEnabled() {
+		t.Fatalf("off by default: %+v %v", c, err)
+	}
+	c, err = Load(env(map[string]string{"ASSISTANT_SECRET_KEY": validKey, "TELEGRAM_APP_ID": "12345", "TELEGRAM_APP_HASH": "abc"}))
+	if err != nil || !c.TelegramEnabled() || c.TelegramAppID != 12345 || c.TelegramAppHash != "abc" {
+		t.Fatalf("set: %+v %v", c, err)
+	}
+	for _, bad := range []map[string]string{
+		{"ASSISTANT_SECRET_KEY": validKey, "TELEGRAM_APP_ID": "abc", "TELEGRAM_APP_HASH": "h"},
+		{"ASSISTANT_SECRET_KEY": validKey, "TELEGRAM_APP_ID": "12345"},
+		{"ASSISTANT_SECRET_KEY": validKey, "TELEGRAM_APP_HASH": "h"},
+	} {
+		if _, err := Load(env(bad)); err == nil {
+			t.Errorf("%v must fail", bad)
+		}
+	}
+}

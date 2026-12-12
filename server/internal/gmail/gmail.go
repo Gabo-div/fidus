@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,6 +97,8 @@ func (o *OAuth) HTTPClient(ctx context.Context, tok *oauth2.Token) (*http.Client
 type Client struct {
 	HTTP *http.Client
 	Base string
+	// Now bounds the window while catching up on a large backlog; nil means time.Now.
+	Now func() time.Time
 }
 
 const API = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -145,10 +148,11 @@ type part struct {
 }
 
 type message struct {
-	ID           string `json:"id"`
-	InternalDate string `json:"internalDate"`
-	Snippet      string `json:"snippet"`
-	Payload      part   `json:"payload"`
+	ID           string   `json:"id"`
+	LabelIDs     []string `json:"labelIds"`
+	InternalDate string   `json:"internalDate"`
+	Snippet      string   `json:"snippet"`
+	Payload      part     `json:"payload"`
 }
 
 func plainText(p part) string {
@@ -186,24 +190,83 @@ func author(from string) string {
 	return from
 }
 
-const maxPerRun = 100
+var (
+	maxPerRun = 100
+	// maxScan bounds how many message ids one listing collects; a larger backlog is narrowed by date first.
+	maxScan = 5000
+)
 
-// Fetch returns mail received after `since`, oldest first, skipping sent mail, spam, trash and chats.
-func (c Client) Fetch(ctx context.Context, account string, since time.Time) ([]ingest.Message, time.Time, error) {
-	var list struct {
-		Messages []struct {
-			ID string `json:"id"`
-		} `json:"messages"`
+// list returns the ids after since and before end (zero end means no bound), newest first, and whether more were left.
+func (c Client) list(ctx context.Context, since, end time.Time) ([]string, bool, error) {
+	query := fmt.Sprintf("after:%d", since.Unix())
+	if !end.IsZero() {
+		query += fmt.Sprintf(" before:%d", end.Unix())
 	}
-	q := url.Values{"q": {fmt.Sprintf("after:%d -in:sent -in:spam -in:trash -in:chats", since.Unix())}, "maxResults": {strconv.Itoa(maxPerRun)}}
-	if err := c.get(ctx, "/messages", q, &list); err != nil {
+	query += " {in:sent in:inbox} -category:promotions -category:social -in:spam -in:trash -in:chats"
+	var ids []string
+	token := ""
+	for {
+		var list struct {
+			Messages []struct {
+				ID string `json:"id"`
+			} `json:"messages"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		q := url.Values{"q": {query}, "maxResults": {"500"}}
+		if token != "" {
+			q.Set("pageToken", token)
+		}
+		if err := c.get(ctx, "/messages", q, &list); err != nil {
+			return nil, false, err
+		}
+		for _, m := range list.Messages {
+			ids = append(ids, m.ID)
+		}
+		if token = list.NextPageToken; token == "" {
+			return ids, false, nil
+		}
+		if len(ids) >= maxScan {
+			return ids, true, nil
+		}
+	}
+}
+
+// Fetch reads mail after since from the inbox (without Promotions and Social) and Sent, oldest first and at most
+// maxPerRun per call, so a backlog is caught up over several runs without gaps. Sent mail is the owner's.
+func (c Client) Fetch(ctx context.Context, account string, since time.Time) ([]ingest.Message, time.Time, error) {
+	now := time.Now
+	if c.Now != nil {
+		now = c.Now
+	}
+	var end time.Time
+	ids, more, err := c.list(ctx, since, end)
+	// Too many to list at once: halve the window until its oldest part fits, so nothing older is skipped.
+	for err == nil && more {
+		if end.IsZero() {
+			end = now()
+		}
+		end = since.Add(end.Sub(since) / 2)
+		if end.Sub(since) < time.Second {
+			break
+		}
+		ids, more, err = c.list(ctx, since, end)
+		if err == nil && len(ids) == 0 {
+			// Nothing in this window: everything up to its end has been read.
+			return []ingest.Message{}, end.Add(-time.Second), nil
+		}
+	}
+	if err != nil {
 		return nil, since, err
+	}
+	// The list is newest first; the oldest are at the end.
+	if len(ids) > maxPerRun {
+		ids = ids[len(ids)-maxPerRun:]
 	}
 	newest := since
 	out := []ingest.Message{}
-	for _, item := range list.Messages {
+	for _, id := range ids {
 		var m message
-		if err := c.get(ctx, "/messages/"+url.PathEscape(item.ID), url.Values{"format": {"full"}}, &m); err != nil {
+		if err := c.get(ctx, "/messages/"+url.PathEscape(id), url.Values{"format": {"full"}}, &m); err != nil {
 			return nil, since, err
 		}
 		ms, _ := strconv.ParseInt(m.InternalDate, 10, 64)
@@ -215,7 +278,7 @@ func (c Client) Fetch(ctx context.Context, account string, since time.Time) ([]i
 		if body == "" {
 			body = m.Snippet
 		}
-		out = append(out, ingest.Message{
+		msg := ingest.Message{
 			ExternalID: m.ID,
 			Author:     author(header(m.Payload, "From")),
 			Subject:    header(m.Payload, "Subject"),
@@ -224,7 +287,11 @@ func (c Client) Fetch(ctx context.Context, account string, since time.Time) ([]i
 			SentAt:     at.UTC(),
 			Kind:       tasks.ContextEmail,
 			ChatKind:   sources.ChatPerson,
-		})
+		}
+		if slices.Contains(m.LabelIDs, "SENT") {
+			msg.FromOwner, msg.Author = true, "Me"
+		}
+		out = append(out, msg)
 		if at.After(newest) {
 			newest = at
 		}

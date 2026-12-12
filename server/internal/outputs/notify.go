@@ -1,0 +1,357 @@
+package outputs
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"html"
+	"log/slog"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
+	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
+)
+
+const (
+	remindBefore    = 2 * time.Hour
+	maxPerNotify    = 10
+	maxAllowMatches = 8
+)
+
+// Commands give the bot what it needs for /status, /run and /allow. Run must return quickly; reading happens in the background.
+type Commands struct {
+	Sources *sources.Store
+	Run     func(context.Context)
+}
+
+func (s *Service) WithCommands(c Commands) *Service {
+	s.commands = c
+	return s
+}
+
+type target struct {
+	token string
+	chat  int64
+}
+
+// targets are the linked, enabled outputs; notices go to all of them.
+func (s *Service) targets(ctx context.Context) []target {
+	list, err := s.store.List(ctx)
+	if err != nil {
+		slog.Error("outputs: list", "err", err)
+		return nil
+	}
+	var out []target
+	for _, o := range list {
+		if !o.Enabled || o.Status == StatusPending {
+			continue
+		}
+		if c, err := s.open(ctx, o.ID); err == nil && c.ChatID != 0 {
+			out = append(out, target{c.Token, c.ChatID})
+		}
+	}
+	return out
+}
+
+// broadcast reports whether at least one chat received the message.
+func broadcast(ctx context.Context, bot Bot, to []target, text string, rows [][]button) bool {
+	delivered := false
+	for _, t := range to {
+		if err := bot.SendButtons(ctx, t.token, t.chat, text, rows); err != nil {
+			slog.Warn("outputs: notice failed", "err", err)
+			continue
+		}
+		delivered = true
+	}
+	return delivered
+}
+
+// once sends a notice unless it was already delivered; a notice nobody received is tried again next time.
+func (s *Service) once(ctx context.Context, to []target, kind, ref, text string) {
+	res, err := s.store.db.ExecContext(ctx, `INSERT INTO output_notices (kind, ref, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, kind, ref, s.now().Unix())
+	if err != nil {
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return
+	}
+	if !broadcast(ctx, s.bot, to, text, nil) {
+		s.store.db.ExecContext(ctx, `DELETE FROM output_notices WHERE kind = ? AND ref = ?`, kind, ref)
+	}
+}
+
+// Notify sends what happened since the last call: broken sources, deadlines in two hours and new proposals.
+func (s *Service) Notify(ctx context.Context) {
+	to := s.targets(ctx)
+	if len(to) == 0 {
+		return
+	}
+	s.alerts(ctx, to)
+	s.reminders(ctx, to)
+	s.proposals(ctx, to)
+}
+
+func (s *Service) alerts(ctx context.Context, to []target) {
+	if s.commands.Sources == nil {
+		return
+	}
+	list, err := s.commands.Sources.List(ctx)
+	if err != nil {
+		return
+	}
+	for _, src := range list {
+		prefix := strconv.FormatInt(src.ID, 10) + ":"
+		if src.Status != sources.StatusError {
+			s.store.db.ExecContext(ctx, `DELETE FROM output_notices WHERE kind = 'alert' AND substr(ref, 1, ?) = ?`, len(prefix), prefix)
+			continue
+		}
+		s.once(ctx, to, "alert", prefix+src.LastError,
+			fmt.Sprintf("⚠️ <b>%s</b> stopped working: %s\nOpen Fidus to reconnect it.", html.EscapeString(src.Name), html.EscapeString(src.LastError)))
+	}
+}
+
+func (s *Service) reminders(ctx context.Context, to []target) {
+	list, err := s.tasks.List(ctx, tasks.Filter{})
+	if err != nil {
+		return
+	}
+	now := s.now()
+	for _, t := range list {
+		if t.Due == nil || t.Status == tasks.StatusDone || t.Status == tasks.StatusReview || !t.Due.After(now) || t.Due.Sub(now) > remindBefore {
+			continue
+		}
+		s.once(ctx, to, "remind", fmt.Sprintf("%d:%d", t.ID, t.Due.Unix()),
+			fmt.Sprintf("⏰ <b>%s</b> is due at %s.", html.EscapeString(t.Title), t.Due.In(s.loc).Format("15:04")))
+	}
+}
+
+func (s *Service) proposals(ctx context.Context, to []target) {
+	db := s.store.db
+	var mark int64
+	err := db.QueryRowContext(ctx, `SELECT value FROM output_state WHERE key = 'activity'`).Scan(&mark)
+	if errors.Is(err, sql.ErrNoRows) {
+		db.ExecContext(ctx, `INSERT INTO output_state (key, value) SELECT 'activity', COALESCE(MAX(id), 0) FROM activity`)
+		return
+	} else if err != nil {
+		return
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT id, kind, COALESCE(task_id, 0), COALESCE(fact_id, 0) FROM activity
+		WHERE id > ? AND kind IN ('task_proposed', 'fact_proposed') ORDER BY id LIMIT ?`, mark, maxPerNotify+1)
+	if err != nil {
+		return
+	}
+	type item struct{ id, task, fact int64 }
+	var items []item
+	for rows.Next() {
+		var it item
+		var kind string
+		if rows.Scan(&it.id, &kind, &it.task, &it.fact) == nil {
+			items = append(items, it)
+		}
+	}
+	rows.Close()
+	if len(items) == 0 {
+		return
+	}
+	if len(items) > maxPerNotify {
+		var latest int64
+		db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM activity`).Scan(&latest)
+		db.ExecContext(ctx, `UPDATE output_state SET value = ? WHERE key = 'activity'`, latest)
+		broadcast(ctx, s.bot, to, "Many new proposals arrived. Review them in Fidus.", nil)
+		return
+	}
+	for _, it := range items {
+		text, rows := "", [][]button(nil)
+		switch {
+		case it.task != 0:
+			if t, err := s.tasks.Get(ctx, it.task); err == nil && t.Status == tasks.StatusReview {
+				id := strconv.FormatInt(t.ID, 10)
+				text = "📝 New task to review:\n<b>" + html.EscapeString(t.Title) + "</b>"
+				rows = [][]button{{{Text: "Accept", Data: "t:a:" + id}, {Text: "Discard", Data: "t:d:" + id}}}
+			}
+		case it.fact != 0:
+			if f, err := s.memory.Get(ctx, it.fact); err == nil && f.Status == memory.StatusProposed {
+				id := strconv.FormatInt(f.ID, 10)
+				text = "🧠 New fact to confirm:\n<b>" + html.EscapeString(f.Text) + "</b>"
+				rows = [][]button{{{Text: "Confirm", Data: "f:c:" + id}, {Text: "Reject", Data: "f:r:" + id}}}
+			}
+		}
+		// Undelivered proposals keep the bookmark where it is, so they go out on the next call.
+		if text != "" && !broadcast(ctx, s.bot, to, text, rows) {
+			return
+		}
+		db.ExecContext(ctx, `UPDATE output_state SET value = ? WHERE key = 'activity'`, it.id)
+	}
+}
+
+// Poll reads the linked chats' messages and button presses. Anything from another chat is ignored.
+func (s *Service) Poll(ctx context.Context) {
+	list, err := s.store.List(ctx)
+	if err != nil {
+		return
+	}
+	for _, o := range list {
+		if o.Status == StatusPending {
+			continue
+		}
+		creds, err := s.open(ctx, o.ID)
+		if err != nil || creds.ChatID == 0 {
+			continue
+		}
+		_, offset, err := s.store.pairing(ctx, o.ID)
+		if err != nil {
+			continue
+		}
+		updates, err := s.bot.updates(ctx, creds.Token, offset)
+		if err != nil {
+			continue
+		}
+		for _, u := range updates {
+			offset = max(offset, u.ID+1)
+			s.handle(ctx, creds, u)
+		}
+		s.store.setOffset(ctx, o.ID, offset)
+	}
+}
+
+func (s *Service) handle(ctx context.Context, c credentials, u update) {
+	if m := u.Message; m != nil && m.Chat.ID == c.ChatID && m.Chat.Type == "private" {
+		text, rows := s.command(ctx, strings.TrimSpace(m.Text))
+		s.bot.SendButtons(ctx, c.Token, c.ChatID, text, rows)
+		return
+	}
+	cb := u.Callback
+	if cb == nil || cb.From.ID != c.ChatID || cb.Message == nil || cb.Message.Chat.ID != c.ChatID {
+		return
+	}
+	result := s.press(ctx, cb.Data)
+	s.bot.answer(ctx, c.Token, cb.ID, result)
+	s.bot.edit(ctx, c.Token, c.ChatID, cb.Message.MessageID, html.EscapeString(cb.Message.Text)+"\n\n<i>"+html.EscapeString(result)+"</i>")
+}
+
+func (s *Service) press(ctx context.Context, data string) string {
+	parts := strings.SplitN(data, ":", 3)
+	if len(parts) != 3 {
+		return "Unknown action"
+	}
+	id, err := strconv.ParseInt(parts[2], 10, 64)
+	if parts[0] != "c" && err != nil {
+		return "Unknown action"
+	}
+	switch parts[0] + ":" + parts[1] {
+	case "t:a":
+		if _, err := s.tasks.Accept(ctx, id); err != nil {
+			return "Already handled"
+		}
+		return "✓ Accepted"
+	case "t:d":
+		if err := s.tasks.Discard(ctx, id); err != nil {
+			return "Already handled"
+		}
+		return "✗ Discarded"
+	case "f:c":
+		if f, err := s.memory.Get(ctx, id); err != nil || f.Status != memory.StatusProposed {
+			return "Already handled"
+		}
+		if _, err := s.memory.Confirm(ctx, id); err != nil {
+			return "Could not confirm"
+		}
+		return "✓ Confirmed"
+	case "f:r":
+		if f, err := s.memory.Get(ctx, id); err != nil || f.Status != memory.StatusProposed {
+			return "Already handled"
+		}
+		if err := s.memory.Delete(ctx, id); err != nil {
+			return "Could not reject"
+		}
+		return "✗ Rejected"
+	}
+	if parts[0] == "c" && s.commands.Sources != nil {
+		src, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || s.commands.Sources.AllowChat(ctx, src, parts[2]) != nil {
+			return "Could not allow that chat"
+		}
+		return "✓ Allowed"
+	}
+	return "Unknown action"
+}
+
+const help = "<b>Fidus</b>\n/status — sources and what waits for you\n/run — read every source now\n/allow &lt;name&gt; — let a chat be read\n/help — this list"
+
+func (s *Service) command(ctx context.Context, text string) (string, [][]button) {
+	name, arg, _ := strings.Cut(text, " ")
+	name, _, _ = strings.Cut(name, "@")
+	switch strings.ToLower(name) {
+	case "/status":
+		return s.status(ctx), nil
+	case "/run":
+		if s.commands.Run == nil {
+			return "Reading on demand is not available.", nil
+		}
+		s.commands.Run(context.WithoutCancel(ctx))
+		return "Reading every source now. New proposals will arrive here.", nil
+	case "/allow":
+		return s.allow(ctx, strings.TrimSpace(arg))
+	}
+	return help, nil
+}
+
+func (s *Service) status(ctx context.Context) string {
+	var b strings.Builder
+	b.WriteString("<b>Sources</b>\n")
+	if s.commands.Sources != nil {
+		list, _ := s.commands.Sources.List(ctx)
+		for _, src := range list {
+			state := string(src.Status)
+			if src.Status == sources.StatusError {
+				state = "error: " + src.LastError
+			}
+			if !src.Enabled {
+				state += ", off"
+			}
+			read := "never read"
+			if src.LastReadAt != nil {
+				read = "read " + src.LastReadAt.In(s.loc).Format("Jan 2 15:04")
+			}
+			fmt.Fprintf(&b, "• %s — %s, %s\n", html.EscapeString(src.Name), html.EscapeString(state), read)
+		}
+	}
+	review, _ := s.tasks.List(ctx, tasks.Filter{Status: tasks.StatusReview})
+	facts, _ := s.memory.List(ctx, memory.Filter{Status: memory.StatusProposed})
+	fmt.Fprintf(&b, "\nTo review: %s, %s", plural(len(review), "task", "tasks"), plural(len(facts), "fact", "facts"))
+	return b.String()
+}
+
+func (s *Service) allow(ctx context.Context, query string) (string, [][]button) {
+	if query == "" {
+		return "Write part of the chat's name, like /allow laura", nil
+	}
+	if s.commands.Sources == nil {
+		return "No sources.", nil
+	}
+	list, _ := s.commands.Sources.List(ctx)
+	var rows [][]button
+	q := strings.ToLower(query)
+	for _, src := range list {
+		if src.Kind == sources.KindGmail {
+			continue
+		}
+		chats, _ := s.commands.Sources.Chats(ctx, src.ID)
+		for _, c := range chats {
+			data := "c:" + strconv.FormatInt(src.ID, 10) + ":" + c.Ref
+			if len(rows) == maxAllowMatches || len(data) > 64 || !strings.Contains(strings.ToLower(c.Name), q) {
+				continue
+			}
+			rows = append(rows, []button{{Text: c.Name + " · " + src.Name, Data: data}})
+		}
+	}
+	if len(rows) == 0 {
+		return "No chat matches “" + html.EscapeString(query) + "”.", nil
+	}
+	return "Choose the chat to read:", rows
+}

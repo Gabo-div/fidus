@@ -1,0 +1,70 @@
+// Package inbox holds messages that live connections receive until the syncer hands them to ingest.
+// Rows stay until a later poll sees the cursor past them, so a failed ingest or a restart loses nothing.
+package inbox
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strconv"
+	"time"
+
+	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
+	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
+)
+
+const Limit = 500
+
+type Store struct {
+	db  *sql.DB
+	now func() time.Time
+}
+
+func NewStore(db *sql.DB, now func() time.Time) *Store {
+	return &Store{db: db, now: now}
+}
+
+func (s *Store) Add(ctx context.Context, sourceID int64, m ingest.Message) error {
+	payload, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO inbox (source_id, payload, received_at) VALUES (?, ?, ?)`,
+		sourceID, string(payload), s.now().Unix())
+	return err
+}
+
+func (s *Store) Clear(ctx context.Context, sourceID int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM inbox WHERE source_id = ?`, sourceID)
+	return err
+}
+
+// Poll implements syncer.Poller; the cursor is the id of the last row handed out.
+func (s *Store) Poll(ctx context.Context, src sources.Source, _ []byte, cursor string) (syncer.Batch, error) {
+	after, _ := strconv.ParseInt(cursor, 10, 64)
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM inbox WHERE source_id = ? AND id <= ?`, src.ID, after); err != nil {
+		return syncer.Batch{}, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, payload FROM inbox WHERE source_id = ? AND id > ? ORDER BY id LIMIT ?`,
+		src.ID, after, Limit)
+	if err != nil {
+		return syncer.Batch{}, err
+	}
+	defer rows.Close()
+	batch := syncer.Batch{Cursor: cursor, Buffered: true}
+	for rows.Next() {
+		var id int64
+		var payload string
+		if err := rows.Scan(&id, &payload); err != nil {
+			return syncer.Batch{}, err
+		}
+		var m ingest.Message
+		if err := json.Unmarshal([]byte(payload), &m); err != nil {
+			return syncer.Batch{}, err
+		}
+		batch.Messages = append(batch.Messages, m)
+		batch.Cursor = strconv.FormatInt(id, 10)
+	}
+	return batch, rows.Err()
+}

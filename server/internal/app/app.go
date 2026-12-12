@@ -22,14 +22,18 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/config"
 	"github.com/Gabo-div/n8n-assistant/server/internal/db"
 	"github.com/Gabo-div/n8n-assistant/server/internal/gmail"
+	"github.com/Gabo-div/n8n-assistant/server/internal/inbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
+	"github.com/Gabo-div/n8n-assistant/server/internal/telegram"
 	"github.com/Gabo-div/n8n-assistant/server/internal/web"
+	"github.com/Gabo-div/n8n-assistant/server/internal/whatsapp"
 )
 
 // Core wires storage and services; commands that don't serve HTTP use only this.
@@ -46,6 +50,8 @@ func Core() fx.Option {
 			providers.NewStore,
 			sources.NewStore,
 			activity.NewStore,
+			inbox.NewStore,
+			outputs.NewStore,
 			newGoogle,
 			newPipeline,
 			newSyncer,
@@ -63,10 +69,13 @@ func Serve() fx.Option {
 				func(p *providers.Store) *providers.Checker {
 					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second})
 				},
+				newWhatsApp,
+				newTelegram,
+				newOutputs,
 				newHandler,
 				listen,
 			),
-			fx.Invoke(runServer, runSyncer),
+			fx.Invoke(runServer, runSyncer, runOutputs),
 		),
 	)
 }
@@ -105,6 +114,9 @@ type handlerDeps struct {
 	Box       *secretbox.Box
 	OAuth     *gmail.OAuth `optional:"true"`
 	Syncer    *syncer.Syncer
+	WhatsApp  *whatsapp.Manager
+	Telegram  *telegram.Manager
+	Outputs   *outputs.Service
 }
 
 func newHandler(d handlerDeps) http.Handler {
@@ -118,8 +130,12 @@ func newHandler(d handlerDeps) http.Handler {
 		Activity:      d.Activity,
 		Checker:       d.Checker,
 		Location:      d.Config.Location,
+		DefaultSync:   d.Config.SyncInterval,
 		Box:           d.Box,
 		Google:        googleAuth(d.OAuth),
+		WhatsApp:      d.WhatsApp,
+		Telegram:      telegramLink(d.Telegram),
+		Outputs:       d.Outputs,
 		Syncer:        d.Syncer,
 		Static:        web.Files(),
 		SecureCookies: d.Config.SecureCookies,
@@ -197,31 +213,113 @@ func newPipeline(conn *sql.DB, s *sources.Store, t *tasks.Store, m *memory.Store
 	}, now)
 }
 
-type syncerDeps struct {
-	fx.In
-	Sources  *sources.Store
-	Box      *secretbox.Box
-	Pipeline *ingest.Pipeline
-	OAuth    *gmail.OAuth `optional:"true"`
-	Now      func() time.Time
-}
-
-func newSyncer(d syncerDeps) *syncer.Syncer {
-	pollers := map[sources.Kind]syncer.Poller{}
-	if d.OAuth != nil {
-		pollers[sources.KindGmail] = gmail.Poller{OAuth: d.OAuth, API: gmail.API, Now: d.Now}
+// newWhatsApp runs only with the HTTP server so a one-off command never opens a second session for the same device.
+func newWhatsApp(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secretbox.Box, in *inbox.Store) (*whatsapp.Manager, error) {
+	m, err := whatsapp.NewManager(filepath.Join(cfg.DataDir, "whatsapp.db"), s, box, in)
+	if err != nil {
+		return nil, err
 	}
-	return syncer.New(d.Sources, d.Box, d.Pipeline, pollers)
+	lc.Append(fx.Hook{
+		OnStart: func(context.Context) error {
+			go m.Start(context.Background())
+			return nil
+		},
+		OnStop: func(context.Context) error {
+			m.Stop()
+			return nil
+		},
+	})
+	return m, nil
 }
 
-func runSyncer(lc fx.Lifecycle, cfg config.Config, s *syncer.Syncer) {
+// newTelegram returns nil when the app credentials are not set, which turns Telegram connections off.
+func newTelegram(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secretbox.Box, in *inbox.Store, now func() time.Time) *telegram.Manager {
+	if !cfg.TelegramEnabled() {
+		return nil
+	}
+	m := telegram.NewManager(cfg.TelegramAppID, cfg.TelegramAppHash, filepath.Join(cfg.DataDir, "telegram"), s, box, in, now)
+	lc.Append(fx.Hook{
+		OnStart: func(context.Context) error {
+			go m.Start(context.Background())
+			return nil
+		},
+		OnStop: func(context.Context) error {
+			m.Stop()
+			return nil
+		},
+	})
+	return m
+}
+
+func newOutputs(cfg config.Config, s *outputs.Store, box *secretbox.Box, t *tasks.Store, m *memory.Store, src *sources.Store, sy *syncer.Syncer, now func() time.Time) *outputs.Service {
+	bot := outputs.Bot{HTTP: &http.Client{Timeout: 30 * time.Second}, Base: outputs.BotAPI}
+	return outputs.NewService(s, box, bot, t, m, cfg.Location, cfg.PublicURL, now).WithCommands(outputs.Commands{
+		Sources: src,
+		Run: func(context.Context) {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+				defer cancel()
+				sy.SyncAll(ctx)
+			}()
+		},
+	})
+}
+
+func runOutputs(lc fx.Lifecycle, svc *outputs.Service) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	lc.Append(fx.Hook{
 		OnStart: func(context.Context) error {
 			go func() {
 				defer close(done)
-				s.Run(ctx, cfg.SyncInterval)
+				svc.Run(ctx)
+			}()
+			return nil
+		},
+		OnStop: func(stop context.Context) error {
+			cancel()
+			select {
+			case <-done:
+			case <-stop.Done():
+			}
+			return nil
+		},
+	})
+}
+
+func telegramLink(m *telegram.Manager) api.TelegramLink {
+	if m == nil {
+		return nil
+	}
+	return m
+}
+
+type syncerDeps struct {
+	fx.In
+	Sources  *sources.Store
+	Box      *secretbox.Box
+	Pipeline *ingest.Pipeline
+	Inbox    *inbox.Store
+	OAuth    *gmail.OAuth `optional:"true"`
+	Now      func() time.Time
+}
+
+func newSyncer(d syncerDeps) *syncer.Syncer {
+	pollers := map[sources.Kind]syncer.Poller{sources.KindWhatsApp: d.Inbox, sources.KindTelegram: d.Inbox}
+	if d.OAuth != nil {
+		pollers[sources.KindGmail] = gmail.Poller{OAuth: d.OAuth, API: gmail.API, Now: d.Now}
+	}
+	return syncer.New(d.Sources, d.Box, d.Pipeline, pollers)
+}
+
+func runSyncer(lc fx.Lifecycle, cfg config.Config, s *syncer.Syncer, now func() time.Time) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	lc.Append(fx.Hook{
+		OnStart: func(context.Context) error {
+			go func() {
+				defer close(done)
+				s.Run(ctx, cfg.SyncInterval, now)
 			}()
 			return nil
 		},

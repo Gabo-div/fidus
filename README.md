@@ -31,7 +31,19 @@ The n8n workflow is being replaced by a single Go service with its own web app. 
   - a strict Content-Security-Policy;
   - secrets at rest are encrypted with `ASSISTANT_SECRET_KEY`;
   - the container is distroless, read-only, non-root and has no capabilities.
-- **Next:** sources (Gmail, Telegram, WhatsApp) configured in the app, each routed to the AI provider you choose, with the guards ported from the workflow.
+- **Sources and agents:** Gmail (inbox without Promotions and Social, plus Sent), WhatsApp (linked device, QR) and Telegram (your account) are set up in the app, each with its own agent, area, read interval, chat filter and instructions.
+- **Outputs:** your own Telegram bot gets the scheduled summary, alerts when a source breaks, reminders two hours before a deadline and each new proposal with Accept/Discard buttons. It answers `/status`, `/run`, `/allow` and `/help`.
+
+**Moving over from n8n**
+
+1. Set `TELEGRAM_APP_ID` and `TELEGRAM_APP_HASH` (the same values as `TELEGRAM_API_ID`/`TELEGRAM_API_HASH`), and for Gmail `ASSISTANT_PUBLIC_URL`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` with the redirect URI `<ASSISTANT_PUBLIC_URL>/api/oauth/google/callback`.
+2. Bring your tasks and memory over: `docker compose run --rm -it assistant import-notion <tasks data source ID> <memory data source ID>`. It asks for the Notion integration secret, imports open tasks and confirmed or proposed facts, and can be run again safely.
+3. Add your agents (OpenRouter, and the `claude` service for work), then your sources. Give work sources their work area and the Claude agent: an agent only sees tasks and facts from its own sources.
+4. Link WhatsApp and Telegram from the app. Fidus is one more linked device, so the n8n services can keep running until you switch.
+5. Create a **new** bot with @BotFather for the output (the old one is used by the n8n relay), add it under Outputs and press Start.
+6. When Fidus is working, unpublish the n8n workflow and stop `n8n`, `whatsapp` and `telegram`.
+
+**Not ported yet:** pictures, voice notes and PDF attachments; the morning memory compaction; the Telegram channel digest; and closing tasks from verified Bitbucket/Jira emails.
 
 **Running it**
 

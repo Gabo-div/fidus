@@ -35,6 +35,8 @@ export interface Source {
   enabled: boolean;
   provider_id?: number | null;
   area: string;
+  sync_minutes?: number | null;
+  instructions: string;
   filter_mode: FilterMode;
   selected_chats: number /* int */;
   status: Status;

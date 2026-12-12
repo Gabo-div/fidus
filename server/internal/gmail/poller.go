@@ -30,7 +30,7 @@ func (p Poller) Poll(ctx context.Context, src sources.Source, credentials []byte
 	if ms, err := strconv.ParseInt(cursor, 10, 64); err == nil {
 		since = time.UnixMilli(ms)
 	}
-	msgs, newest, err := Client{HTTP: httpClient, Base: p.API}.Fetch(ctx, src.Account, since)
+	msgs, newest, err := Client{HTTP: httpClient, Base: p.API, Now: p.Now}.Fetch(ctx, src.Account, since)
 	if err != nil {
 		return syncer.Batch{}, err
 	}

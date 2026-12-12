@@ -1,11 +1,13 @@
-import { Eye, Link2, MessagesSquare, Plus, RefreshCw, Trash2, Unplug } from 'lucide-react'
+import { Eye, Link2, MessagesSquare, NotebookPen, Plus, RefreshCw, Trash2, Unplug } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { ApiError, type Source } from '@/api/client'
-import { useConnectSource, useDeleteSource, useDisconnectSource, useProviders, useSources, useSyncSource, useUpdateSource } from '@/api/queries'
+import { useConnectSource, useDefaultSync, useDeleteSource, useDisconnectSource, useProviders, useSources, useSyncSource, useUpdateSource } from '@/api/queries'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { ChatsDialog } from '@/components/sources/ChatsDialog'
+import { InstructionsDialog } from '@/components/sources/InstructionsDialog'
+import { LinkDialog } from '@/components/sources/LinkDialog'
 import { NewSourceDialog } from '@/components/sources/NewSourceDialog'
 import { SOURCE_KINDS } from '@/components/tasks/sourceMeta'
 import { Button } from '@/components/ui/Button'
@@ -15,9 +17,10 @@ import { Select } from '@/components/ui/Select'
 import { Switch } from '@/components/ui/Switch'
 import { useToast } from '@/components/ui/Toast'
 import { agentBrand } from '@/lib/agents'
+import { syncOptions } from '@/lib/intervals'
 import { redirect } from '@/lib/redirect'
 
-const COLS = 'grid-cols-[minmax(200px,1.3fr)_minmax(170px,1fr)_minmax(170px,1fr)_140px_132px]'
+const COLS = 'grid-cols-[minmax(200px,1.3fr)_minmax(170px,1fr)_minmax(170px,1fr)_150px_140px_168px]'
 
 function chatsLabel(s: Source) {
   if (s.filter_mode === 'all') return 'All chats'
@@ -26,11 +29,12 @@ function chatsLabel(s: Source) {
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
-function SourceRow({ source, onChats, onConnect, onDelete }: { source: Source; onChats: () => void; onConnect: () => void; onDelete: () => void }) {
+function SourceRow({ source, onChats, onConnect, onDelete, onInstructions }: { source: Source; onChats: () => void; onConnect: () => void; onDelete: () => void; onInstructions: () => void }) {
   const providers = useProviders()
   const update = useUpdateSource()
   const sync = useSyncSource()
   const disconnect = useDisconnectSource()
+  const defaultSync = useDefaultSync()
   const toast = useToast()
   const failed = () => toast.show('Could not save the source.', { tone: 'error' })
   return (
@@ -48,7 +52,7 @@ function SourceRow({ source, onChats, onConnect, onDelete }: { source: Source; o
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2 text-[13px] text-ink-2">
             <span className={source.status === 'error' ? 'size-[7px] shrink-0 rounded-full bg-accent' : 'size-[7px] shrink-0 rounded-full bg-ink shadow-[0_0_0_3px_rgba(242,242,242,0.12)]'} />
-            <span className="truncate">{source.account || 'Connected'}</span>
+            <span className="truncate">{source.account || (source.status === 'error' ? 'Not working' : 'Connected')}</span>
           </span>
           {source.status === 'error' && (
             <span className="flex items-center gap-2 text-xs text-accent-ink">
@@ -64,12 +68,21 @@ function SourceRow({ source, onChats, onConnect, onDelete }: { source: Source; o
         onChange={(v) => update.mutate({ id: source.id, body: v === 'none' ? { clear_provider: true, enabled: false } : { provider_id: Number(v) } }, { onError: failed })}
         options={[{ value: 'none', label: 'No agent' }, ...(providers.data ?? []).map((p) => ({ value: String(p.id), label: p.name, icon: <BrandIcon brand={agentBrand(p)} size={16} /> }))]}
       />
+      <Select
+        label={`Read ${source.name} every`}
+        value={source.sync_minutes ? String(source.sync_minutes) : 'default'}
+        onChange={(v) => update.mutate({ id: source.id, body: v === 'default' ? { clear_sync_minutes: true } : { sync_minutes: Number(v) } }, { onError: failed })}
+        options={syncOptions(defaultSync)}
+      />
       {source.kind === 'gmail' ? (
         <span className="text-[13px] text-muted">Whole inbox</span>
       ) : (
         <Button size="sm" variant="ghost" className="justify-self-start" onClick={onChats}><MessagesSquare aria-hidden className="size-3.5" />{chatsLabel(source)}</Button>
       )}
       <div className="flex items-center justify-end gap-1">
+        <Button size="icon-sm" variant="ghost" aria-label={`Instructions for ${source.name}`} onClick={onInstructions}>
+          <NotebookPen aria-hidden className={source.instructions ? 'size-3.5 text-ink' : 'size-3.5'} />
+        </Button>
         {source.status !== 'disconnected' && (
           <>
             <Button
@@ -110,7 +123,8 @@ export default function SourcesPage() {
   const toast = useToast()
   const [adding, setAdding] = useState(false)
   const [chats, setChats] = useState<Source | null>(null)
-  const [connectInfo, setConnectInfo] = useState<Source | null>(null)
+  const [linking, setLinking] = useState<Source | null>(null)
+  const [noting, setNoting] = useState<Source | null>(null)
   const [deleting, setDeleting] = useState<Source | null>(null)
   const [params, setParams] = useSearchParams()
   const connect = useConnectSource()
@@ -133,7 +147,7 @@ export default function SourcesPage() {
   }, [params, sources.data, setParams, toast])
 
   function startConnect(source: Source) {
-    if (source.kind !== 'gmail') return setConnectInfo(source)
+    if (source.kind !== 'gmail') return setLinking(source)
     connect.mutate(source.id, {
       onSuccess: (r) => r.auth_url && redirect(r.auth_url),
       onError: (e) =>
@@ -165,33 +179,22 @@ export default function SourcesPage() {
         <Empty title="No sources yet" action={<Button variant="primary" onClick={() => setAdding(true)}>Add source</Button>}>Add Gmail, Telegram or WhatsApp and choose which agent handles each one.</Empty>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-line bg-[#1A1A1A]">
-          <div className="min-w-[860px]">
+          <div className="min-w-[1020px]">
             <div aria-hidden className={`grid ${COLS} h-10 items-center gap-4 border-b border-line bg-[#181818] px-5 text-xs font-medium text-muted`}>
-              <span>Source</span><span>Connection</span><span>Agent</span><span>Chats</span><span className="text-right">On</span>
+              <span>Source</span><span>Connection</span><span>Agent</span><span>Read every</span><span>Chats</span><span className="text-right">On</span>
             </div>
             <ul aria-label="Sources">
-              {list.map((s) => <SourceRow key={s.id} source={s} onChats={() => setChats(s)} onConnect={() => startConnect(s)} onDelete={() => setDeleting(s)} />)}
+              {list.map((s) => <SourceRow key={s.id} source={s} onChats={() => setChats(s)} onConnect={() => startConnect(s)} onDelete={() => setDeleting(s)} onInstructions={() => setNoting(s)} />)}
             </ul>
           </div>
         </div>
       )}
       <p className="text-[12.5px] text-muted">A source can only be turned on once it has an agent.</p>
 
-      {adding && <NewSourceDialog providers={providers.data ?? []} onClose={() => setAdding(false)} />}
+      {adding && <NewSourceDialog providers={providers.data ?? []} onClose={() => setAdding(false)} onLink={(s) => { setAdding(false); setLinking(s) }} />}
       {chats && <ChatsDialog source={chats} onClose={() => setChats(null)} />}
-      {connectInfo && (
-        <Dialog open onClose={() => setConnectInfo(null)} title={`Connect ${SOURCE_KINDS[connectInfo.kind].label}`} description="Fidus connects only to read." footer={<Button variant="primary" onClick={() => setConnectInfo(null)}>Got it</Button>}>
-          <div className="flex flex-col items-center gap-3 py-4 text-center">
-            <BrandTile brand={connectInfo.kind} size={52} />
-            <p className="max-w-md text-[13.5px] leading-5 text-ink-3">
-              {connectInfo.kind === 'whatsapp' && 'You will link Fidus as one more device by scanning a QR code from Settings › Linked devices.'}
-              {connectInfo.kind === 'telegram' && 'You will sign in with your number and the code Telegram sends you.'}
-              {connectInfo.kind === 'gmail' && 'You will sign in with Google and accept a read-only permission.'}
-            </p>
-            <p className="rounded-full bg-hover px-3 py-1 text-xs text-muted">Coming in the next version</p>
-          </div>
-        </Dialog>
-      )}
+      {linking && <LinkDialog source={linking} onClose={() => setLinking(null)} />}
+      {noting && <InstructionsDialog source={noting} onClose={() => setNoting(null)} />}
       {deleting && (
         <Dialog
           open

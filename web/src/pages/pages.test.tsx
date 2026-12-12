@@ -12,8 +12,8 @@ import SummaryPage from './SummaryPage'
 
 afterEach(() => vi.unstubAllGlobals())
 
-const gmail: Source = { id: 1, name: 'Gmail trabajo', kind: 'gmail', enabled: true, provider_id: 1, area: 'trabajo', filter_mode: 'all', selected_chats: 0, status: 'connected', account: '', last_error: '', ...stamp }
-const whatsapp: Source = { id: 2, name: 'WhatsApp', kind: 'whatsapp', enabled: false, provider_id: null, area: '', filter_mode: 'allow', selected_chats: 1, status: 'disconnected', account: '', last_error: '', ...stamp }
+const gmail: Source = { id: 1, name: 'Gmail trabajo', kind: 'gmail', enabled: true, provider_id: 1, area: 'trabajo', sync_minutes: null, instructions: '', filter_mode: 'all', selected_chats: 0, status: 'connected', account: '', last_error: '', ...stamp }
+const whatsapp: Source = { id: 2, name: 'WhatsApp', kind: 'whatsapp', enabled: false, provider_id: null, area: '', sync_minutes: null, instructions: '', filter_mode: 'allow', selected_chats: 1, status: 'disconnected', account: '', last_error: '', ...stamp }
 const claude: Provider = { id: 1, name: 'Claude', kind: 'claude_code', base_url: 'http://claude:8080', model: 'haiku', has_api_key: false, ...stamp }
 const openrouter: Provider = { id: 2, name: 'OpenRouter', kind: 'openai', base_url: 'https://openrouter.ai/api/v1', model: 'x/y', has_api_key: true, ...stamp }
 const task = (over: Partial<Task>): Task => ({ id: 1, title: 'Tarea', notes: '', status: 'todo', area: '', priority: '', position: 1, source_id: null, ...stamp, ...over })
@@ -250,5 +250,211 @@ describe('SourcesPage connections', () => {
     mockApi({ 'GET /api/sources': { sources: [{ ...gmail, account: 'owner@example.com', last_error: '' }] }, 'GET /api/providers': { providers: [claude] } })
     renderAt('/sources?connected=1', '/sources', <SourcesPage />)
     expect(await screen.findByText('Gmail trabajo is connected')).toBeInTheDocument()
+  })
+})
+
+describe('SourcesPage live connections', () => {
+  const telegram: Source = { ...whatsapp, id: 4, name: 'Telegram', kind: 'telegram', filter_mode: 'all', selected_chats: 0 }
+
+  it('shows the WhatsApp QR code to scan', async () => {
+    const calls = mockApi({
+      'GET /api/sources': { sources: [whatsapp] },
+      'GET /api/providers': { providers: [claude] },
+      'POST /api/sources/2/connect': { step: 'qr' },
+      'GET /api/sources/2/link': { step: 'qr', qr: 'data:image/png;base64,AAAA' },
+    })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect WhatsApp' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Link WhatsApp' })
+    expect(await within(dialog).findByRole('img', { name: 'WhatsApp QR code' })).toHaveAttribute('src', 'data:image/png;base64,AAAA')
+    expect(within(dialog).getByText(/Linked devices/)).toBeInTheDocument()
+    expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/sources/2/connect' }))
+  })
+
+  it('closes and confirms once WhatsApp is linked', async () => {
+    mockApi({
+      'GET /api/sources': { sources: [whatsapp] },
+      'GET /api/providers': { providers: [claude] },
+      'POST /api/sources/2/connect': { step: 'qr' },
+      'GET /api/sources/2/link': { step: 'connected' },
+    })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect WhatsApp' }))
+    expect(await screen.findByText('WhatsApp is connected')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('offers a new code when the QR expires', async () => {
+    const calls = mockApi({
+      'GET /api/sources': { sources: [whatsapp] },
+      'GET /api/providers': { providers: [claude] },
+      'POST /api/sources/2/connect': { step: 'qr' },
+      'GET /api/sources/2/link': { step: 'expired' },
+    })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect WhatsApp' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Link WhatsApp' })
+    expect(await within(dialog).findByText('The code expired before it was scanned.')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'New code' }))
+    expect(calls.filter((c) => c.path === '/api/sources/2/connect')).toHaveLength(2)
+  })
+
+  it('signs in to Telegram with the phone, the code and the password', async () => {
+    const answers = [
+      Response.json({ step: 'code' }),
+      Response.json({ error: 'That code is not right' }, { status: 422 }),
+      Response.json({ step: 'password', hint: 'pet name' }),
+      Response.json({ step: 'connected' }),
+    ]
+    const calls = mockApi({
+      'GET /api/sources': { sources: [telegram] },
+      'GET /api/providers': { providers: [claude] },
+      'POST /api/sources/4/connect': { step: 'phone' },
+      'POST /api/sources/4/link': () => answers.shift()!,
+    })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect Telegram' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Sign in to Telegram' })
+
+    await userEvent.type(within(dialog).getByLabelText('Phone number'), '+5491100000000')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send code' }))
+    const code = await within(dialog).findByLabelText('Code')
+    await userEvent.type(code, '11111')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    expect(await within(dialog).findByText('That code is not right')).toBeInTheDocument()
+
+    await userEvent.clear(within(dialog).getByLabelText('Code'))
+    await userEvent.type(within(dialog).getByLabelText('Code'), '22222')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    const pass = await within(dialog).findByLabelText('Two-step password')
+    expect(within(dialog).getByText('Hint: pet name')).toBeInTheDocument()
+    await userEvent.type(pass, 'secret')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+
+    expect(await screen.findByText('Telegram is connected')).toBeInTheDocument()
+    expect(calls.filter((c) => c.path === '/api/sources/4/link').map((c) => c.body)).toEqual([
+      { value: '+5491100000000' }, { value: '11111' }, { value: '22222' }, { value: 'secret' },
+    ])
+  })
+
+  it('explains when Telegram is not set up', async () => {
+    mockApi({
+      'GET /api/sources': { sources: [telegram] },
+      'GET /api/providers': { providers: [claude] },
+      'POST /api/sources/4/connect': () => Response.json({ error: 'telegram sign-in is not configured' }, { status: 503 }),
+    })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect Telegram' }))
+    expect(await screen.findByText(/TELEGRAM_APP_ID/)).toBeInTheDocument()
+  })
+})
+
+describe('SourcesPage connection label', () => {
+  it('does not call a broken source connected', async () => {
+    const broken: Source = { ...gmail, status: 'error', account: '', last_error: 'session gone' }
+    mockApi({ 'GET /api/sources': { sources: [broken] }, 'GET /api/providers': { providers: [claude] } })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    expect(await screen.findByText('Not working')).toBeInTheDocument()
+    expect(screen.queryByText('Connected')).not.toBeInTheDocument()
+  })
+})
+
+describe('SourcesPage link recovery', () => {
+  const telegram: Source = { ...whatsapp, id: 4, name: 'Telegram', kind: 'telegram', filter_mode: 'all', selected_chats: 0 }
+
+  it('shows a fresh QR code after asking for a new one', async () => {
+    let linked = 0
+    mockApi({
+      'GET /api/sources': { sources: [whatsapp] },
+      'GET /api/providers': { providers: [claude] },
+      'POST /api/sources/2/connect': () => {
+        linked++
+        return Response.json({ step: 'qr' })
+      },
+      'GET /api/sources/2/link': () => Response.json(linked > 1 ? { step: 'qr', qr: 'data:image/png;base64,NEW' } : { step: 'expired' }),
+    })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect WhatsApp' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Link WhatsApp' })
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'New code' }))
+    expect(await within(dialog).findByRole('img', { name: 'WhatsApp QR code' })).toHaveAttribute('src', 'data:image/png;base64,NEW')
+  })
+
+  it('goes back to the phone step when the code expired', async () => {
+    const answers = [Response.json({ step: 'code' }), Response.json({ error: 'The code expired; start again', step: 'phone' }, { status: 422 })]
+    mockApi({
+      'GET /api/sources': { sources: [telegram] },
+      'GET /api/providers': { providers: [claude] },
+      'POST /api/sources/4/connect': { step: 'phone' },
+      'POST /api/sources/4/link': () => answers.shift()!,
+    })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect Telegram' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Sign in to Telegram' })
+    await userEvent.type(within(dialog).getByLabelText('Phone number'), '+5491100000000')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send code' }))
+    await userEvent.type(await within(dialog).findByLabelText('Code'), '11111')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    expect(await within(dialog).findByText('The code expired; start again')).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('Phone number')).toBeInTheDocument()
+  })
+
+  it('starts over cleanly after a failed sign-in', async () => {
+    const answers = [Response.json({ step: 'code' }), Response.json({ error: 'This Telegram account is already linked to another source', step: 'failed' }, { status: 422 })]
+    const calls = mockApi({
+      'GET /api/sources': { sources: [telegram] },
+      'GET /api/providers': { providers: [claude] },
+      'POST /api/sources/4/connect': { step: 'phone' },
+      'POST /api/sources/4/link': () => answers.shift()!,
+    })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect Telegram' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Sign in to Telegram' })
+    await userEvent.type(within(dialog).getByLabelText('Phone number'), '+5491100000000')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send code' }))
+    await userEvent.type(await within(dialog).findByLabelText('Code'), '11111')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    expect(await within(dialog).findByText('This Telegram account is already linked to another source')).toBeInTheDocument()
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start again' }))
+    expect(await within(dialog).findByLabelText('Phone number')).toHaveValue('')
+    expect(within(dialog).queryByText('This Telegram account is already linked to another source')).not.toBeInTheDocument()
+    expect(calls.filter((c) => c.path === '/api/sources/4/connect')).toHaveLength(2)
+  })
+})
+
+describe('SourcesPage sync interval', () => {
+  it('sets how often each source is read', async () => {
+    let current: Source = gmail
+    const calls = mockApi({
+      'GET /api/sources': () => Response.json({ sources: [current], default_sync_minutes: 10 }),
+      'GET /api/providers': { providers: [claude] },
+      'PATCH /api/sources/1': (body: unknown) => {
+        const b = body as { sync_minutes?: number; clear_sync_minutes?: boolean }
+        current = { ...current, sync_minutes: b.clear_sync_minutes ? null : (b.sync_minutes ?? current.sync_minutes) }
+        return Response.json(current)
+      },
+    })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    const every = await screen.findByRole('combobox', { name: 'Read Gmail trabajo every' })
+    expect(every).toHaveTextContent('Default (10 min)')
+    await userEvent.click(every)
+    await userEvent.click(screen.getByRole('option', { name: '30 min' }))
+    expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/api/sources/1', body: { sync_minutes: 30 } }))
+    await userEvent.click(screen.getByRole('combobox', { name: 'Read Gmail trabajo every' }))
+    await userEvent.click(screen.getByRole('option', { name: 'Default (10 min)' }))
+    expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/api/sources/1', body: { clear_sync_minutes: true } }))
+  })
+})
+
+describe('SourcesPage instructions', () => {
+  it('saves notes for the source agent', async () => {
+    const calls = mockApi({ 'GET /api/sources': { sources: [gmail] }, 'GET /api/providers': { providers: [claude] }, 'PATCH /api/sources/1': gmail })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Instructions for Gmail trabajo' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Instructions for Gmail trabajo' })
+    await userEvent.type(within(dialog).getByLabelText('Instructions'), 'Support week: HPC tickets first.')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/api/sources/1', body: { instructions: 'Support week: HPC tickets first.' } }))
   })
 })

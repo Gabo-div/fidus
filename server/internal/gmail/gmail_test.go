@@ -129,7 +129,7 @@ func TestFetchReadsNewMailOldestFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(q, "after:1765450000") || !strings.Contains(q, "-in:sent") || !strings.Contains(q, "-in:spam") {
+	if !strings.Contains(q, "after:1765450000") || !strings.Contains(q, "{in:sent in:inbox} -category:promotions -category:social") || !strings.Contains(q, "-in:spam") {
 		t.Fatalf("query %q", q)
 	}
 	if len(msgs) != 2 || msgs[0].ExternalID != "m1" || msgs[1].ExternalID != "m2" {

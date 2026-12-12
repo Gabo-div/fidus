@@ -4,6 +4,7 @@ import type * as memory from './memory'
 import type * as providers from './providers'
 import type * as sources from './sources'
 import type * as activity from './activity'
+import type * as outputs from './outputs'
 
 //////////
 // source: dto.go
@@ -78,6 +79,10 @@ export interface UpdateProviderRequest {
 }
 export interface SourceList {
   sources: sources.Source[];
+  /**
+   * DefaultSyncMinutes applies to sources without their own sync_minutes.
+   */
+  default_sync_minutes: number /* int */;
 }
 export interface CreateSourceRequest {
   name: string;
@@ -85,6 +90,8 @@ export interface CreateSourceRequest {
   enabled?: boolean;
   provider_id?: number /* int64 */;
   area?: string;
+  sync_minutes?: number /* int */;
+  instructions?: string;
 }
 export interface UpdateSourceRequest {
   name?: string;
@@ -92,6 +99,9 @@ export interface UpdateSourceRequest {
   provider_id?: number /* int64 */;
   clear_provider?: boolean;
   area?: string;
+  sync_minutes?: number /* int */;
+  clear_sync_minutes?: boolean;
+  instructions?: string;
 }
 export interface TaskDetail {
   task: tasks.Task;
@@ -109,6 +119,41 @@ export interface SetFilterRequest {
 }
 export interface ConnectResponse {
   auth_url?: string;
+  step?: string;
+}
+/**
+ * LinkStatus is where linking a WhatsApp or Telegram source stands.
+ */
+export interface LinkStatus {
+  step: string;
+  qr?: string;
+  hint?: string;
+  message?: string;
+}
+/**
+ * LinkError is a sign-in answer the owner can correct, with the step the sign-in is now at.
+ */
+export interface LinkError {
+  error: string;
+  step: string;
+}
+export interface LinkRequest {
+  value: string;
+}
+export interface OutputList {
+  outputs: outputs.Output[];
+}
+export interface CreateOutputRequest {
+  name: string;
+  token: string;
+  times: string[];
+  days: number /* int */[];
+}
+export interface UpdateOutputRequest {
+  name?: string;
+  enabled?: boolean;
+  times?: string[];
+  days?: number /* int */[];
 }
 export interface SyncResponse {
   new: number /* int */;

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -36,6 +37,8 @@ type Message struct {
 	Link       string
 	SentAt     time.Time
 	Kind       tasks.ContextKind
+	// FromOwner comes from the source's own flag for messages the owner sent.
+	FromOwner bool
 }
 
 type Result struct {
@@ -164,13 +167,49 @@ func (p *Pipeline) unread(ctx context.Context, src sources.Source, msgs []Messag
 	return out, nil
 }
 
-func (p *Pipeline) context(ctx context.Context) (open []string, known map[string]bool, confirmed []string, err error) {
+// lane decides which existing tasks and facts an agent may see: items from sources routed to the same agent,
+// and items the owner made by hand unless their area belongs only to sources of other agents.
+func (p *Pipeline) lane(ctx context.Context, src sources.Source) (func(sourceID *int64, area string) bool, error) {
+	list, err := p.sources.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	agentOf := map[int64]int64{}
+	mine, others := map[string]bool{}, map[string]bool{}
+	for _, s := range list {
+		if s.ProviderID == nil {
+			continue
+		}
+		agentOf[s.ID] = *s.ProviderID
+		if s.Area == "" {
+			continue
+		}
+		if *s.ProviderID == *src.ProviderID {
+			mine[s.Area] = true
+		} else {
+			others[s.Area] = true
+		}
+	}
+	return func(sourceID *int64, area string) bool {
+		if sourceID != nil {
+			agent, ok := agentOf[*sourceID]
+			return ok && agent == *src.ProviderID
+		}
+		return mine[area] || !others[area]
+	}, nil
+}
+
+func (p *Pipeline) context(ctx context.Context, src sources.Source) (open []string, known map[string]bool, confirmed []string, err error) {
+	visible, err := p.lane(ctx, src)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	all, err := p.tasks.List(ctx, tasks.Filter{})
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	for _, t := range all {
-		if t.Status != tasks.StatusDone && len(open) < 200 {
+		if t.Status != tasks.StatusDone && len(open) < 200 && visible(t.SourceID, t.Area) {
 			open = append(open, t.Title)
 		}
 	}
@@ -180,6 +219,9 @@ func (p *Pipeline) context(ctx context.Context) (open []string, known map[string
 	}
 	known = map[string]bool{}
 	for _, f := range facts {
+		if !visible(f.SourceID, f.Area) {
+			continue
+		}
 		known[strings.ToLower(strings.TrimSpace(f.Text))] = true
 		if f.Status == memory.StatusConfirmed && len(confirmed) < 100 {
 			confirmed = append(confirmed, f.Text)
@@ -188,14 +230,36 @@ func (p *Pipeline) context(ctx context.Context) (open []string, known map[string
 	return open, known, confirmed, nil
 }
 
+// author keeps "Me" for the owner only; anyone else who calls themselves that is relabelled.
+func author(m Message) string {
+	if !m.FromOwner && strings.EqualFold(strings.TrimSpace(m.Author), "me") {
+		return "Someone else calling themselves Me"
+	}
+	return m.Author
+}
+
+var urlPattern = regexp.MustCompile(`https?://[^\s<>"')\]]+`)
+
+// keepLinks removes URLs the agent wrote that do not appear in the messages it was given.
+func keepLinks(text string, batch []Message) string {
+	return urlPattern.ReplaceAllStringFunc(text, func(u string) string {
+		for _, m := range batch {
+			if strings.Contains(m.Body, u) || strings.Contains(m.Subject, u) || m.Link == u {
+				return u
+			}
+		}
+		return "[link removed]"
+	})
+}
+
 func (p *Pipeline) process(ctx context.Context, src sources.Source, client agents.Client, batch []Message) (Result, error) {
-	open, known, confirmed, err := p.context(ctx)
+	open, known, confirmed, err := p.context(ctx, src)
 	if err != nil {
 		return Result{}, err
 	}
-	req := agents.Request{Today: p.now(), Source: src.Name, Area: src.Area, Facts: confirmed, OpenTasks: open}
+	req := agents.Request{Today: p.now(), Instructions: src.Instructions, Source: src.Name, Area: src.Area, Facts: confirmed, OpenTasks: open}
 	for _, m := range batch {
-		req.Messages = append(req.Messages, agents.Message{Author: m.Author, Chat: m.ChatName, Subject: m.Subject, Body: clip(m.Body, maxBody), SentAt: m.SentAt})
+		req.Messages = append(req.Messages, agents.Message{Owner: m.FromOwner, Author: author(m), Chat: m.ChatName, Subject: m.Subject, Body: clip(m.Body, maxBody), SentAt: m.SentAt})
 	}
 	proposal, err := client.Propose(ctx, req)
 	if err != nil {
@@ -282,7 +346,7 @@ func guardTask(t agents.Task, src sources.Source, batch []Message, titles map[st
 	if area == "" {
 		area = src.Area
 	}
-	n := tasks.New{Title: title, Notes: clip(t.Notes, 2000), Status: tasks.StatusReview, Area: area, Priority: priority, Due: parseDue(t.Due), SourceID: &src.ID}
+	n := tasks.New{Title: title, Notes: clip(keepLinks(t.Notes, batch), 2000), Status: tasks.StatusReview, Area: area, Priority: priority, Due: parseDue(t.Due), SourceID: &src.ID}
 	for _, i := range ev {
 		m := batch[i]
 		n.Context = append(n.Context, tasks.Context{Kind: m.Kind, Author: clip(m.Author, 200), Subject: clip(m.Subject, 300), Body: clip(m.Body, maxBody), Link: m.Link, SentAt: m.SentAt})
