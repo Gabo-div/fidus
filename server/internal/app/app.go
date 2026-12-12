@@ -1,0 +1,237 @@
+package app
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"go.uber.org/fx"
+	"go.uber.org/fx/fxevent"
+
+	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
+	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
+	"github.com/Gabo-div/n8n-assistant/server/internal/api"
+	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
+	"github.com/Gabo-div/n8n-assistant/server/internal/config"
+	"github.com/Gabo-div/n8n-assistant/server/internal/db"
+	"github.com/Gabo-div/n8n-assistant/server/internal/gmail"
+	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
+	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
+	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
+	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
+	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
+	"github.com/Gabo-div/n8n-assistant/server/internal/web"
+)
+
+// Core wires storage and services; commands that don't serve HTTP use only this.
+func Core() fx.Option {
+	return fx.Module("core",
+		fx.Provide(
+			func() (config.Config, error) { return config.Load(os.Getenv) },
+			func() func() time.Time { return time.Now },
+			openDB,
+			func(cfg config.Config) (*secretbox.Box, error) { return secretbox.New(cfg.SecretKey) },
+			auth.NewService,
+			tasks.NewStore,
+			memory.NewStore,
+			providers.NewStore,
+			sources.NewStore,
+			activity.NewStore,
+			newGoogle,
+			newPipeline,
+			newSyncer,
+		),
+	)
+}
+
+// Serve adds the HTTP server on top of Core.
+func Serve() fx.Option {
+	return fx.Options(
+		Core(),
+		fx.Module("http",
+			fx.Provide(
+				func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(5, time.Minute, now) },
+				func(p *providers.Store) *providers.Checker {
+					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second})
+				},
+				newHandler,
+				listen,
+			),
+			fx.Invoke(runServer, runSyncer),
+		),
+	)
+}
+
+func Logger() fx.Option {
+	return fx.WithLogger(func() fxevent.Logger {
+		l := &fxevent.SlogLogger{Logger: slog.Default()}
+		l.UseLogLevel(slog.LevelDebug)
+		return l
+	})
+}
+
+func openDB(lc fx.Lifecycle, cfg config.Config) (*sql.DB, error) {
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, err
+	}
+	conn, err := db.Open(filepath.Join(cfg.DataDir, "assistant.db"))
+	if err != nil {
+		return nil, err
+	}
+	lc.Append(fx.StopHook(conn.Close))
+	return conn, nil
+}
+
+type handlerDeps struct {
+	fx.In
+	Config    config.Config
+	Auth      *auth.Service
+	Limiter   *auth.Limiter
+	Tasks     *tasks.Store
+	Memory    *memory.Store
+	Providers *providers.Store
+	Sources   *sources.Store
+	Activity  *activity.Store
+	Checker   *providers.Checker
+	Box       *secretbox.Box
+	OAuth     *gmail.OAuth `optional:"true"`
+	Syncer    *syncer.Syncer
+}
+
+func newHandler(d handlerDeps) http.Handler {
+	return api.NewHandler(api.Deps{
+		Auth:          d.Auth,
+		Limiter:       d.Limiter,
+		Tasks:         d.Tasks,
+		Memory:        d.Memory,
+		Providers:     d.Providers,
+		Sources:       d.Sources,
+		Activity:      d.Activity,
+		Checker:       d.Checker,
+		Location:      d.Config.Location,
+		Box:           d.Box,
+		Google:        googleAuth(d.OAuth),
+		Syncer:        d.Syncer,
+		Static:        web.Files(),
+		SecureCookies: d.Config.SecureCookies,
+	})
+}
+
+func listen(cfg config.Config) (net.Listener, error) {
+	return net.Listen("tcp", cfg.Addr)
+}
+
+func runServer(lc fx.Lifecycle, sd fx.Shutdowner, ln net.Listener, handler http.Handler) {
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+	lc.Append(fx.Hook{
+		OnStart: func(context.Context) error {
+			go func() {
+				if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					slog.Error("http server stopped", "err", err)
+					sd.Shutdown(fx.ExitCode(1))
+				}
+			}()
+			slog.Info("listening", "addr", ln.Addr().String(), "web", web.Files() != nil)
+			return nil
+		},
+		OnStop: srv.Shutdown,
+	})
+}
+
+// newGoogle returns nil when Google sign-in is not configured, which turns Gmail connections off.
+func newGoogle(cfg config.Config, now func() time.Time) *gmail.OAuth {
+	if !cfg.GoogleEnabled() {
+		return nil
+	}
+	return gmail.NewOAuth(cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.PublicURL+"/api/oauth/google/callback", now)
+}
+
+type googleAdapter struct{ oauth *gmail.OAuth }
+
+func googleAuth(o *gmail.OAuth) api.GoogleAuth {
+	if o == nil {
+		return nil
+	}
+	return googleAdapter{o}
+}
+
+func (g googleAdapter) Begin(id int64) string { return g.oauth.Begin(id) }
+
+func (g googleAdapter) Finish(ctx context.Context, state, code string) (int64, []byte, string, error) {
+	id, tok, err := g.oauth.Finish(ctx, state, code)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	client, _ := g.oauth.HTTPClient(ctx, tok)
+	account, err := gmail.Client{HTTP: client, Base: gmail.API}.Profile(ctx)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	creds, err := json.Marshal(tok)
+	return id, creds, account, err
+}
+
+func newPipeline(conn *sql.DB, s *sources.Store, t *tasks.Store, m *memory.Store, p *providers.Store, now func() time.Time) *ingest.Pipeline {
+	client := &http.Client{Timeout: 10 * time.Minute}
+	return ingest.New(conn, s, t, m, p, func(prov providers.Provider, key string) agents.Client {
+		if prov.Kind == providers.KindClaudeCode {
+			return agents.ClaudeCode{BaseURL: prov.BaseURL, HTTP: client}
+		}
+		return agents.OpenAI{BaseURL: prov.BaseURL, Model: prov.Model, Key: key, HTTP: client}
+	}, now)
+}
+
+type syncerDeps struct {
+	fx.In
+	Sources  *sources.Store
+	Box      *secretbox.Box
+	Pipeline *ingest.Pipeline
+	OAuth    *gmail.OAuth `optional:"true"`
+	Now      func() time.Time
+}
+
+func newSyncer(d syncerDeps) *syncer.Syncer {
+	pollers := map[sources.Kind]syncer.Poller{}
+	if d.OAuth != nil {
+		pollers[sources.KindGmail] = gmail.Poller{OAuth: d.OAuth, API: gmail.API, Now: d.Now}
+	}
+	return syncer.New(d.Sources, d.Box, d.Pipeline, pollers)
+}
+
+func runSyncer(lc fx.Lifecycle, cfg config.Config, s *syncer.Syncer) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	lc.Append(fx.Hook{
+		OnStart: func(context.Context) error {
+			go func() {
+				defer close(done)
+				s.Run(ctx, cfg.SyncInterval)
+			}()
+			return nil
+		},
+		OnStop: func(stop context.Context) error {
+			cancel()
+			select {
+			case <-done:
+			case <-stop.Done():
+			}
+			return nil
+		},
+	})
+}

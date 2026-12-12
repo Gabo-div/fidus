@@ -15,7 +15,7 @@ Read [README.md](README.md) first: it explains the services, the workflow and th
   - `.env`, `workflow/instance.json`, `data/`, `whatsapp-data/`, `telegram-data/`;
   - any token, email address, phone number or chat ID.
   - Secrets are entered by the owner in n8n or `.env`, never pasted into a chat.
-- **Language:** code, comments, commits and docs in English. Text the owner reads in Notion or Telegram is in Spanish.
+- **Language:** code, comments, commits and docs in English. The Go app's web UI is in English; the n8n workflow's Notion pages and Telegram messages stay in Spanish.
 - **Tests first:** write or extend a test, see it fail, then implement. Never change a test to make it pass.
 - **Keep the lanes apart.** Work sources go only to the `claude` service, never to OpenRouter or the personal context. `workflow/tests/lanes.test.mjs` walks the graph from each trigger and must keep passing. A new step that both lanes share either works for both or gets a *Work Lane?* switch (condition `$('Define Window').first().json.lane`, or `$('Plan Compaction').first().json.lane` in the morning compaction, equals `work`; true branch = work).
 
@@ -44,6 +44,17 @@ The live workflow is in n8n; `workflow/assistant.json` is its committed copy. Wi
 - **The claude service** gets untrusted text, so it runs Claude Code with `--tools ""`, `--strict-mcp-config` and no saved sessions. Keep it that way; its tests are in `claude/tests/`.
 - **Importing** with `workflow/import.sh` deactivates the workflow. Publish it right after, or the hourly runs stop.
 
+## The Go service (`server/`, `web/`)
+
+- **Dependency injection with Uber Fx:** all wiring lives in `internal/app` (`Core()` for storage and services, `Serve()` adds HTTP). Packages expose plain constructors that take their dependencies, including a `now func() time.Time` clock, and don't import Fx. `internal/app/app_test.go` boots the real graph; keep it passing when adding providers.
+- **HTTP with Gin:** routes are in `internal/api/api.go`. Request and response types live in `internal/api/dto.go` and are validated with `binding` tags: validation errors return 422, malformed or unknown fields return 400. Errors are `{"error": "..."}`.
+- **Frontend types:** `npm run gen:api` in `web/` runs tygo over the `model.go` of `tasks`, `memory`, `providers`, `sources` and `activity`, plus `api/dto.go`, and writes `web/src/api/types/`. Commit the generated files.
+- **Schema changes:** add a new numbered file under `server/internal/db/migrations/`. Never edit one that has shipped.
+- **Activity:** every change a source proposes or the owner makes is recorded with `activity.Record` inside the same transaction as the change, so the history never disagrees with the data. Resumen's stats read it.
+- **Frontend:** no UI library. Our components live in `web/src/components/ui` (Dialog with focus trap, Select as a WAI-ARIA combobox, OtpInput, Switch, Popover, Toast) and follow the design tokens in `web/src/index.css`. Pages are lazy-loaded; mutations that the user sees right away are optimistic and roll back on error (`web/src/api/queries.ts`). Fonts are bundled, not loaded from Google, because the CSP only allows `'self'`.
+- **Sources and agents:** connectors (`internal/gmail`, later Telegram and WhatsApp) only read. `internal/syncer` polls them and hands messages to `internal/ingest`, which filters chats, drops what it already saw, asks the source's agent (`internal/agents`) and keeps only suggestions that pass its guards: they become `review` tasks and `proposed` facts with the original messages as context. Message text is fenced as untrusted data in the prompt; never let an agent update, close or confirm anything. Connector credentials are sealed per source (`syncer.Seal`).
+- **Security:** keep `http.CrossOriginProtection`, the security headers, the body limit and the session middleware on every private route. Anything a source or a model writes stays `proposed` or `review` until the owner acts.
+
 ## Testing against real data without side effects
 
 A manual run of *Every Hour* is a real run: it writes to Notion and moves every checkpoint (the WhatsApp and `gmail:<alias>` rows in `whatsapp_checkpoint`, and each Telegram chat's position).
@@ -61,6 +72,8 @@ A manual run of *Every Hour* is a real run: it writes to Notion and moves every 
 ## Tests
 
 ```sh
+(cd server && go vet ./... && go test ./...)
+(cd web && npm run typecheck && npm run lint && npm test)
 node --test workflow/tests/
 node --test claude/tests/
 python3 -m unittest discover -s workflow/tests

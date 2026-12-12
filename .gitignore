@@ -7,3 +7,6 @@ telegram-data/
 __pycache__/
 .venv/
 workflow/instance.json
+node_modules/
+server/internal/web/dist/app/
+.dev/

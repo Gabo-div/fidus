@@ -1,0 +1,10 @@
+**/node_modules
+**/.git
+data
+local-files
+whatsapp-data
+telegram-data
+whatsapp-mcp
+.env
+workflow/instance.json
+server/internal/web/dist/app

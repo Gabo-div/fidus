@@ -19,6 +19,36 @@ A self-hosted personal assistant that reads your WhatsApp, Telegram and Gmail, k
 
 Everything runs in Docker on your own machine. The only data that leaves it goes to the model providers (OpenRouter with zero-data-retention routing for personal sources, Claude for the work lane) and to Notion.
 
+## Go rewrite (in progress, branch `go-rewrite`)
+
+The n8n workflow is being replaced by a single Go service with its own web app. While it is built, n8n keeps running.
+
+- **One container, one port:** the Go binary serves the API under `/api/` and the built React app for everything else.
+- **Built in, no Notion:** a kanban board (`Por revisar`, `Pendiente`, `En curso`, `En espera`, `Hecho`) and the memory, both stored in SQLite.
+- **Sign-in:** one owner account, password (Argon2id) plus an authenticator code (TOTP). Codes can't be reused, logins are rate limited, and sessions live in an `HttpOnly`, `SameSite=Strict` cookie.
+- **Hardening:**
+  - cross-origin writes are rejected;
+  - a strict Content-Security-Policy;
+  - secrets at rest are encrypted with `ASSISTANT_SECRET_KEY`;
+  - the container is distroless, read-only, non-root and has no capabilities.
+- **Next:** sources (Gmail, Telegram, WhatsApp) configured in the app, each routed to the AI provider you choose, with the guards ported from the workflow.
+
+**Running it**
+
+1. Set `ASSISTANT_SECRET_KEY` in `.env` (`openssl rand -base64 32`). Keep a copy somewhere safe: without it, stored secrets can't be read.
+2. Run `docker compose up -d --build assistant`.
+3. Run `docker compose run --rm -it assistant owner` to create the owner. Add the printed secret to your authenticator app.
+4. Open `http://127.0.0.1:8090` or publish it on the tailnet with `tailscale serve`. Session cookies are `Secure`, so outside `localhost` use HTTPS.
+
+**Developing**
+
+```sh
+cd server && ASSISTANT_SECRET_KEY=$(openssl rand -base64 32) ASSISTANT_DATA_DIR=../.dev \
+  ASSISTANT_ADDR=127.0.0.1:8080 go run ./cmd/assistant      # API on :8080
+cd web && npm run dev                                         # app on :5173, proxies /api
+cd web && npm run gen:api   # after changing Go types or DTOs: regenerates src/api/types/
+```
+
 ## How it works
 
 ```
@@ -110,7 +140,10 @@ To set it up, run `claude setup-token`, put the token in `.env` as `CLAUDE_CODE_
 ## Repository layout
 
 ```
-compose.yaml              the four services
+compose.yaml              the services
+Dockerfile                the Go service with the web app embedded
+server/                   Go service (Gin, Uber Fx): cmd/assistant, internal/app (wiring), internal/* packages and tests
+web/                      React app (Vite, TypeScript, Tailwind, our own components) and its tests
 claude/                   Claude Code runner for the work lane (Node) and its tests
 .env.example              settings for compose
 telegram/                 Telegram reader (Python, uv) and its tests

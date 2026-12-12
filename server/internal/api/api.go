@@ -1,0 +1,144 @@
+package api
+
+import (
+	"context"
+	"io/fs"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
+
+	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
+	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
+	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
+	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
+	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
+	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
+)
+
+const maxBodyBytes = 1 << 20
+
+// GoogleAuth starts and finishes the Google sign-in for a Gmail source.
+type GoogleAuth interface {
+	Begin(sourceID int64) string
+	Finish(ctx context.Context, state, code string) (sourceID int64, credentials []byte, account string, err error)
+}
+
+type Deps struct {
+	Auth          *auth.Service
+	Limiter       *auth.Limiter
+	Tasks         *tasks.Store
+	Memory        *memory.Store
+	Providers     *providers.Store
+	Sources       *sources.Store
+	Activity      *activity.Store
+	Checker       *providers.Checker
+	Location      *time.Location
+	Box           *secretbox.Box
+	Google        GoogleAuth
+	Syncer        *syncer.Syncer
+	Static        fs.FS
+	SecureCookies bool
+}
+
+func NewHandler(d Deps) http.Handler {
+	gin.SetMode(gin.ReleaseMode)
+	binding.EnableDecoderDisallowUnknownFields = true
+
+	engine := gin.New()
+	engine.Use(gin.Recovery(), limitBody)
+	// Clients connect directly or through tailscale serve on loopback; never trust forwarded headers.
+	engine.SetTrustedProxies(nil)
+
+	h := &handlers{d: d, cookie: cookieName(d.SecureCookies)}
+	api := engine.Group("/api")
+	api.GET("/health", h.health)
+	api.POST("/auth/login", h.rateLimitLogin, h.login)
+	// Google redirects here without the SameSite=Strict session cookie; the single-use state authenticates it.
+	api.GET("/oauth/google/callback", h.rateLimitLogin, h.googleCallback)
+
+	private := api.Group("", h.requireSession)
+	private.GET("/auth/me", h.me)
+	private.POST("/auth/logout", h.logout)
+
+	private.GET("/tasks", h.listTasks)
+	private.POST("/tasks", h.createTask)
+	private.GET("/tasks/:id", h.taskDetail)
+	private.PATCH("/tasks/:id", h.updateTask)
+	private.POST("/tasks/:id/accept", h.acceptTask)
+	private.POST("/tasks/:id/discard", h.discardTask)
+	private.POST("/tasks/:id/move", h.moveTask)
+	private.DELETE("/tasks/:id", h.deleteTask)
+
+	private.GET("/memory", h.listFacts)
+	private.POST("/memory", h.createFact)
+	private.PATCH("/memory/:id", h.updateFact)
+	private.POST("/memory/:id/confirm", h.confirmFact)
+	private.DELETE("/memory/:id", h.deleteFact)
+
+	private.GET("/providers", h.listProviders)
+	private.POST("/providers", h.createProvider)
+	private.PATCH("/providers/:id", h.updateProvider)
+	private.DELETE("/providers/:id", h.deleteProvider)
+	private.POST("/providers/:id/check", h.checkProvider)
+
+	private.GET("/sources", h.listSources)
+	private.POST("/sources", h.createSource)
+	private.PATCH("/sources/:id", h.updateSource)
+	private.DELETE("/sources/:id", h.deleteSource)
+	private.GET("/sources/:id/chats", h.sourceChats)
+	private.PUT("/sources/:id/filter", h.setSourceFilter)
+	private.POST("/sources/:id/connect", h.connectSource)
+	private.POST("/sources/:id/disconnect", h.disconnectSource)
+	private.POST("/sources/:id/sync", h.syncSource)
+
+	private.GET("/activity", h.listActivity)
+	private.GET("/stats", h.stats)
+
+	files := static(d.Static)
+	engine.NoRoute(func(c *gin.Context) {
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+			c.JSON(http.StatusNotFound, ErrorResponse{Error: "not found"})
+			return
+		}
+		files.ServeHTTP(c.Writer, c.Request)
+	})
+
+	return securityHeaders(d.SecureCookies, http.NewCrossOriginProtection().Handler(engine))
+}
+
+func limitBody(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+	c.Next()
+}
+
+func cookieName(secure bool) string {
+	if secure {
+		return "__Host-session"
+	}
+	return "session"
+}
+
+func securityHeaders(secure bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+			"img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if secure {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}

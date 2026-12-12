@@ -102,3 +102,33 @@ services:
       - CLAUDE_MODEL=${CLAUDE_MODEL:-haiku}
     tmpfs:
       - /home/node:uid=1000,gid=1000
+
+  assistant:
+    build: .
+    image: assistant:local
+    container_name: assistant
+    restart: unless-stopped
+    # One port serves the web app and the API. Expose it to the tailnet with `tailscale serve`.
+    ports:
+      - "127.0.0.1:${ASSISTANT_PORT:-8090}:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      - ASSISTANT_SECRET_KEY=${ASSISTANT_SECRET_KEY:-}
+      - ASSISTANT_TIMEZONE=${ASSISTANT_TIMEZONE:-UTC}
+      - ASSISTANT_PUBLIC_URL=${ASSISTANT_PUBLIC_URL:-}
+      - ASSISTANT_SYNC_MINUTES=${ASSISTANT_SYNC_MINUTES:-10}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
+      - TZ=${GENERIC_TIMEZONE}
+    volumes:
+      - assistant-data:/data
+
+volumes:
+  assistant-data:

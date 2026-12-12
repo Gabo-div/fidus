@@ -1,0 +1,57 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/geist-mono";
+
+@theme {
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+
+  --color-canvas: #101010;
+  --color-surface: #151515;
+  --color-card: #1c1c1c;
+  --color-raised: #222222;
+  --color-hover: #262626;
+  --color-line: #222222;
+  --color-line-2: #2c2c2c;
+
+  --color-ink: #f2f2f2;
+  --color-ink-2: #d6d6d6;
+  --color-ink-3: #c4c4c4;
+  --color-muted: #9a9a9a;
+  --color-faint: #6e6e6e;
+
+  --color-accent: #e5383b;
+  --color-accent-ink: #ff8a8a;
+  --color-accent-soft: rgb(229 56 59 / 0.14);
+}
+
+@keyframes fade { from { opacity: 0 } }
+@keyframes pop { from { opacity: 0; scale: 0.97 } }
+@keyframes slide { from { opacity: 0; translate: 24px 0 } }
+@keyframes rise { from { opacity: 0; translate: 0 8px } }
+
+@layer base {
+  html {
+    color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    margin: 0;
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: rgb(229 56 59 / 0.35);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 1ms !important;
+      transition-duration: 1ms !important;
+    }
+  }
+}
