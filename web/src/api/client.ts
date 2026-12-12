@@ -3,10 +3,11 @@ import type * as T from './types/api'
 import type { Fact } from './types/memory'
 import type { CheckResult, Provider } from './types/providers'
 import type { LinkStatus as OutputLink, Output } from './types/outputs'
+import type { Mode } from './types/modes'
 import type { Chat, Source } from './types/sources'
 import type { Context, Task } from './types/tasks'
 
-export type { Chat, CheckResult, Context, Fact, Output, OutputLink, Provider, Source, Task }
+export type { Chat, CheckResult, Context, Fact, Mode, Output, OutputLink, Provider, Source, Task }
 export type ActivityEntry = A.Entry
 export type Proposals = A.Proposals
 
@@ -54,6 +55,7 @@ export const api = {
   moveTask: (id: number, body: T.MoveTaskRequest) => request<Task>('POST', `/api/tasks/${id}/move`, body),
   acceptTask: (id: number) => request<Task>('POST', `/api/tasks/${id}/accept`),
   discardTask: (id: number) => request('POST', `/api/tasks/${id}/discard`),
+  reopenTask: (id: number) => request<Task>('POST', `/api/tasks/${id}/reopen`),
   deleteTask: (id: number) => request('DELETE', `/api/tasks/${id}`),
 
   listFacts: (signal?: AbortSignal) => request<T.FactList>('GET', '/api/memory', undefined, signal),
@@ -61,6 +63,11 @@ export const api = {
   updateFact: (id: number, body: T.UpdateFactRequest) => request<Fact>('PATCH', `/api/memory/${id}`, body),
   confirmFact: (id: number) => request<Fact>('POST', `/api/memory/${id}/confirm`),
   deleteFact: (id: number) => request('DELETE', `/api/memory/${id}`),
+
+  listModes: (signal?: AbortSignal) => request<T.ModeList>('GET', '/api/modes', undefined, signal),
+  createMode: (body: T.CreateModeRequest) => request<Mode>('POST', '/api/modes', body),
+  updateMode: (id: number, body: T.UpdateModeRequest) => request<Mode>('PATCH', `/api/modes/${id}`, body),
+  deleteMode: (id: number) => request('DELETE', `/api/modes/${id}`),
 
   listProviders: (signal?: AbortSignal) => request<T.ProviderList>('GET', '/api/providers', undefined, signal),
   createProvider: (body: T.CreateProviderRequest) => request<Provider>('POST', '/api/providers', body),

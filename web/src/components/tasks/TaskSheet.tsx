@@ -1,7 +1,7 @@
-import { ArrowUpRight, Check, FileText, Trash2 } from 'lucide-react'
+import { ArrowUpRight, Check, FileText, Trash2, Undo2 } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import type { Context, Source } from '@/api/client'
-import { useAcceptTask, useDeleteTask, useDiscardTask, useMoveTask, useTaskDetail, useUpdateTask } from '@/api/queries'
+import { useAcceptTask, useDeleteTask, useDiscardTask, useMoveTask, useReopenTask, useTaskDetail, useUpdateTask } from '@/api/queries'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
 import { LogoMark } from '@/components/brand/Logo'
 import { Button } from '@/components/ui/Button'
@@ -53,6 +53,7 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
   const discard = useDiscardTask()
   const remove = useDeleteTask()
   const move = useMoveTask()
+  const reopen = useReopenTask()
   const toast = useToast()
   const [values, setValues] = useState<TaskValues | null>(null)
   const task = detail.data?.task
@@ -151,6 +152,47 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
             </div>
           )}
 
+          {task.status === 'likely_done' && (
+            <div className="flex flex-col gap-3 rounded-2xl border border-[#30354A] bg-[#1A1C24] p-4">
+              <span className="flex items-center gap-2 text-[13px] font-medium text-[#C9CEFA]">
+                <LogoMark size={14} ink="#C9CEFA" tile="#1A1C24" />
+                Fidus read that this is finished · only you can close it
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  variant="primary"
+                  className="flex-1 justify-center"
+                  onClick={() => move.mutate({ id: task.id, body: { status: 'done' }, position: Number.MIN_SAFE_INTEGER }, { onSuccess: () => { toast.show('Marked as done'); onClose() }, onError: failed })}
+                >
+                  <Check aria-hidden className="size-4" strokeWidth={2.4} /> Mark as done
+                </Button>
+                <Button
+                  className="flex-1 justify-center"
+                  onClick={() => reopen.mutate(task.id, { onSuccess: () => { toast.show('Back on the board'); onClose() }, onError: failed })}
+                >
+                  <Undo2 aria-hidden className="size-4" /> Not yet
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {(detail.data?.updates?.length ?? 0) > 0 && (
+            <section aria-labelledby="updates" className="flex flex-col gap-2">
+              <h3 id="updates" className="text-[13px] font-medium text-ink-3">Updates</h3>
+              <ol className="flex flex-col gap-1.5">
+                {detail.data?.updates?.map((u) => {
+                  const from = sources.find((s) => s.id === u.source_id)
+                  return (
+                    <li key={u.id} className="flex flex-col gap-0.5 rounded-xl bg-surface px-3 py-2.5">
+                      <span className="text-[13.5px] leading-5">{u.detail}</span>
+                      <span className="text-xs text-muted">{from ? `${from.name} · ` : ''}{timeAgo(u.at)}</span>
+                    </li>
+                  )
+                })}
+              </ol>
+            </section>
+          )}
+
           {(detail.data?.context.length ?? 0) > 0 && (
             <section aria-labelledby="ctx" className="flex flex-col gap-2.5">
               <h3 id="ctx" className="text-[13px] font-medium text-ink-3">Original context</h3>
@@ -159,7 +201,7 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
           )}
 
           <form id="task-sheet" onSubmit={save} className="flex flex-col gap-[18px]">
-            <TaskFields values={values} onChange={setValues} areas={areas} statuses={task.status === 'review' ? ['review'] : ['todo', 'doing', 'waiting', 'done']} />
+            <TaskFields values={values} onChange={setValues} areas={areas} statuses={task.status === 'review' ? ['review'] : task.status === 'likely_done' ? ['todo', 'doing', 'waiting', 'likely_done', 'done'] : ['todo', 'doing', 'waiting', 'done']} />
           </form>
 
           <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-[13.5px]">

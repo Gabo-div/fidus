@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
+	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
 )
@@ -137,14 +139,59 @@ func (c Client) Profile(ctx context.Context) (string, error) {
 
 type part struct {
 	MimeType string `json:"mimeType"`
+	Filename string `json:"filename"`
 	Headers  []struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
 	} `json:"headers"`
 	Body struct {
-		Data string `json:"data"`
+		Data         string `json:"data"`
+		AttachmentID string `json:"attachmentId"`
+		Size         int    `json:"size"`
 	} `json:"body"`
 	Parts []part `json:"parts"`
+}
+
+func decodeData(data string) ([]byte, error) {
+	raw, err := base64.URLEncoding.DecodeString(data)
+	if err != nil {
+		raw, err = base64.RawURLEncoding.DecodeString(data)
+	}
+	return raw, err
+}
+
+// attachments lists the pictures and PDFs within the size limits, in the order they appear.
+func attachments(p part) []part {
+	var out []part
+	if p.Filename != "" && p.Body.AttachmentID != "" {
+		switch {
+		case strings.HasPrefix(p.MimeType, "image/") && p.Body.Size <= media.MaxImageBytes,
+			p.MimeType == "application/pdf" && p.Body.Size <= media.MaxDocumentBytes:
+			out = append(out, p)
+		}
+	}
+	for _, child := range p.Parts {
+		out = append(out, attachments(child)...)
+	}
+	return out
+}
+
+func (c Client) attachment(ctx context.Context, id string, p part) (media.File, error) {
+	var att struct {
+		Data string `json:"data"`
+	}
+	if err := c.get(ctx, "/messages/"+url.PathEscape(id)+"/attachments/"+url.PathEscape(p.Body.AttachmentID), nil, &att); err != nil {
+		return media.File{}, err
+	}
+	data, err := decodeData(att.Data)
+	if err != nil {
+		return media.File{}, err
+	}
+	kind := media.Image
+	if p.MimeType == "application/pdf" {
+		kind = media.Document
+	}
+	return media.File{Kind: kind, MIME: p.MimeType, Name: p.Filename, Data: data}, nil
 }
 
 type message struct {
@@ -156,11 +203,8 @@ type message struct {
 }
 
 func plainText(p part) string {
-	if p.MimeType == "text/plain" && p.Body.Data != "" {
-		raw, err := base64.URLEncoding.DecodeString(p.Body.Data)
-		if err != nil {
-			raw, _ = base64.RawURLEncoding.DecodeString(p.Body.Data)
-		}
+	if p.MimeType == "text/plain" && p.Body.Data != "" && p.Filename == "" {
+		raw, _ := decodeData(p.Body.Data)
 		return strings.TrimSpace(string(raw))
 	}
 	for _, child := range p.Parts {
@@ -290,6 +334,15 @@ func (c Client) Fetch(ctx context.Context, account string, since time.Time) ([]i
 		}
 		if slices.Contains(m.LabelIDs, "SENT") {
 			msg.FromOwner, msg.Author = true, "Me"
+		}
+		// One attachment that cannot be fetched must not hold back the rest of the mail.
+		for _, p := range attachments(m.Payload) {
+			f, err := c.attachment(ctx, m.ID, p)
+			if err != nil {
+				slog.Warn("gmail: attachment not read", "err", err)
+				continue
+			}
+			msg.Media = append(msg.Media, f)
 		}
 		out = append(out, msg)
 		if at.After(newest) {

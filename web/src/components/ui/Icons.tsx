@@ -15,6 +15,12 @@ const statusPaths: Record<Status, (c: string) => React.ReactNode> = {
       <path d="M7 4.5V7l1.6 1" fill="none" stroke={c} strokeWidth="1.4" strokeLinecap="round" />
     </>
   ),
+  likely_done: (c) => (
+    <>
+      <circle cx="7" cy="7" r="5.5" fill="none" stroke={c} strokeWidth="1.6" strokeDasharray="2.2 2" />
+      <path d="M4.6 7.2l1.6 1.6 3.2-3.4" fill="none" stroke={c} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </>
+  ),
   done: (c) => (
     <>
       <circle cx="7" cy="7" r="6.25" fill={c} />

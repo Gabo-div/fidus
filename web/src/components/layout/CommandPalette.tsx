@@ -1,4 +1,4 @@
-import { Bot, BookMarked, Cable, LayoutGrid, Plus, Search, Send, SquareKanban, Workflow } from 'lucide-react'
+import { Bot, BookMarked, Cable, LayoutGrid, Plus, Search, Send, SquareKanban, ToggleRight, Workflow } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
@@ -40,6 +40,7 @@ function Palette({ onClose }: { onClose: () => void }) {
       { id: 'home', label: 'Go to Overview', hint: 'Page', icon: <LayoutGrid className="size-4" />, run: go('/') },
       { id: 'board', label: 'Go to Board', hint: 'Page', icon: <SquareKanban className="size-4" />, run: go('/board') },
       { id: 'memory', label: 'Go to Memory', hint: 'Page', icon: <BookMarked className="size-4" />, run: go('/memory') },
+      { id: 'modes', label: 'Go to Modes', hint: 'Page', icon: <ToggleRight className="size-4" />, run: go('/modes') },
       { id: 'flow', label: 'Go to Flow', hint: 'Page', icon: <Workflow className="size-4" />, run: go('/flow') },
       { id: 'sources', label: 'Go to Sources', hint: 'Page', icon: <Cable className="size-4" />, run: go('/sources') },
       { id: 'agents', label: 'Go to Agents', hint: 'Page', icon: <Bot className="size-4" />, run: go('/agents') },

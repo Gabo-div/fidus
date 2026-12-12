@@ -11,9 +11,11 @@ import (
 )
 
 var (
-	ErrNotFound    = errors.New("tasks: not found")
-	ErrInvalidMove = errors.New("tasks: invalid move")
-	ErrNotProposal = errors.New("tasks: not a proposal")
+	ErrNotFound      = errors.New("tasks: not found")
+	ErrInvalidMove   = errors.New("tasks: invalid move")
+	ErrNotProposal   = errors.New("tasks: not a proposal")
+	ErrClosed        = errors.New("tasks: already done")
+	ErrNotLikelyDone = errors.New("tasks: not marked as probably done")
 )
 
 type New struct {
@@ -138,12 +140,8 @@ func (s *Store) Create(ctx context.Context, n New) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	for _, c := range n.Context {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO task_context (task_id, source_id, kind, author, subject, body, link, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, n.SourceID, c.Kind, c.Author, c.Subject, c.Body, c.Link, c.SentAt.Unix()); err != nil {
-			return Task{}, err
-		}
+	if err := insertContext(ctx, tx, id, n.SourceID, n.Context); err != nil {
+		return Task{}, err
 	}
 	kind := activity.KindTaskCreated
 	if n.Status == StatusReview {
@@ -156,6 +154,85 @@ func (s *Store) Create(ctx context.Context, n New) (Task, error) {
 		return Task{}, err
 	}
 	return s.Get(ctx, id)
+}
+
+// Update is what an agent read about an existing task: a note, the messages it comes from and,
+// when they say the task was finished, a request for the owner to close it.
+type Update struct {
+	Note       string
+	LikelyDone bool
+	SourceID   *int64
+	Context    []Context
+}
+
+func insertContext(ctx context.Context, tx *sql.Tx, id int64, sourceID *int64, items []Context) error {
+	for _, c := range items {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO task_context (task_id, source_id, kind, author, subject, body, link, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, sourceID, c.Kind, c.Author, c.Subject, c.Body, c.Link, c.SentAt.Unix()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AddUpdate never changes the task's fields. A task the agent thinks is finished goes to likely_done, remembering
+// where it was; proposals stay proposals and done tasks are left alone.
+func (s *Store) AddUpdate(ctx context.Context, id int64, u Update) (Task, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Task{}, err
+	}
+	defer tx.Rollback()
+	t, err := scan(tx.QueryRowContext(ctx, `SELECT `+columns+` FROM tasks WHERE id = ?`, id))
+	if err != nil {
+		return Task{}, err
+	}
+	if t.Status == StatusDone {
+		return Task{}, ErrClosed
+	}
+	if err := insertContext(ctx, tx, id, u.SourceID, u.Context); err != nil {
+		return Task{}, err
+	}
+	now := s.now()
+	if u.LikelyDone && (t.Status == StatusTodo || t.Status == StatusDoing || t.Status == StatusWaiting) {
+		position, err := placement(ctx, tx, id, StatusLikelyDone, nil)
+		if err != nil {
+			return Task{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, previous_status = ?, position = ?, updated_at = ? WHERE id = ?`,
+			StatusLikelyDone, t.Status, position, now.Unix(), id); err != nil {
+			return Task{}, err
+		}
+	}
+	if err := activity.Record(ctx, tx, now, activity.Entry{Kind: activity.KindTaskUpdated, Subject: t.Title, Detail: u.Note, TaskID: &id, SourceID: u.SourceID}); err != nil {
+		return Task{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Task{}, err
+	}
+	return s.Get(ctx, id)
+}
+
+// Reopen puts a task the owner says is not finished back where it was before it was marked probably done.
+func (s *Store) Reopen(ctx context.Context, id int64) (Task, error) {
+	var previous sql.NullString
+	var status Status
+	err := s.db.QueryRowContext(ctx, `SELECT status, previous_status FROM tasks WHERE id = ?`, id).Scan(&status, &previous)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, ErrNotFound
+	}
+	if err != nil {
+		return Task{}, err
+	}
+	if status != StatusLikelyDone {
+		return Task{}, ErrNotLikelyDone
+	}
+	to := StatusTodo
+	if previous.Valid {
+		to = Status(previous.String)
+	}
+	return s.Move(ctx, id, to, nil)
 }
 
 func (s *Store) Detail(ctx context.Context, id int64) (Task, []Context, error) {
@@ -299,8 +376,10 @@ func (s *Store) Move(ctx context.Context, id int64, status Status, afterID *int6
 		return Task{}, err
 	}
 	now := s.now()
-	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, position = ?, updated_at = ? WHERE id = ?`,
-		status, position, now.Unix(), id); err != nil {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE tasks SET status = ?, position = ?, updated_at = ?,
+			previous_status = CASE WHEN ? = 'likely_done' THEN previous_status END WHERE id = ?`,
+		status, position, now.Unix(), status, id); err != nil {
 		return Task{}, err
 	}
 	if current.Status != status {

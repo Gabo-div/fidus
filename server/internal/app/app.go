@@ -19,12 +19,15 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
 	"github.com/Gabo-div/n8n-assistant/server/internal/api"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
+	"github.com/Gabo-div/n8n-assistant/server/internal/compaction"
 	"github.com/Gabo-div/n8n-assistant/server/internal/config"
 	"github.com/Gabo-div/n8n-assistant/server/internal/db"
 	"github.com/Gabo-div/n8n-assistant/server/internal/gmail"
 	"github.com/Gabo-div/n8n-assistant/server/internal/inbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
+	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
@@ -52,8 +55,11 @@ func Core() fx.Option {
 			activity.NewStore,
 			inbox.NewStore,
 			outputs.NewStore,
+			modes.NewStore,
 			newGoogle,
+			newClients,
 			newPipeline,
+			compaction.New,
 			newSyncer,
 		),
 	)
@@ -75,7 +81,7 @@ func Serve() fx.Option {
 				newHandler,
 				listen,
 			),
-			fx.Invoke(runServer, runSyncer, runOutputs),
+			fx.Invoke(runServer, runSyncer, runOutputs, runCompaction),
 		),
 	)
 }
@@ -107,6 +113,7 @@ type handlerDeps struct {
 	Limiter   *auth.Limiter
 	Tasks     *tasks.Store
 	Memory    *memory.Store
+	Modes     *modes.Store
 	Providers *providers.Store
 	Sources   *sources.Store
 	Activity  *activity.Store
@@ -125,6 +132,7 @@ func newHandler(d handlerDeps) http.Handler {
 		Limiter:       d.Limiter,
 		Tasks:         d.Tasks,
 		Memory:        d.Memory,
+		Modes:         d.Modes,
 		Providers:     d.Providers,
 		Sources:       d.Sources,
 		Activity:      d.Activity,
@@ -203,14 +211,22 @@ func (g googleAdapter) Finish(ctx context.Context, state, code string) (int64, [
 	return id, creds, account, err
 }
 
-func newPipeline(conn *sql.DB, s *sources.Store, t *tasks.Store, m *memory.Store, p *providers.Store, now func() time.Time) *ingest.Pipeline {
+func newClients() ingest.ClientFor {
 	client := &http.Client{Timeout: 10 * time.Minute}
-	return ingest.New(conn, s, t, m, p, func(prov providers.Provider, key string) agents.Client {
+	return func(prov providers.Provider, key string) agents.Client {
 		if prov.Kind == providers.KindClaudeCode {
 			return agents.ClaudeCode{BaseURL: prov.BaseURL, HTTP: client}
 		}
 		return agents.OpenAI{BaseURL: prov.BaseURL, Model: prov.Model, Key: key, HTTP: client}
-	}, now)
+	}
+}
+
+func newPipeline(cfg config.Config, conn *sql.DB, s *sources.Store, t *tasks.Store, m *memory.Store, p *providers.Store, md *modes.Store, clients ingest.ClientFor, now func() time.Time) *ingest.Pipeline {
+	var reader media.Reader
+	if cfg.WhisperURL != "" {
+		reader.Transcriber = media.Whisper{URL: cfg.WhisperURL, HTTP: &http.Client{Timeout: 6 * time.Minute}}
+	}
+	return ingest.New(conn, s, t, m, p, clients, now).WithModes(md).WithMedia(reader)
 }
 
 // newWhatsApp runs only with the HTTP server so a one-off command never opens a second session for the same device.
@@ -251,10 +267,11 @@ func newTelegram(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secr
 	return m
 }
 
-func newOutputs(cfg config.Config, s *outputs.Store, box *secretbox.Box, t *tasks.Store, m *memory.Store, src *sources.Store, sy *syncer.Syncer, now func() time.Time) *outputs.Service {
+func newOutputs(cfg config.Config, s *outputs.Store, box *secretbox.Box, t *tasks.Store, m *memory.Store, src *sources.Store, md *modes.Store, sy *syncer.Syncer, now func() time.Time) *outputs.Service {
 	bot := outputs.Bot{HTTP: &http.Client{Timeout: 30 * time.Second}, Base: outputs.BotAPI}
 	return outputs.NewService(s, box, bot, t, m, cfg.Location, cfg.PublicURL, now).WithCommands(outputs.Commands{
 		Sources: src,
+		Modes:   md,
 		Run: func(context.Context) {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
@@ -265,14 +282,15 @@ func newOutputs(cfg config.Config, s *outputs.Store, box *secretbox.Box, t *task
 	})
 }
 
-func runOutputs(lc fx.Lifecycle, svc *outputs.Service) {
+// background runs fn until the app stops, and waits for it to return on the way out.
+func background(lc fx.Lifecycle, fn func(ctx context.Context)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	lc.Append(fx.Hook{
 		OnStart: func(context.Context) error {
 			go func() {
 				defer close(done)
-				svc.Run(ctx)
+				fn(ctx)
 			}()
 			return nil
 		},
@@ -284,6 +302,28 @@ func runOutputs(lc fx.Lifecycle, svc *outputs.Service) {
 			}
 			return nil
 		},
+	})
+}
+
+func runOutputs(lc fx.Lifecycle, svc *outputs.Service) {
+	background(lc, svc.Run)
+}
+
+// runCompaction checks every hour; each agent's memory is compacted at most once a day.
+func runCompaction(lc fx.Lifecycle, c *compaction.Compactor) {
+	background(lc, func(ctx context.Context) {
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			if err := c.Run(ctx); err != nil {
+				slog.Warn("compaction", "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
 	})
 }
 
@@ -313,23 +353,5 @@ func newSyncer(d syncerDeps) *syncer.Syncer {
 }
 
 func runSyncer(lc fx.Lifecycle, cfg config.Config, s *syncer.Syncer, now func() time.Time) {
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	lc.Append(fx.Hook{
-		OnStart: func(context.Context) error {
-			go func() {
-				defer close(done)
-				s.Run(ctx, cfg.SyncInterval, now)
-			}()
-			return nil
-		},
-		OnStop: func(stop context.Context) error {
-			cancel()
-			select {
-			case <-done:
-			case <-stop.Done():
-			}
-			return nil
-		},
-	})
+	background(lc, func(ctx context.Context) { s.Run(ctx, cfg.SyncInterval, now) })
 }

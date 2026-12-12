@@ -102,6 +102,7 @@ function activityText(e: ActivityEntry): React.ReactNode {
   switch (e.kind) {
     case 'task_proposed': return <>suggested {s}</>
     case 'fact_proposed': return <>suggested a fact: {s}</>
+    case 'task_updated': return <>added news to {s}</>
     case 'task_created': return <>You created {s}</>
     case 'task_accepted': return <>You accepted {s}</>
     case 'task_discarded': return <>You dismissed {s}</>
@@ -112,7 +113,7 @@ function activityText(e: ActivityEntry): React.ReactNode {
 }
 
 function ActivityRow({ entry, source }: { entry: ActivityEntry; source?: Source }) {
-  const fromSource = entry.kind.endsWith('proposed')
+  const fromSource = entry.kind.endsWith('proposed') || entry.kind === 'task_updated'
   return (
     <li className="flex items-center gap-3 border-b border-[#242424] py-2.5 last:border-0">
       <span className="flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-hover">

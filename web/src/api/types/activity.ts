@@ -8,9 +8,10 @@ export const KindTaskCreated = "task_created";
 export const KindTaskAccepted = "task_accepted";
 export const KindTaskDiscarded = "task_discarded";
 export const KindTaskMoved = "task_moved";
+export const KindTaskUpdated = "task_updated";
 export const KindFactProposed = "fact_proposed";
 export const KindFactConfirmed = "fact_confirmed";
-export type Kind = typeof KindTaskProposed | typeof KindTaskCreated | typeof KindTaskAccepted | typeof KindTaskDiscarded | typeof KindTaskMoved | typeof KindFactProposed | typeof KindFactConfirmed;
+export type Kind = typeof KindTaskProposed | typeof KindTaskCreated | typeof KindTaskAccepted | typeof KindTaskDiscarded | typeof KindTaskMoved | typeof KindTaskUpdated | typeof KindFactProposed | typeof KindFactConfirmed;
 export interface Entry {
   id: number /* int64 */;
   at: string;

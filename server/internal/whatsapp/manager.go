@@ -19,6 +19,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/inbox"
+	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
@@ -334,6 +335,8 @@ func (m *Manager) handler(id int64, cli *whatsmeow.Client) whatsmeow.EventHandle
 					msg = onPhone(msg, pn)
 				}
 			}
+			msg.ReplyTo = quote(evt.Message, own(cli), func(j types.JID) string { return personName(ctx, cli, j, "") })
+			msg = m.attach(id, cli, evt, msg)
 			if err := m.inbox.Add(ctx, id, msg); err != nil {
 				slog.Error("whatsapp: buffer message", "source", id, "err", err)
 				return false
@@ -377,20 +380,25 @@ func (m *Manager) chatName(ctx context.Context, cli *whatsmeow.Client, evt *even
 	if !evt.Info.IsFromMe {
 		push = evt.Info.PushName
 	}
+	return personName(ctx, cli, chat, push)
+}
+
+// personName is the saved contact's name for a person, looking a LID up under its phone number too.
+func personName(ctx context.Context, cli *whatsmeow.Client, jid types.JID, push string) string {
 	if cli.Store.Contacts == nil || cli.Store.LIDs == nil {
-		return fallbackName(chat, push)
+		return fallbackName(jid, push)
 	}
-	contact := chat
-	if chat.Server == types.HiddenUserServer {
-		if pn, err := cli.Store.LIDs.GetPNForLID(ctx, chat); err == nil && !pn.IsEmpty() {
+	contact := jid
+	if jid.Server == types.HiddenUserServer {
+		if pn, err := cli.Store.LIDs.GetPNForLID(ctx, jid); err == nil && !pn.IsEmpty() {
 			contact = pn
 		}
 	}
-	for i, jid := range []types.JID{chat, contact} {
-		if i == 1 && contact == chat {
+	for i, j := range []types.JID{jid, contact} {
+		if i == 1 && contact == jid {
 			break
 		}
-		if c, err := cli.Store.Contacts.GetContact(ctx, jid); err == nil {
+		if c, err := cli.Store.Contacts.GetContact(ctx, j); err == nil {
 			for _, n := range []string{c.FullName, c.PushName, c.BusinessName} {
 				if n != "" {
 					return n
@@ -399,6 +407,38 @@ func (m *Manager) chatName(ctx context.Context, cli *whatsmeow.Client, evt *even
 		}
 	}
 	return fallbackName(contact, push)
+}
+
+// own tells whether a sender is this linked account, by phone number or by LID.
+func own(cli *whatsmeow.Client) func(types.JID) bool {
+	return func(j types.JID) bool {
+		if id := cli.Store.ID; id != nil && j.User == id.User && j.Server == types.DefaultUserServer {
+			return true
+		}
+		lid := cli.Store.GetLID()
+		return !lid.IsEmpty() && j.User == lid.User && j.Server == types.HiddenUserServer
+	}
+}
+
+// attach downloads the message's picture, voice note or PDF, only for chats the source reads.
+func (m *Manager) attach(id int64, cli *whatsmeow.Client, evt *events.Message, msg ingest.Message) ingest.Message {
+	file, f, ok := wanted(evt.Message)
+	if !ok {
+		return msg
+	}
+	ctx, cancel := context.WithTimeout(m.base, 2*time.Minute)
+	defer cancel()
+	if reads, err := m.sources.Reads(ctx, id, msg.ChatRef); err != nil || !reads {
+		return msg
+	}
+	data, err := cli.Download(ctx, file)
+	if err != nil {
+		slog.Warn("whatsapp: media not downloaded", "source", id, "err", err)
+		return msg
+	}
+	f.Data = data
+	msg.Media = append(msg.Media, f)
+	return msg
 }
 
 type slogLogger struct{ l *slog.Logger }

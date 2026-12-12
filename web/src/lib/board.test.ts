@@ -12,7 +12,7 @@ describe('groupByStatus', () => {
     expect(grouped.todo.map((t) => t.id)).toEqual([2, 1])
     expect(grouped.done.map((t) => t.id)).toEqual([3])
     expect(grouped.review).toEqual([])
-    expect(Object.keys(grouped)).toEqual(['review', 'todo', 'doing', 'waiting', 'done'])
+    expect(Object.keys(grouped)).toEqual(['review', 'todo', 'doing', 'waiting', 'likely_done', 'done'])
   })
 })
 

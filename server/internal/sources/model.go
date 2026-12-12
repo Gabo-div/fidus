@@ -31,6 +31,8 @@ type ChatKind string
 const (
 	ChatPerson ChatKind = "person"
 	ChatGroup  ChatKind = "group"
+	// ChatChannel is a broadcast channel: only its admins post.
+	ChatChannel ChatKind = "channel"
 )
 
 // Chat is a conversation a connector discovered; Selected means it is on the allow or block list.

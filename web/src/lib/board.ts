@@ -3,13 +3,14 @@ import type { Task } from '@/api/client'
 export type { Task }
 export type Status = Task['status']
 
-export const STATUSES: Status[] = ['review', 'todo', 'doing', 'waiting', 'done']
+export const STATUSES: Status[] = ['review', 'todo', 'doing', 'waiting', 'likely_done', 'done']
 
 export const STATUS_LABELS: Record<Status, string> = {
   review: 'To review',
   todo: 'To do',
   doing: 'In progress',
   waiting: 'Waiting',
+  likely_done: 'Probably done',
   done: 'Done',
 }
 
@@ -32,5 +33,6 @@ export const STATUS_STYLE: Record<Status, { column: string; card: string; border
   todo: { column: '#1C1C1C', card: '#262626', border: '#2E2E2E', label: '#383838', labelInk: '#E6E6E6', accent: '#B8B8B8', muted: '#9A9A9A' },
   doing: { column: '#171D26', card: '#1F2836', border: '#2A3546', label: '#22406A', labelInk: '#D3E5FB', accent: '#8FBDF2', muted: '#8FA6C4' },
   waiting: { column: '#221F15', card: '#2C281B', border: '#3D3622', label: '#5C4A1A', labelInk: '#F6E4B4', accent: '#E8C46A', muted: '#B5A77E' },
+  likely_done: { column: '#1A1C24', card: '#232633', border: '#30354A', label: '#3A3F66', labelInk: '#DCE0FF', accent: '#A9B2F5', muted: '#A2A7C9' },
   done: { column: '#17201A', card: '#1E2A22', border: '#28382D', label: '#24503A', labelInk: '#D2F0DD', accent: '#7FD3A1', muted: '#8DAF98' },
 }

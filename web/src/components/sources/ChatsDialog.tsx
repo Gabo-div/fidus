@@ -1,4 +1,4 @@
-import { Check, Search, Users } from 'lucide-react'
+import { Check, Megaphone, Search, Users } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { Source } from '@/api/client'
 import { useSetSourceFilter, useSourceChats } from '@/api/queries'
@@ -10,6 +10,8 @@ import { Segmented } from '@/components/ui/Segmented'
 import { useToast } from '@/components/ui/Toast'
 import { timeAgo } from '@/lib/dates'
 import { cn } from '@/lib/utils'
+
+const CHAT_KIND: Record<string, string> = { person: 'Person', group: 'Group', channel: 'Channel' }
 
 type Mode = Source['filter_mode']
 const MODES: { value: Mode; title: string; hint: string }[] = [
@@ -25,7 +27,7 @@ export function ChatsDialog({ source, onClose }: { source: Source; onClose: () =
   const [mode, setMode] = useState<Mode>(source.filter_mode)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState('')
-  const [kind, setKind] = useState<'all' | 'person' | 'group' | 'picked'>('all')
+  const [kind, setKind] = useState<'all' | 'person' | 'group' | 'channel' | 'picked'>('all')
 
   useEffect(() => {
     if (chats.data) setPicked(new Set(chats.data.filter((c) => c.selected).map((c) => c.ref)))
@@ -102,7 +104,7 @@ export function ChatsDialog({ source, onClose }: { source: Source; onClose: () =
               <span className="sr-only">Search chats</span>
               <input name="q" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search chats" className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none" />
             </label>
-            <Segmented label="Chat type" size="sm" value={kind} onChange={setKind} options={[{ value: 'all', label: 'All' }, { value: 'person', label: 'People' }, { value: 'group', label: 'Groups' }, { value: 'picked', label: `Chosen · ${picked.size}` }]} />
+            <Segmented label="Chat type" size="sm" value={kind} onChange={setKind} options={[{ value: 'all', label: 'All' }, { value: 'person', label: 'People' }, { value: 'group', label: 'Groups' }, ...(source.kind === 'telegram' ? [{ value: 'channel' as const, label: 'Channels' }] : []), { value: 'picked', label: `Chosen · ${picked.size}` }]} />
           </div>
           {chats.isPending ? (
             <Skeleton className="h-60" />
@@ -116,12 +118,12 @@ export function ChatsDialog({ source, onClose }: { source: Source; onClose: () =
                   <li key={c.ref}>
                     <label className={cn('flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl px-2.5 py-1.5 has-focus-visible:outline-2 has-focus-visible:outline-ink', on && 'bg-[#202020]')}>
                       <input type="checkbox" checked={on} onChange={() => toggle(c.ref)} className="sr-only" />
-                      <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold', c.kind === 'group' ? 'bg-[#24303A]' : 'bg-line-2')}>
-                        {c.kind === 'group' ? <Users aria-hidden className="size-3.5" /> : c.name.slice(0, 1).toUpperCase()}
+                      <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold', c.kind === 'group' ? 'bg-[#24303A]' : c.kind === 'channel' ? 'bg-[#2B2440]' : 'bg-line-2')}>
+                        {c.kind === 'group' ? <Users aria-hidden className="size-3.5" /> : c.kind === 'channel' ? <Megaphone aria-hidden className="size-3.5" /> : c.name.slice(0, 1).toUpperCase()}
                       </span>
                       <span className="flex min-w-0 flex-1 flex-col">
                         <span className="truncate text-sm font-medium">{c.name}</span>
-                        <span className="text-[12.5px] text-muted">{c.kind === 'group' ? 'Group' : 'Person'}{c.last_message_at ? ` · last message ${timeAgo(c.last_message_at)}` : ''}</span>
+                        <span className="text-[12.5px] text-muted">{CHAT_KIND[c.kind] ?? 'Person'}{c.last_message_at ? ` · last message ${timeAgo(c.last_message_at)}` : ''}</span>
                       </span>
                       <span aria-hidden className={cn('flex size-5 shrink-0 items-center justify-center rounded-md', on ? 'bg-ink text-canvas' : 'border-[1.5px] border-faint')}>
                         {on && <Check className="size-3" strokeWidth={3} />}

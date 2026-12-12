@@ -12,6 +12,7 @@ const FlowPage = lazy(() => import('@/pages/FlowPage'))
 const SourcesPage = lazy(() => import('@/pages/SourcesPage'))
 const AgentsPage = lazy(() => import('@/pages/AgentsPage'))
 const OutputsPage = lazy(() => import('@/pages/OutputsPage'))
+const ModesPage = lazy(() => import('@/pages/ModesPage'))
 
 function Gate({ signedIn }: { signedIn: boolean }) {
   const me = useMe()
@@ -44,6 +45,7 @@ export function App() {
           <Route path="/sources" element={<SourcesPage />} />
           <Route path="/agents" element={<AgentsPage />} />
           <Route path="/outputs" element={<OutputsPage />} />
+          <Route path="/modes" element={<ModesPage />} />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

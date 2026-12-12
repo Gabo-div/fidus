@@ -69,9 +69,9 @@ func TestToMessageInGroups(t *testing.T) {
 	}
 }
 
-func TestToMessageSkipsChannelsAndEmptyText(t *testing.T) {
-	if _, ok := toMessage(entities(), message(&tg.PeerChannel{ChannelID: 40}, nil, false, "breaking")); ok {
-		t.Error("broadcast channels are not conversations")
+func TestToMessageReadsChannelsAndSkipsEmptyText(t *testing.T) {
+	if m, ok := toMessage(entities(), message(&tg.PeerChannel{ChannelID: 40}, nil, false, "breaking")); !ok || m.ChatKind != sources.ChatChannel || m.Author != "News" {
+		t.Errorf("broadcast channels are read like any chat: %+v", m)
 	}
 	if _, ok := toMessage(entities(), message(&tg.PeerUser{UserID: 10}, nil, false, "  ")); ok {
 		t.Error("empty text skipped")

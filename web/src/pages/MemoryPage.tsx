@@ -66,7 +66,7 @@ function Composer() {
   )
 }
 
-function FactRow({ fact, sourceName }: { fact: Fact; sourceName?: { name: string; kind: 'gmail' | 'telegram' | 'whatsapp' } }) {
+function FactRow({ fact, sourceName, replaced = [] }: { fact: Fact; sourceName?: { name: string; kind: 'gmail' | 'telegram' | 'whatsapp' }; replaced?: Fact[] }) {
   const confirm = useConfirmFact()
   const update = useUpdateFact()
   const remove = useDeleteFact()
@@ -77,7 +77,7 @@ function FactRow({ fact, sourceName }: { fact: Fact; sourceName?: { name: string
   const failed = () => toast.show('Could not save the fact.', { tone: 'error' })
 
   return (
-    <li className={cn('flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3', proposed ? 'rounded-xl border border-[#47292A] bg-[#221919]' : 'border-b border-[#242424] last:border-0')}>
+    <li aria-label={fact.text} className={cn('flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3', proposed ? 'rounded-xl border border-[#47292A] bg-[#221919]' : 'border-b border-[#242424] last:border-0')}>
       <div className="flex min-w-0 flex-[1_1_300px] flex-col gap-1.5">
         {editing ? (
           <form
@@ -96,6 +96,14 @@ function FactRow({ fact, sourceName }: { fact: Fact; sourceName?: { name: string
           </form>
         ) : (
           <p className="text-sm leading-5 whitespace-pre-wrap">{fact.text}</p>
+        )}
+        {replaced.length > 0 && (
+          <div className="flex flex-col gap-1 rounded-lg bg-black/20 px-3 py-2">
+            <span className="text-xs font-medium text-muted">Replaces {replaced.length} facts</span>
+            <ul className="flex flex-col gap-0.5">
+              {replaced.map((r) => <li key={r.id} className="text-[13px] leading-5 text-ink-3 line-through decoration-white/20">{r.text}</li>)}
+            </ul>
+          </div>
         )}
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
           <AreaTag area={fact.area} />
@@ -152,7 +160,7 @@ export default function MemoryPage() {
               <h2 id="pending" className="text-[13px] font-medium">To confirm</h2>
               <Count value={proposed.length} tone="accent" />
             </div>
-            <ul className="flex flex-col gap-2">{proposed.map((f) => <FactRow key={f.id} fact={f} sourceName={sourceOf(f)} />)}</ul>
+            <ul className="flex flex-col gap-2">{proposed.map((f) => <FactRow key={f.id} fact={f} sourceName={sourceOf(f)} replaced={(facts.data ?? []).filter((x) => f.replaces.includes(x.id))} />)}</ul>
           </section>
         )}
         {facts.data && (

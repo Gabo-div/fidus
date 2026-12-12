@@ -30,11 +30,13 @@ func summary(now time.Time, loc *time.Location, baseURL string, list []tasks.Tas
 	endOfDay := startOfDay.AddDate(0, 0, 1)
 
 	weekEnd := endOfDay.AddDate(0, 0, 7)
-	var review, overdue, today, week, waiting []tasks.Task
+	var review, likely, overdue, today, week, waiting []tasks.Task
 	for _, t := range list {
 		switch {
 		case t.Status == tasks.StatusReview:
 			review = append(review, t)
+		case t.Status == tasks.StatusLikelyDone:
+			likely = append(likely, t)
 		case t.Status == tasks.StatusDone:
 		case t.Due == nil:
 			if t.Status == tasks.StatusWaiting {
@@ -73,6 +75,7 @@ func summary(now time.Time, loc *time.Location, baseURL string, list []tasks.Tas
 	}
 	none := func(tasks.Task) string { return "" }
 	section(plural(len(review), "proposal to review", "proposals to review"), review, none)
+	section("Probably done, confirm in Fidus", likely, none)
 	section("Overdue", overdue, func(t tasks.Task) string { return " (" + t.Due.In(loc).Format("Jan 2") + ")" })
 	section("Due today", today, none)
 	section("Next 7 days", week, func(t tasks.Task) string { return " (" + t.Due.In(loc).Format("Mon 2") + ")" })

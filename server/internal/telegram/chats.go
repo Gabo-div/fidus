@@ -9,7 +9,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 )
 
-// knownChats lists people, groups and supergroups from the account's dialogs so chats can be allowed in advance.
+// knownChats lists people, groups, supergroups and channels from the account's dialogs so chats can be allowed in advance.
 func knownChats(users []tg.UserClass, chats []tg.ChatClass) []sources.Chat {
 	var out []sources.Chat
 	e := tg.Entities{Users: map[int64]*tg.User{}}
@@ -24,9 +24,11 @@ func knownChats(users []tg.UserClass, chats []tg.ChatClass) []sources.Chat {
 		case *tg.Chat:
 			out = append(out, sources.Chat{Ref: "chat:" + strconv.FormatInt(c.ID, 10), Name: c.Title, Kind: sources.ChatGroup})
 		case *tg.Channel:
-			if c.Megagroup {
-				out = append(out, sources.Chat{Ref: "channel:" + strconv.FormatInt(c.ID, 10), Name: c.Title, Kind: sources.ChatGroup})
+			kind := sources.ChatGroup
+			if c.Broadcast {
+				kind = sources.ChatChannel
 			}
+			out = append(out, sources.Chat{Ref: "channel:" + strconv.FormatInt(c.ID, 10), Name: c.Title, Kind: kind})
 		}
 	}
 	return out

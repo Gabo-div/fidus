@@ -113,7 +113,7 @@ func TestASignInThatEndsEarlySaysWhy(t *testing.T) {
 func TestAMessageThatCannotBeBufferedFailsTheUpdate(t *testing.T) {
 	m, conn, src := managerFor(t)
 	conn.Exec(`DROP TABLE inbox`)
-	if err := m.receive(context.Background(), src.ID, entities(), message(&tg.PeerUser{UserID: 10}, nil, false, "hi")); err == nil {
+	if err := m.receive(context.Background(), src.ID, nil, entities(), message(&tg.PeerUser{UserID: 10}, nil, false, "hi")); err == nil {
 		t.Fatal("the update must fail so its position is not saved")
 	}
 }

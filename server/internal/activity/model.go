@@ -10,6 +10,7 @@ const (
 	KindTaskAccepted  Kind = "task_accepted"
 	KindTaskDiscarded Kind = "task_discarded"
 	KindTaskMoved     Kind = "task_moved"
+	KindTaskUpdated   Kind = "task_updated"
 	KindFactProposed  Kind = "fact_proposed"
 	KindFactConfirmed Kind = "fact_confirmed"
 )

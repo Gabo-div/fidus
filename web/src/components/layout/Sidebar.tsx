@@ -1,4 +1,4 @@
-import { BookMarked, Cable, LayoutGrid, LogOut, PanelLeft, Search, ShieldCheck, SquareKanban, Workflow, Bot, Send, type LucideIcon } from 'lucide-react'
+import { BookMarked, Cable, LayoutGrid, LogOut, PanelLeft, Search, ShieldCheck, SquareKanban, Workflow, Bot, Send, ToggleRight, type LucideIcon } from 'lucide-react'
 import { NavLink } from 'react-router'
 import { useFacts, useLogout, useMe, useTasks } from '@/api/queries'
 import { Logo } from '@/components/brand/Logo'
@@ -36,13 +36,14 @@ export function Sidebar({ collapsed, onToggle, onSearch }: Props) {
   const logout = useLogout()
   const tasks = useTasks()
   const facts = useFacts()
-  const review = tasks.data?.filter((t) => t.status === 'review').length ?? 0
+  const review = tasks.data?.filter((t) => t.status === 'review' || t.status === 'likely_done').length ?? 0
   const proposed = facts.data?.filter((f) => f.status === 'proposed').length ?? 0
 
   const space: Item[] = [
     { to: '/', label: 'Overview', icon: LayoutGrid },
     { to: '/board', label: 'Board', icon: SquareKanban, count: review, tone: 'accent' },
     { to: '/memory', label: 'Memory', icon: BookMarked, count: proposed },
+    { to: '/modes', label: 'Modes', icon: ToggleRight },
   ]
   const config: Item[] = [
     { to: '/flow', label: 'Flow', icon: Workflow },

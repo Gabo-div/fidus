@@ -30,7 +30,7 @@ func userName(e tg.Entities, id int64) string {
 
 func toMessage(e tg.Entities, msg *tg.Message) (ingest.Message, bool) {
 	text := strings.TrimSpace(msg.Message)
-	if text == "" {
+	if _, _, media := wanted(msg.Media); text == "" && !media {
 		return ingest.Message{}, false
 	}
 	m := ingest.Message{Body: text, SentAt: time.Unix(int64(msg.Date), 0).UTC(), Kind: tasks.ContextMessage, ChatKind: sources.ChatGroup}
@@ -51,11 +51,14 @@ func toMessage(e tg.Entities, msg *tg.Message) (ingest.Message, bool) {
 		}
 	case *tg.PeerChannel:
 		c, ok := e.Channels[peer.ChannelID]
-		if !ok || c.Broadcast {
+		if !ok {
 			return ingest.Message{}, false
 		}
 		m.ChatRef = "channel:" + strconv.FormatInt(peer.ChannelID, 10)
 		m.ChatName = c.Title
+		if c.Broadcast {
+			m.ChatKind = sources.ChatChannel
+		}
 		if c.Username != "" {
 			m.Link = "https://t.me/" + c.Username + "/" + id
 		} else {

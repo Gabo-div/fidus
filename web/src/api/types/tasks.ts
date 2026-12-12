@@ -7,8 +7,12 @@ export const StatusReview = "review";
 export const StatusTodo = "todo";
 export const StatusDoing = "doing";
 export const StatusWaiting = "waiting";
+/**
+ * StatusLikelyDone is set when an agent reads that a task was finished; only the owner moves it to done.
+ */
+export const StatusLikelyDone = "likely_done";
 export const StatusDone = "done";
-export type Status = typeof StatusReview | typeof StatusTodo | typeof StatusDoing | typeof StatusWaiting | typeof StatusDone;
+export type Status = typeof StatusReview | typeof StatusTodo | typeof StatusDoing | typeof StatusWaiting | typeof StatusLikelyDone | typeof StatusDone;
 export interface Task {
   id: number /* int64 */;
   title: string;

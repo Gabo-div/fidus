@@ -19,6 +19,10 @@ export type ChatKind = string;
 export const ChatPerson: ChatKind = "person";
 export const ChatGroup: ChatKind = "group";
 /**
+ * ChatChannel is a broadcast channel: only its admins post.
+ */
+export const ChatChannel: ChatKind = "channel";
+/**
  * Chat is a conversation a connector discovered; Selected means it is on the allow or block list.
  */
 export interface Chat {

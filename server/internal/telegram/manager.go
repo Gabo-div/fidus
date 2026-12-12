@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -13,12 +14,14 @@ import (
 
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
+	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/telegram/updates"
 	"github.com/gotd/td/telegram/updates/hook"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/inbox"
+	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
@@ -218,11 +221,12 @@ func (m *Manager) keep(ctx context.Context, id int64, c *conn, st *storage, sign
 
 func (m *Manager) run(ctx context.Context, id int64, c *conn, st *storage, signIn bool) error {
 	d := tg.NewUpdateDispatcher()
+	var api *tg.Client
 	d.OnNewMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
-		return m.receive(ctx, id, e, u.Message)
+		return m.receive(ctx, id, api, e, u.Message)
 	})
 	d.OnNewChannelMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewChannelMessage) error {
-		return m.receive(ctx, id, e, u.Message)
+		return m.receive(ctx, id, api, e, u.Message)
 	})
 	state := updates.NewFileStorage(m.statePath(id))
 	// A message the inbox could not take stops the run before its position is saved, so the reconnect fetches it again.
@@ -233,6 +237,7 @@ func (m *Manager) run(ctx context.Context, id int64, c *conn, st *storage, signI
 		Middlewares:    []telegram.Middleware{hook.UpdateHook(gaps.Handle)},
 		Device:         telegram.DeviceConfig{DeviceModel: "Fidus", SystemVersion: "server", AppVersion: "1.0"},
 	})
+	api = client.API()
 	return client.Run(ctx, func(ctx context.Context) error {
 		if signIn {
 			if err := m.signIn(ctx, id, c, client, st); err != nil {
@@ -343,7 +348,7 @@ func (m *Manager) link(ctx context.Context, id int64, client *telegram.Client, s
 	return nil
 }
 
-func (m *Manager) receive(ctx context.Context, id int64, e tg.Entities, class tg.MessageClass) error {
+func (m *Manager) receive(ctx context.Context, id int64, api *tg.Client, e tg.Entities, class tg.MessageClass) error {
 	msg, ok := class.(*tg.Message)
 	if !ok {
 		return nil
@@ -352,11 +357,81 @@ func (m *Manager) receive(ctx context.Context, id int64, e tg.Entities, class tg
 	if !ok {
 		return nil
 	}
+	if api != nil {
+		out.ReplyTo = m.replied(ctx, api, e, msg)
+		out = m.attach(ctx, id, api, msg, out)
+	}
 	if err := m.inbox.Add(ctx, id, out); err != nil {
 		slog.Error("telegram: buffer message", "source", id, "err", err)
 		return err
 	}
 	return nil
+}
+
+// replied fetches the message a reply answers. Reading it by id marks nothing as read.
+func (m *Manager) replied(ctx context.Context, api *tg.Client, e tg.Entities, msg *tg.Message) *ingest.Reply {
+	replyID, ok := repliesTo(msg)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	ids := []tg.InputMessageClass{&tg.InputMessageID{ID: replyID}}
+	var res tg.MessagesMessagesClass
+	var err error
+	if peer, ok := msg.PeerID.(*tg.PeerChannel); ok {
+		c, known := e.Channels[peer.ChannelID]
+		if !known {
+			return nil
+		}
+		res, err = api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{Channel: c.AsInput(), ID: ids})
+	} else {
+		res, err = api.MessagesGetMessages(ctx, ids)
+	}
+	if err != nil {
+		slog.Warn("telegram: replied message not read", "err", err)
+		return nil
+	}
+	list, ok := res.AsModified()
+	if !ok {
+		return nil
+	}
+	known := tg.Entities{Users: map[int64]*tg.User{}, Chats: e.Chats, Channels: e.Channels}
+	for k, u := range e.Users {
+		known.Users[k] = u
+	}
+	for _, u := range list.GetUsers() {
+		if user, ok := u.(*tg.User); ok {
+			known.Users[user.ID] = user
+		}
+	}
+	for _, class := range list.GetMessages() {
+		if old, ok := class.(*tg.Message); ok && old.ID == replyID {
+			return quoteOf(known, old)
+		}
+	}
+	return nil
+}
+
+// attach downloads the message's photo, voice note or PDF, only for chats the source reads.
+func (m *Manager) attach(ctx context.Context, id int64, api *tg.Client, msg *tg.Message, out ingest.Message) ingest.Message {
+	loc, f, ok := wanted(msg.Media)
+	if !ok {
+		return out
+	}
+	if reads, err := m.sources.Reads(ctx, id, out.ChatRef); err != nil || !reads {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	var buf bytes.Buffer
+	if _, err := downloader.NewDownloader().Download(api, loc).Stream(ctx, &buf); err != nil {
+		slog.Warn("telegram: media not downloaded", "source", id, "err", err)
+		return out
+	}
+	f.Data = buf.Bytes()
+	out.Media = append(out.Media, f)
+	return out
 }
 
 // Begin starts a sign-in; the owner then submits the phone, the code and, if set, the 2FA password.

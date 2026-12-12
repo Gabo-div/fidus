@@ -24,6 +24,8 @@ type Config struct {
 	// TelegramAppID and TelegramAppHash identify this app to Telegram (my.telegram.org → API development tools).
 	TelegramAppID   int
 	TelegramAppHash string
+	// WhisperURL is a whisper.cpp server that transcribes voice notes; empty leaves them untranscribed.
+	WhisperURL string
 }
 
 func (c Config) GoogleEnabled() bool {
@@ -65,6 +67,10 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, errors.New("TELEGRAM_APP_ID (a number) and TELEGRAM_APP_HASH must be set together")
 		}
 		c.TelegramAppID, c.TelegramAppHash = appID, hash
+	}
+	c.WhisperURL = strings.TrimRight(getenv("ASSISTANT_WHISPER_URL"), "/")
+	if c.WhisperURL != "" && !strings.HasPrefix(c.WhisperURL, "https://") && !strings.HasPrefix(c.WhisperURL, "http://") {
+		return Config{}, errors.New("ASSISTANT_WHISPER_URL must start with http:// or https://")
 	}
 	c.SyncInterval = 10 * time.Minute
 	if raw := getenv("ASSISTANT_SYNC_MINUTES"); raw != "" {

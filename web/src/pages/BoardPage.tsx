@@ -3,7 +3,7 @@ import { DragDropProvider } from '@dnd-kit/react'
 import { CalendarDays, CalendarRange, Clock, Hourglass, ListFilter, Plus, Search, SquareKanban, Tag, X, type LucideIcon } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { useAcceptTask, useAreas, useDiscardTask, useMoveTask, useSources, useTasks } from '@/api/queries'
+import { useAcceptTask, useAreas, useDiscardTask, useMoveTask, useReopenTask, useSources, useTasks } from '@/api/queries'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Column } from '@/components/tasks/Column'
 import { NewTaskDialog } from '@/components/tasks/NewTaskDialog'
@@ -39,6 +39,7 @@ export default function BoardPage() {
   const moveTask = useMoveTask()
   const accept = useAcceptTask()
   const discard = useDiscardTask()
+  const reopen = useReopenTask()
   const toast = useToast()
   const [params, setParams] = useSearchParams()
   const [dragging, setDragging] = useState<Columns | null>(null)
@@ -88,6 +89,14 @@ export default function BoardPage() {
   const open = useCallback((id: number) => setParam({ task: String(id) }), [setParam])
   const onAccept = useCallback((id: number) => accept.mutate(id, { onSuccess: () => toast.show('Accepted into To do'), onError: failed }), [accept, toast, failed])
   const onDiscard = useCallback((id: number) => discard.mutate(id, { onSuccess: () => toast.show('Suggestion dismissed'), onError: failed }), [discard, toast, failed])
+  const onClose = useCallback(
+    (id: number) => {
+      const top = Math.min(0, ...all.filter((t) => t.status === 'done').map((t) => t.position)) - 1
+      moveTask.mutate({ id, body: { status: 'done' }, position: top }, { onSuccess: () => toast.show('Marked as done'), onError: failed })
+    },
+    [all, moveTask, toast, failed],
+  )
+  const onReopen = useCallback((id: number) => reopen.mutate(id, { onSuccess: () => toast.show('Back on the board'), onError: failed }), [reopen, toast, failed])
 
   const filtersActive = !!(areaFilter || priorityFilter || query)
   const toggle = (list: string[] | null, value: string, every: string[]) => {
@@ -212,7 +221,7 @@ export default function BoardPage() {
       )}
 
       {tasks.isPending ? (
-        <div className="grid grid-cols-5 gap-3">{STATUSES.map((s) => <Skeleton key={s} className="h-72" />)}</div>
+        <div className="grid grid-cols-6 gap-3">{STATUSES.map((s) => <Skeleton key={s} className="h-72" />)}</div>
       ) : tasks.isError ? (
         <Empty title="Could not load the tasks" action={<Button onClick={() => tasks.refetch()}>Retry</Button>}>Check the connection to the server.</Empty>
       ) : view === 'area' ? (
@@ -247,9 +256,9 @@ export default function BoardPage() {
           }}
         >
           <div className="min-h-0 flex-1 overflow-x-auto pb-1">
-            <div className="grid min-w-[1108px] grid-cols-5 items-start gap-3">
+            <div className="grid min-w-[1330px] grid-cols-6 items-start gap-3">
               {STATUSES.map((status) => (
-                <Column key={status} status={status} count={shown[status].length} onAdd={status === 'review' ? undefined : () => setParam({ new: '1', status: status })}>
+                <Column key={status} status={status} count={shown[status].length} onAdd={status === 'review' || status === 'likely_done' ? undefined : () => setParam({ new: '1', status: status })}>
                   {shown[status].map((id, index) => {
                     const task = byId.get(id)
                     return (
@@ -265,6 +274,8 @@ export default function BoardPage() {
                           onOpen={open}
                           onAccept={onAccept}
                           onDiscard={onDiscard}
+                          onClose={onClose}
+                          onReopen={onReopen}
                         />
                       )
                     )

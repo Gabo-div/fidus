@@ -36,8 +36,19 @@ func nullable(v sql.NullInt64) *int64 {
 }
 
 func (s *Store) List(ctx context.Context, limit int) ([]Entry, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return s.query(ctx, `
 		SELECT id, at, kind, subject, detail, task_id, fact_id, source_id FROM activity ORDER BY at DESC, id DESC LIMIT ?`, limit)
+}
+
+// ForTask lists one kind of entry about a task, newest first.
+func (s *Store) ForTask(ctx context.Context, taskID int64, kind Kind) ([]Entry, error) {
+	return s.query(ctx, `
+		SELECT id, at, kind, subject, detail, task_id, fact_id, source_id FROM activity
+		WHERE task_id = ? AND kind = ? ORDER BY at DESC, id DESC LIMIT 100`, taskID, kind)
+}
+
+func (s *Store) query(ctx context.Context, q string, args ...any) ([]Entry, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

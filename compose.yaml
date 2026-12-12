@@ -128,9 +128,27 @@ services:
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
       - TELEGRAM_APP_ID=${TELEGRAM_APP_ID:-}
       - TELEGRAM_APP_HASH=${TELEGRAM_APP_HASH:-}
+      - ASSISTANT_WHISPER_URL=${ASSISTANT_WHISPER_URL:-http://whisper:8080}
       - TZ=${GENERIC_TIMEZONE}
     volumes:
       - assistant-data:/data
+
+  # Transcribes voice notes for Fidus with whisper.cpp; reachable only on this compose network.
+  whisper:
+    build: ./whisper
+    image: whisper-server:local
+    container_name: whisper
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    volumes:
+      # A ggml model, for example ggml-small.bin from https://huggingface.co/ggerganov/whisper.cpp
+      - ${WHISPER_MODELS_DIR:-./whatsapp-data/models}:/models:ro
 
 volumes:
   assistant-data:

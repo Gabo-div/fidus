@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { useMemo } from 'react'
-import { api, ApiError, type Fact, type Output, type Provider, type Source, type Task } from './client'
+import { api, ApiError, type Fact, type Mode, type Output, type Provider, type Source, type Task } from './client'
 import type * as T from './types/api'
 
 export const keys = {
@@ -8,6 +8,7 @@ export const keys = {
   tasks: ['tasks'] as const,
   task: (id: number) => ['tasks', id] as const,
   facts: ['facts'] as const,
+  modes: ['modes'] as const,
   providers: ['providers'] as const,
   sources: ['sources'] as const,
   chats: (id: number) => ['sources', id, 'chats'] as const,
@@ -133,6 +134,12 @@ export function useDiscardTask() {
   })
 }
 
+// useReopenTask sends a task back to where it was before an agent marked it probably done; only the server knows where.
+export function useReopenTask() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: (id: number) => api.reopenTask(id), onSettled: refresh(client, keys.tasks, ...sideEffects) })
+}
+
 export function useDeleteTask() {
   const client = useQueryClient()
   return useMutation({
@@ -173,6 +180,31 @@ export function useDeleteFact() {
   return useMutation({
     mutationFn: (id: number) => api.deleteFact(id),
     ...optimistic<number, Fact[]>(keys.facts, (old, id) => old.filter((f) => f.id !== id))(client),
+  })
+}
+
+export function useModes() {
+  return useQuery({ queryKey: keys.modes, queryFn: async ({ signal }) => (await api.listModes(signal)).modes })
+}
+
+export function useCreateMode() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: api.createMode, onSettled: refresh(client, keys.modes) })
+}
+
+export function useUpdateMode() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: T.UpdateModeRequest }) => api.updateMode(id, body),
+    ...optimistic<{ id: number; body: T.UpdateModeRequest }, Mode[]>(keys.modes, (old, v) => old.map((m) => (m.id === v.id ? { ...m, ...v.body } : m)))(client),
+  })
+}
+
+export function useDeleteMode() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: number) => api.deleteMode(id),
+    ...optimistic<number, Mode[]>(keys.modes, (old, id) => old.filter((m) => m.id !== id))(client),
   })
 }
 

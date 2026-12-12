@@ -13,6 +13,10 @@ export interface Fact {
   status: Status;
   source: string;
   source_id?: number | null;
+  /**
+   * Replaces lists the confirmed facts a proposed merge deletes once the owner confirms it.
+   */
+  replaces: number /* int64 */[];
   created_at: string;
   updated_at: string;
 }

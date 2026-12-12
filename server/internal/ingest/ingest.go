@@ -1,10 +1,12 @@
 // Package ingest turns messages from a source into suggestions: it filters chats, drops what was already read,
-// asks the source's agent and keeps only suggestions that pass the guards.
+// asks the source's agent and keeps only suggestions that pass the guards. Updates to existing tasks only add
+// context and may ask the owner to confirm a task is done; nothing an agent says closes or changes a task.
 package ingest
 
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -12,7 +14,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
+	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
@@ -22,7 +26,9 @@ const (
 	BatchSize   = 40
 	MaxTasks    = 10
 	MaxFacts    = 10
+	MaxUpdates  = 10
 	maxBody     = 4000
+	maxQuote    = 1000
 	maxEvidence = 5
 )
 
@@ -39,12 +45,23 @@ type Message struct {
 	Kind       tasks.ContextKind
 	// FromOwner comes from the source's own flag for messages the owner sent.
 	FromOwner bool
+	ReplyTo   *Reply
+	// Media is read into Body just before the agent sees the message; its bytes are never stored with a task.
+	Media []media.File
+}
+
+// Reply is the earlier message a message answers.
+type Reply struct {
+	Author    string
+	Body      string
+	FromOwner bool
 }
 
 type Result struct {
-	New   int
-	Tasks int
-	Facts int
+	New     int
+	Tasks   int
+	Updates int
+	Facts   int
 }
 
 // ClientFor builds the agent client for a provider and its decrypted key.
@@ -57,11 +74,23 @@ type Pipeline struct {
 	memory    *memory.Store
 	providers *providers.Store
 	client    ClientFor
+	modes     *modes.Store
+	media     *media.Reader
 	now       func() time.Time
 }
 
 func New(db *sql.DB, s *sources.Store, t *tasks.Store, m *memory.Store, p *providers.Store, client ClientFor, now func() time.Time) *Pipeline {
 	return &Pipeline{db: db, sources: s, tasks: t, memory: m, providers: p, client: client, now: now}
+}
+
+func (p *Pipeline) WithModes(m *modes.Store) *Pipeline {
+	p.modes = m
+	return p
+}
+
+func (p *Pipeline) WithMedia(r media.Reader) *Pipeline {
+	p.media = &r
+	return p
 }
 
 func clip(s string, n int) string {
@@ -104,6 +133,7 @@ func (p *Pipeline) Ingest(ctx context.Context, sourceID int64, msgs []Message) (
 		batch := fresh[start:min(start+BatchSize, len(fresh))]
 		made, err := p.process(ctx, src, client, batch)
 		res.Tasks += made.Tasks
+		res.Updates += made.Updates
 		res.Facts += made.Facts
 		if err != nil {
 			return res, err
@@ -149,10 +179,10 @@ func (p *Pipeline) unread(ctx context.Context, src sources.Source, msgs []Messag
 	out := []Message{}
 	seen := map[string]bool{}
 	for _, m := range msgs {
-		if m.ExternalID == "" || seen[m.ExternalID] || strings.TrimSpace(m.Body+m.Subject) == "" {
+		if m.ExternalID == "" || seen[m.ExternalID] || (strings.TrimSpace(m.Body+m.Subject) == "" && len(m.Media) == 0) {
 			continue
 		}
-		if (src.FilterMode == sources.FilterAllow && !selected[m.ChatRef]) || (src.FilterMode == sources.FilterBlock && selected[m.ChatRef]) {
+		if !sources.Passes(src.FilterMode, selected[m.ChatRef]) {
 			continue
 		}
 		var done bool
@@ -199,7 +229,7 @@ func (p *Pipeline) lane(ctx context.Context, src sources.Source) (func(sourceID 
 	}, nil
 }
 
-func (p *Pipeline) context(ctx context.Context, src sources.Source) (open []string, known map[string]bool, confirmed []string, err error) {
+func (p *Pipeline) context(ctx context.Context, src sources.Source) (open []agents.OpenTask, known map[string]bool, confirmed []string, err error) {
 	visible, err := p.lane(ctx, src)
 	if err != nil {
 		return nil, nil, nil, err
@@ -210,7 +240,7 @@ func (p *Pipeline) context(ctx context.Context, src sources.Source) (open []stri
 	}
 	for _, t := range all {
 		if t.Status != tasks.StatusDone && len(open) < 200 && visible(t.SourceID, t.Area) {
-			open = append(open, t.Title)
+			open = append(open, agents.OpenTask{ID: t.ID, Title: t.Title, Status: string(t.Status), Due: t.Due})
 		}
 	}
 	facts, err := p.memory.List(ctx, memory.Filter{})
@@ -231,11 +261,19 @@ func (p *Pipeline) context(ctx context.Context, src sources.Source) (open []stri
 }
 
 // author keeps "Me" for the owner only; anyone else who calls themselves that is relabelled.
-func author(m Message) string {
-	if !m.FromOwner && strings.EqualFold(strings.TrimSpace(m.Author), "me") {
+func author(name string, owner bool) string {
+	if !owner && strings.EqualFold(strings.TrimSpace(name), "me") {
 		return "Someone else calling themselves Me"
 	}
-	return m.Author
+	return name
+}
+
+func toAgent(m Message) agents.Message {
+	out := agents.Message{Owner: m.FromOwner, Author: author(m.Author, m.FromOwner), Chat: m.ChatName, Subject: m.Subject, Body: clip(m.Body, maxBody), SentAt: m.SentAt}
+	if r := m.ReplyTo; r != nil && strings.TrimSpace(r.Body) != "" {
+		out.ReplyTo = &agents.Quote{Owner: r.FromOwner, Author: author(r.Author, r.FromOwner), Body: clip(r.Body, maxQuote)}
+	}
+	return out
 }
 
 var urlPattern = regexp.MustCompile(`https?://[^\s<>"')\]]+`)
@@ -252,14 +290,44 @@ func keepLinks(text string, batch []Message) string {
 	})
 }
 
+// read appends a line of text for each picture, voice note and document, and drops the bytes.
+func (p *Pipeline) read(ctx context.Context, client agents.Client, batch []Message) []Message {
+	d, _ := client.(agents.Describer)
+	out := make([]Message, len(batch))
+	for i, m := range batch {
+		for _, f := range m.Media {
+			var text string
+			if p.media != nil {
+				text = p.media.Text(ctx, d, f)
+			} else {
+				text = "[" + string(f.Kind) + " not read]"
+			}
+			if m.Body = strings.TrimSpace(m.Body); m.Body == "" {
+				m.Body = text
+			} else {
+				m.Body += "\n" + text
+			}
+		}
+		m.Media = nil
+		out[i] = m
+	}
+	return out
+}
+
 func (p *Pipeline) process(ctx context.Context, src sources.Source, client agents.Client, batch []Message) (Result, error) {
+	batch = p.read(ctx, client, batch)
 	open, known, confirmed, err := p.context(ctx, src)
 	if err != nil {
 		return Result{}, err
 	}
 	req := agents.Request{Today: p.now(), Instructions: src.Instructions, Source: src.Name, Area: src.Area, Facts: confirmed, OpenTasks: open}
+	if p.modes != nil {
+		if req.Modes, err = p.modes.Active(ctx, *src.ProviderID); err != nil {
+			return Result{}, err
+		}
+	}
 	for _, m := range batch {
-		req.Messages = append(req.Messages, agents.Message{Owner: m.FromOwner, Author: author(m), Chat: m.ChatName, Subject: m.Subject, Body: clip(m.Body, maxBody), SentAt: m.SentAt})
+		req.Messages = append(req.Messages, toAgent(m))
 	}
 	proposal, err := client.Propose(ctx, req)
 	if err != nil {
@@ -268,8 +336,10 @@ func (p *Pipeline) process(ctx context.Context, src sources.Source, client agent
 
 	var res Result
 	titles := map[string]bool{}
+	offered := map[int64]bool{}
 	for _, t := range open {
-		titles[strings.ToLower(strings.TrimSpace(t))] = true
+		titles[strings.ToLower(strings.TrimSpace(t.Title))] = true
+		offered[t.ID] = true
 	}
 	for _, t := range proposal.Tasks {
 		if res.Tasks == MaxTasks {
@@ -284,6 +354,23 @@ func (p *Pipeline) process(ctx context.Context, src sources.Source, client agent
 		}
 		titles[strings.ToLower(n.Title)] = true
 		res.Tasks++
+	}
+	for _, u := range proposal.Updates {
+		if res.Updates == MaxUpdates {
+			break
+		}
+		update, ok := guardUpdate(u, src, batch, offered)
+		if !ok {
+			continue
+		}
+		if _, err := p.tasks.AddUpdate(ctx, u.Task, update); err != nil {
+			if errors.Is(err, tasks.ErrClosed) || errors.Is(err, tasks.ErrNotFound) {
+				continue
+			}
+			return res, err
+		}
+		delete(offered, u.Task)
+		res.Updates++
 	}
 	for _, f := range proposal.Facts {
 		if res.Facts == MaxFacts {
@@ -347,11 +434,28 @@ func guardTask(t agents.Task, src sources.Source, batch []Message, titles map[st
 		area = src.Area
 	}
 	n := tasks.New{Title: title, Notes: clip(keepLinks(t.Notes, batch), 2000), Status: tasks.StatusReview, Area: area, Priority: priority, Due: parseDue(t.Due), SourceID: &src.ID}
+	n.Context = contextOf(batch, ev)
+	return n, true
+}
+
+func contextOf(batch []Message, ev []int) []tasks.Context {
+	out := make([]tasks.Context, 0, len(ev))
 	for _, i := range ev {
 		m := batch[i]
-		n.Context = append(n.Context, tasks.Context{Kind: m.Kind, Author: clip(m.Author, 200), Subject: clip(m.Subject, 300), Body: clip(m.Body, maxBody), Link: m.Link, SentAt: m.SentAt})
+		out = append(out, tasks.Context{Kind: m.Kind, Author: clip(m.Author, 200), Subject: clip(m.Subject, 300), Body: clip(m.Body, maxBody), Link: m.Link, SentAt: m.SentAt})
 	}
-	return n, true
+	return out
+}
+
+// guardUpdate keeps news only about a task the agent was shown, once per batch, backed by messages from it.
+// Done becomes a request for the owner to confirm; the task's fields never change.
+func guardUpdate(u agents.Update, src sources.Source, batch []Message, offered map[int64]bool) (tasks.Update, bool) {
+	note := clip(keepLinks(u.Note, batch), 500)
+	ev := evidence(u.Evidence, len(batch))
+	if !offered[u.Task] || note == "" || len(ev) == 0 {
+		return tasks.Update{}, false
+	}
+	return tasks.Update{Note: note, LikelyDone: u.Done, SourceID: &src.ID, Context: contextOf(batch, ev)}, true
 }
 
 func (p *Pipeline) markSeen(ctx context.Context, sourceID int64, batch []Message) error {

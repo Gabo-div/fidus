@@ -24,15 +24,19 @@ Everything runs in Docker on your own machine. The only data that leaves it goes
 The n8n workflow is being replaced by a single Go service with its own web app. While it is built, n8n keeps running.
 
 - **One container, one port:** the Go binary serves the API under `/api/` and the built React app for everything else.
-- **Built in, no Notion:** a kanban board (`Por revisar`, `Pendiente`, `En curso`, `En espera`, `Hecho`) and the memory, both stored in SQLite.
+- **Built in, no Notion:** a kanban board (To review, To do, In progress, Waiting, Probably done, Done) and the memory, both stored in SQLite.
 - **Sign-in:** one owner account, password (Argon2id) plus an authenticator code (TOTP). Codes can't be reused, logins are rate limited, and sessions live in an `HttpOnly`, `SameSite=Strict` cookie.
 - **Hardening:**
   - cross-origin writes are rejected;
   - a strict Content-Security-Policy;
   - secrets at rest are encrypted with `ASSISTANT_SECRET_KEY`;
   - the container is distroless, read-only, non-root and has no capabilities.
-- **Sources and agents:** Gmail (inbox without Promotions and Social, plus Sent), WhatsApp (linked device, QR) and Telegram (your account) are set up in the app, each with its own agent, area, read interval, chat filter and instructions.
-- **Outputs:** your own Telegram bot gets the scheduled summary, alerts when a source breaks, reminders two hours before a deadline and each new proposal with Accept/Discard buttons. It answers `/status`, `/run`, `/allow` and `/help`.
+- **Sources and agents:** Gmail (inbox without Promotions and Social, plus Sent), WhatsApp (linked device, QR) and Telegram (your account, channels included) are set up in the app, each with its own agent, area, read interval, chat filter and instructions.
+- **What the agents read:** replies come with the message they answer. Pictures are described by the source's own agent, voice notes are transcribed by the local `whisper` service, and PDFs (from chats and Gmail attachments) are read as text. All of it is as untrusted as the messages.
+- **Updates and Probably done:** news about an open task is added to it as a note with the messages behind it. When the messages show a task was finished (you said so, or a real notification such as a merged pull request), it moves to *Probably done*; only you move it to Done, or back with *Not yet*. Agents never change a task's title, date or status otherwise.
+- **Modes:** situations you switch on and off (a support rotation, exam week, a trip). While one is on, its text goes to every agent, or only to the agent you chose. Switch them in the app or with `/modes` in your bot.
+- **Memory compaction:** once a day, when an agent's confirmed facts pass 6,000 characters, it proposes merging facts that repeat each other. A merge must keep every number and quoted name; confirming it replaces the originals.
+- **Outputs:** your own Telegram bot gets the scheduled summary, alerts when a source breaks, reminders two hours before a deadline and each new proposal with Accept/Discard buttons. It answers `/status`, `/run`, `/allow`, `/modes` and `/help`, and asks Done/Not yet for tasks that are probably done.
 
 **Moving over from n8n**
 
@@ -41,9 +45,11 @@ The n8n workflow is being replaced by a single Go service with its own web app. 
 3. Add your agents (OpenRouter, and the `claude` service for work), then your sources. Give work sources their work area and the Claude agent: an agent only sees tasks and facts from its own sources.
 4. Link WhatsApp and Telegram from the app. Fidus is one more linked device, so the n8n services can keep running until you switch.
 5. Create a **new** bot with @BotFather for the output (the old one is used by the n8n relay), add it under Outputs and press Start.
-6. When Fidus is working, unpublish the n8n workflow and stop `n8n`, `whatsapp` and `telegram`.
+6. For voice notes, start the `whisper` service: `docker compose up -d --build whisper`. It uses `ggml-small.bin` from `WHISPER_MODELS_DIR` (by default the model the n8n WhatsApp service already downloaded).
+7. Recreate the support rotation as a mode (for example *Support rotation*, only for the Claude agent).
+8. When Fidus is working, unpublish the n8n workflow and stop `n8n`, `whatsapp` and `telegram`. Keep the model file if `WHISPER_MODELS_DIR` points into `whatsapp-data`.
 
-**Not ported yet:** pictures, voice notes and PDF attachments; the morning memory compaction; the Telegram channel digest; and closing tasks from verified Bitbucket/Jira emails.
+**Left behind on purpose:** the morning Telegram channel digest (channels are now ordinary chats of a Telegram source) and the AI-written morning briefing (the summary is a template). Tasks are never closed automatically: a verified notification moves them to *Probably done*.
 
 **Running it**
 

@@ -29,7 +29,7 @@ func TestAnAgentOnlySeesItsOwnLane(t *testing.T) {
 
 	w.p.Ingest(ctx, w.src.ID, []Message{msg("a", "laura", "hola")})
 	req := w.agent.requests[0]
-	seen := strings.Join(append(req.OpenTasks, req.Facts...), "|")
+	seen := strings.Join(append(titlesOf(req.OpenTasks), req.Facts...), "|")
 	for _, want := range []string{"personal from source", "manual errand", "mom's birthday"} {
 		if !strings.Contains(seen, want) {
 			t.Errorf("personal agent should see %q: %s", want, seen)
@@ -43,7 +43,7 @@ func TestAnAgentOnlySeesItsOwnLane(t *testing.T) {
 
 	w.p.Ingest(ctx, work.ID, []Message{{ExternalID: "m1", Body: "x", Kind: tasks.ContextEmail, SentAt: msg("", "", "").SentAt}})
 	req = w.agent.requests[1]
-	seen = strings.Join(append(req.OpenTasks, req.Facts...), "|")
+	seen = strings.Join(append(titlesOf(req.OpenTasks), req.Facts...), "|")
 	for _, want := range []string{"work from source", "manual work", "boss is Ana"} {
 		if !strings.Contains(seen, want) {
 			t.Errorf("work agent should see %q: %s", want, seen)

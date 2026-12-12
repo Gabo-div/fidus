@@ -40,7 +40,7 @@ func toMessage(evt *events.Message, chatName string) (ingest.Message, bool) {
 		return ingest.Message{}, false
 	}
 	text := body(evt.Message)
-	if text == "" {
+	if _, _, media := wanted(evt.Message); text == "" && !media {
 		return ingest.Message{}, false
 	}
 	m := ingest.Message{

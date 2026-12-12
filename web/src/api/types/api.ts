@@ -5,6 +5,7 @@ import type * as providers from './providers'
 import type * as sources from './sources'
 import type * as activity from './activity'
 import type * as outputs from './outputs'
+import type * as modes from './modes'
 
 //////////
 // source: dto.go
@@ -106,6 +107,25 @@ export interface UpdateSourceRequest {
 export interface TaskDetail {
   task: tasks.Task;
   context: tasks.Context[];
+  /**
+   * Updates are the notes agents added from later messages, newest first.
+   */
+  updates: activity.Entry[];
+}
+export interface ModeList {
+  modes: modes.Mode[];
+}
+export interface CreateModeRequest {
+  name: string;
+  instructions: string;
+  provider_id?: number /* int64 */;
+}
+export interface UpdateModeRequest {
+  name?: string;
+  instructions?: string;
+  provider_id?: number /* int64 */;
+  clear_provider?: boolean;
+  active?: boolean;
 }
 export interface ActivityList {
   activity: activity.Entry[];

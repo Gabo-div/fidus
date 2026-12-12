@@ -41,9 +41,10 @@ export interface LinkStatus {
 // source: notify.go
 
 /**
- * Commands give the bot what it needs for /status, /run and /allow. Run must return quickly; reading happens in the background.
+ * Commands give the bot what it needs for /status, /run, /allow and /modes. Run must return quickly; reading happens in the background.
  */
 export interface Commands {
   Sources?: any /* sources.Store */;
+  Modes?: any /* modes.Store */;
   Run: any;
 }

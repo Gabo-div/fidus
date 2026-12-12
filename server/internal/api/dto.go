@@ -5,6 +5,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
@@ -35,7 +36,7 @@ type TaskList struct {
 
 type CreateTaskRequest struct {
 	Title    string       `json:"title" binding:"required,max=500"`
-	Status   tasks.Status `json:"status,omitempty" binding:"omitempty,oneof=review todo doing waiting done"`
+	Status   tasks.Status `json:"status,omitempty" binding:"omitempty,oneof=review todo doing waiting likely_done done"`
 	Notes    string       `json:"notes,omitempty" binding:"max=20000"`
 	Area     string       `json:"area,omitempty" binding:"max=100"`
 	Priority string       `json:"priority,omitempty" binding:"omitempty,oneof=low medium high"`
@@ -52,7 +53,7 @@ type UpdateTaskRequest struct {
 }
 
 type MoveTaskRequest struct {
-	Status tasks.Status `json:"status" binding:"required,oneof=review todo doing waiting done"`
+	Status tasks.Status `json:"status" binding:"required,oneof=review todo doing waiting likely_done done"`
 	// AfterID places the task right after that one; omit it to place the task first.
 	AfterID *int64 `json:"after_id,omitempty"`
 }
@@ -121,6 +122,26 @@ type UpdateSourceRequest struct {
 type TaskDetail struct {
 	Task    tasks.Task      `json:"task"`
 	Context []tasks.Context `json:"context"`
+	// Updates are the notes agents added from later messages, newest first.
+	Updates []activity.Entry `json:"updates"`
+}
+
+type ModeList struct {
+	Modes []modes.Mode `json:"modes"`
+}
+
+type CreateModeRequest struct {
+	Name         string `json:"name" binding:"required,max=60"`
+	Instructions string `json:"instructions" binding:"required,max=2000"`
+	ProviderID   *int64 `json:"provider_id,omitempty"`
+}
+
+type UpdateModeRequest struct {
+	Name          *string `json:"name,omitempty" binding:"omitempty,min=1,max=60"`
+	Instructions  *string `json:"instructions,omitempty" binding:"omitempty,min=1,max=2000"`
+	ProviderID    *int64  `json:"provider_id,omitempty"`
+	ClearProvider bool    `json:"clear_provider,omitempty"`
+	Active        *bool   `json:"active,omitempty"`
 }
 
 type ActivityList struct {

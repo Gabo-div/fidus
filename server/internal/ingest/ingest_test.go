@@ -187,7 +187,7 @@ func TestGuardsKeepOnlyValidNewSuggestions(t *testing.T) {
 	if list[0].Title != "Weird priority" || list[0].Priority != "" || list[0].Due != nil {
 		t.Fatalf("a bad priority or date is dropped, not the task: %+v", list[0])
 	}
-	if !strings.Contains(strings.Join(w.agent.requests[0].OpenTasks, "|"), "Pay the internet bill") || len(w.agent.requests[0].Facts) != 1 {
+	if !strings.Contains(strings.Join(titlesOf(w.agent.requests[0].OpenTasks), "|"), "Pay the internet bill") || len(w.agent.requests[0].Facts) != 1 {
 		t.Fatalf("the agent sees open tasks and known facts: %+v", w.agent.requests[0])
 	}
 }

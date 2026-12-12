@@ -9,7 +9,9 @@ const (
 	StatusTodo    Status = "todo"
 	StatusDoing   Status = "doing"
 	StatusWaiting Status = "waiting"
-	StatusDone    Status = "done"
+	// StatusLikelyDone is set when an agent reads that a task was finished; only the owner moves it to done.
+	StatusLikelyDone Status = "likely_done"
+	StatusDone       Status = "done"
 )
 
 type Task struct {

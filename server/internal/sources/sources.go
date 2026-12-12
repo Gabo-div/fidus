@@ -367,6 +367,33 @@ func (s *Store) Recover(ctx context.Context, id int64) error {
 	return err
 }
 
+// Passes applies a source's chat filter to one chat.
+func Passes(mode FilterMode, selected bool) bool {
+	switch mode {
+	case FilterAllow:
+		return selected
+	case FilterBlock:
+		return !selected
+	}
+	return true
+}
+
+// Reads reports whether the filter lets a chat through, so connectors only download media that will be read.
+func (s *Store) Reads(ctx context.Context, id int64, ref string) (bool, error) {
+	var mode FilterMode
+	var selected bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT s.filter_mode, COALESCE(c.selected, 0) FROM sources s
+		LEFT JOIN source_chats c ON c.source_id = s.id AND c.ref = ? WHERE s.id = ?`, ref, id).Scan(&mode, &selected)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	return Passes(mode, selected), nil
+}
+
 // AllowChat lets one chat be read: it is selected in allow mode and unselected in block mode.
 func (s *Store) AllowChat(ctx context.Context, id int64, ref string) error {
 	src, err := s.Get(ctx, id)

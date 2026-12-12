@@ -13,6 +13,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
@@ -51,6 +52,7 @@ type Deps struct {
 	Limiter       *auth.Limiter
 	Tasks         *tasks.Store
 	Memory        *memory.Store
+	Modes         *modes.Store
 	Providers     *providers.Store
 	Sources       *sources.Store
 	Activity      *activity.Store
@@ -94,6 +96,7 @@ func NewHandler(d Deps) http.Handler {
 	private.POST("/tasks/:id/accept", h.acceptTask)
 	private.POST("/tasks/:id/discard", h.discardTask)
 	private.POST("/tasks/:id/move", h.moveTask)
+	private.POST("/tasks/:id/reopen", h.reopenTask)
 	private.DELETE("/tasks/:id", h.deleteTask)
 
 	private.GET("/memory", h.listFacts)
@@ -101,6 +104,11 @@ func NewHandler(d Deps) http.Handler {
 	private.PATCH("/memory/:id", h.updateFact)
 	private.POST("/memory/:id/confirm", h.confirmFact)
 	private.DELETE("/memory/:id", h.deleteFact)
+
+	private.GET("/modes", h.listModes)
+	private.POST("/modes", h.createMode)
+	private.PATCH("/modes/:id", h.updateMode)
+	private.DELETE("/modes/:id", h.deleteMode)
 
 	private.GET("/providers", h.listProviders)
 	private.POST("/providers", h.createProvider)

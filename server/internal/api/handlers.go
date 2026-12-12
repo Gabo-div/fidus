@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/go-playground/validator/v10"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
@@ -156,6 +157,8 @@ func taskFailed(c *gin.Context, err error) {
 		fail(c, http.StatusUnprocessableEntity, "after_id must be another task in the target column")
 	case errors.Is(err, tasks.ErrNotProposal):
 		fail(c, http.StatusConflict, "only proposals can be accepted or discarded")
+	case errors.Is(err, tasks.ErrNotLikelyDone):
+		fail(c, http.StatusConflict, "only tasks marked as probably done can be reopened")
 	default:
 		internal(c, err)
 	}
@@ -338,7 +341,12 @@ func (h *handlers) taskDetail(c *gin.Context) {
 		taskFailed(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, TaskDetail{Task: t, Context: items})
+	updates, err := h.d.Activity.ForTask(c.Request.Context(), id, activity.KindTaskUpdated)
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, TaskDetail{Task: t, Context: items, Updates: updates})
 }
 
 func (h *handlers) acceptTask(c *gin.Context) {

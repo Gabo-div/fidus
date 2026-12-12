@@ -10,7 +10,10 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 )
 
-var ErrNotFound = errors.New("memory: not found")
+var (
+	ErrNotFound = errors.New("memory: not found")
+	ErrBadMerge = errors.New("memory: a merge replaces two or more confirmed facts and waits for the owner")
+)
 
 type New struct {
 	Text     string
@@ -18,6 +21,7 @@ type New struct {
 	Status   Status
 	Source   string
 	SourceID *int64
+	Replaces []int64
 }
 
 type Patch struct {
@@ -63,7 +67,38 @@ func scan(row scanner) (Fact, error) {
 }
 
 func (s *Store) Get(ctx context.Context, id int64) (Fact, error) {
-	return scan(s.db.QueryRowContext(ctx, `SELECT `+columns+` FROM memory_facts WHERE id = ?`, id))
+	f, err := scan(s.db.QueryRowContext(ctx, `SELECT `+columns+` FROM memory_facts WHERE id = ?`, id))
+	if err != nil {
+		return Fact{}, err
+	}
+	list := []Fact{f}
+	if err := s.withReplaces(ctx, list); err != nil {
+		return Fact{}, err
+	}
+	return list[0], nil
+}
+
+func (s *Store) withReplaces(ctx context.Context, facts []Fact) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT fact_id, replaces_id FROM fact_replaces ORDER BY replaces_id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byFact := map[int64][]int64{}
+	for rows.Next() {
+		var fact, replaced int64
+		if err := rows.Scan(&fact, &replaced); err != nil {
+			return err
+		}
+		byFact[fact] = append(byFact[fact], replaced)
+	}
+	for i := range facts {
+		facts[i].Replaces = byFact[facts[i].ID]
+		if facts[i].Replaces == nil {
+			facts[i].Replaces = []int64{}
+		}
+	}
+	return rows.Err()
 }
 
 func (s *Store) List(ctx context.Context, f Filter) ([]Fact, error) {
@@ -94,7 +129,11 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Fact, error) {
 		}
 		out = append(out, f)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return out, s.withReplaces(ctx, out)
 }
 
 // Create stores a fact as proposed unless the caller says otherwise; only the
@@ -108,12 +147,22 @@ func (s *Store) Create(ctx context.Context, n New) (Fact, error) {
 		return Fact{}, err
 	}
 	defer tx.Rollback()
+	if len(n.Replaces) > 0 {
+		if err := mergeable(ctx, tx, n); err != nil {
+			return Fact{}, err
+		}
+	}
 	now := s.now()
 	var id int64
 	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO memory_facts (text, area, status, source, source_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`, n.Text, n.Area, n.Status, n.Source, n.SourceID, now.Unix(), now.Unix()).Scan(&id); err != nil {
 		return Fact{}, err
+	}
+	for _, r := range n.Replaces {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO fact_replaces (fact_id, replaces_id) VALUES (?, ?)`, id, r); err != nil {
+			return Fact{}, err
+		}
 	}
 	if n.Status == StatusProposed {
 		if err := activity.Record(ctx, tx, now, activity.Entry{Kind: activity.KindFactProposed, Subject: n.Text, FactID: &id, SourceID: n.SourceID}); err != nil {
@@ -124,6 +173,23 @@ func (s *Store) Create(ctx context.Context, n New) (Fact, error) {
 		return Fact{}, err
 	}
 	return s.Get(ctx, id)
+}
+
+func mergeable(ctx context.Context, tx *sql.Tx, n New) error {
+	seen := map[int64]bool{}
+	for _, r := range n.Replaces {
+		seen[r] = true
+	}
+	if n.Status != StatusProposed || len(seen) < 2 || len(seen) != len(n.Replaces) {
+		return ErrBadMerge
+	}
+	for r := range seen {
+		var status Status
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM memory_facts WHERE id = ?`, r).Scan(&status); err != nil || status != StatusConfirmed {
+			return ErrBadMerge
+		}
+	}
+	return nil
 }
 
 func (s *Store) Update(ctx context.Context, id int64, p Patch) (Fact, error) {
@@ -159,6 +225,13 @@ func (s *Store) Confirm(ctx context.Context, id int64) (Fact, error) {
 	}
 	now := s.now()
 	if _, err := tx.ExecContext(ctx, `UPDATE memory_facts SET status = ?, updated_at = ? WHERE id = ?`, StatusConfirmed, now.Unix(), id); err != nil {
+		return Fact{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM memory_facts WHERE id IN (SELECT replaces_id FROM fact_replaces WHERE fact_id = ?)`, id); err != nil {
+		return Fact{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM fact_replaces WHERE fact_id = ?`, id); err != nil {
 		return Fact{}, err
 	}
 	if err := activity.Record(ctx, tx, now, activity.Entry{Kind: activity.KindFactConfirmed, Subject: f.Text, FactID: &id, SourceID: f.SourceID}); err != nil {

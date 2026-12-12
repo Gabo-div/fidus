@@ -1,5 +1,5 @@
 import { useSortable } from '@dnd-kit/react/sortable'
-import { CalendarDays, Check, GripVertical } from 'lucide-react'
+import { CalendarDays, Check, GripVertical, Undo2 } from 'lucide-react'
 import { memo, type Ref } from 'react'
 import type { Source, Task } from '@/api/client'
 import { BrandIcon } from '@/components/brand/Brand'
@@ -19,6 +19,8 @@ type Props = {
   onOpen: (id: number) => void
   onAccept: (id: number) => void
   onDiscard: (id: number) => void
+  onClose: (id: number) => void
+  onReopen: (id: number) => void
 }
 
 function dueTone(due: string, now: Date) {
@@ -39,7 +41,7 @@ export const TaskCard = memo(function TaskCard({ draggable, ...props }: Props) {
   return draggable ? <SortableCard {...props} /> : <CardBody {...props} />
 })
 
-function CardBody({ task, status, source, now, onOpen, onAccept, onDiscard, cardRef, handleRef, dragging }: BodyProps) {
+function CardBody({ task, status, source, now, onOpen, onAccept, onDiscard, onClose, onReopen, cardRef, handleRef, dragging }: BodyProps) {
   const style = STATUS_STYLE[status]
   const done = status === 'done'
   return (
@@ -104,6 +106,26 @@ function CardBody({ task, status, source, now, onOpen, onAccept, onDiscard, card
             className="h-[30px] flex-1 rounded-[9px] bg-[#3A2A2A] text-[12.5px] font-medium text-[#E8D2D0] hover:bg-[#463232]"
           >
             Dismiss{' '}<span className="sr-only">“{task.title}”</span>
+          </button>
+        </div>
+      )}
+      {status === 'likely_done' && (
+        <div className="flex gap-1.5">
+          <button
+            type="button"
+            onClick={() => onClose(task.id)}
+            className="inline-flex h-[30px] flex-1 items-center justify-center gap-1.5 rounded-[9px] bg-ink text-[12.5px] font-semibold text-canvas hover:bg-white"
+          >
+            <Check aria-hidden className="size-3.5" strokeWidth={2.6} />
+            Done{' '}<span className="sr-only">“{task.title}”</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onReopen(task.id)}
+            className="inline-flex h-[30px] flex-1 items-center justify-center gap-1.5 rounded-[9px] bg-[#30354A] text-[12.5px] font-medium text-[#DCE0FF] hover:bg-[#3A4058]"
+          >
+            <Undo2 aria-hidden className="size-3.5" />
+            Not yet{' '}<span className="sr-only">“{task.title}”</span>
           </button>
         </div>
       )}

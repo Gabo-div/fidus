@@ -122,3 +122,17 @@ func TestTelegramSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestWhisperURL(t *testing.T) {
+	c, _ := Load(env(map[string]string{"ASSISTANT_SECRET_KEY": validKey}))
+	if c.WhisperURL != "" {
+		t.Fatalf("voice notes are off by default: %q", c.WhisperURL)
+	}
+	c, err := Load(env(map[string]string{"ASSISTANT_SECRET_KEY": validKey, "ASSISTANT_WHISPER_URL": "http://whisper:8080/"}))
+	if err != nil || c.WhisperURL != "http://whisper:8080" {
+		t.Fatalf("%q %v", c.WhisperURL, err)
+	}
+	if _, err := Load(env(map[string]string{"ASSISTANT_SECRET_KEY": validKey, "ASSISTANT_WHISPER_URL": "whisper:8080"})); err == nil {
+		t.Fatal("a URL without a scheme is rejected")
+	}
+}

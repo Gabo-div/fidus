@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
 )
@@ -22,9 +23,10 @@ const (
 	maxAllowMatches = 8
 )
 
-// Commands give the bot what it needs for /status, /run and /allow. Run must return quickly; reading happens in the background.
+// Commands give the bot what it needs for /status, /run, /allow and /modes. Run must return quickly; reading happens in the background.
 type Commands struct {
 	Sources *sources.Store
+	Modes   *modes.Store
 	Run     func(context.Context)
 }
 
@@ -121,7 +123,7 @@ func (s *Service) reminders(ctx context.Context, to []target) {
 	}
 	now := s.now()
 	for _, t := range list {
-		if t.Due == nil || t.Status == tasks.StatusDone || t.Status == tasks.StatusReview || !t.Due.After(now) || t.Due.Sub(now) > remindBefore {
+		if t.Due == nil || t.Status == tasks.StatusDone || t.Status == tasks.StatusReview || t.Status == tasks.StatusLikelyDone || !t.Due.After(now) || t.Due.Sub(now) > remindBefore {
 			continue
 		}
 		s.once(ctx, to, "remind", fmt.Sprintf("%d:%d", t.ID, t.Due.Unix()),
@@ -140,17 +142,21 @@ func (s *Service) proposals(ctx context.Context, to []target) {
 		return
 	}
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, kind, COALESCE(task_id, 0), COALESCE(fact_id, 0) FROM activity
-		WHERE id > ? AND kind IN ('task_proposed', 'fact_proposed') ORDER BY id LIMIT ?`, mark, maxPerNotify+1)
+		SELECT id, kind, detail, COALESCE(task_id, 0), COALESCE(fact_id, 0) FROM activity
+		WHERE id > ? AND (kind IN ('task_proposed', 'fact_proposed')
+			OR (kind = 'task_updated' AND task_id IN (SELECT id FROM tasks WHERE status = 'likely_done')))
+		ORDER BY id LIMIT ?`, mark, maxPerNotify+1)
 	if err != nil {
 		return
 	}
-	type item struct{ id, task, fact int64 }
+	type item struct {
+		id, task, fact int64
+		kind, detail   string
+	}
 	var items []item
 	for rows.Next() {
 		var it item
-		var kind string
-		if rows.Scan(&it.id, &kind, &it.task, &it.fact) == nil {
+		if rows.Scan(&it.id, &it.kind, &it.detail, &it.task, &it.fact) == nil {
 			items = append(items, it)
 		}
 	}
@@ -168,6 +174,12 @@ func (s *Service) proposals(ctx context.Context, to []target) {
 	for _, it := range items {
 		text, rows := "", [][]button(nil)
 		switch {
+		case it.kind == "task_updated":
+			if t, err := s.tasks.Get(ctx, it.task); err == nil && t.Status == tasks.StatusLikelyDone {
+				id := strconv.FormatInt(t.ID, 10)
+				text = "✅ Probably done:\n<b>" + html.EscapeString(t.Title) + "</b>\n" + html.EscapeString(it.detail)
+				rows = [][]button{{{Text: "Done", Data: "l:d:" + id}, {Text: "Not yet", Data: "l:r:" + id}}}
+			}
 		case it.task != 0:
 			if t, err := s.tasks.Get(ctx, it.task); err == nil && t.Status == tasks.StatusReview {
 				id := strconv.FormatInt(t.ID, 10)
@@ -177,7 +189,7 @@ func (s *Service) proposals(ctx context.Context, to []target) {
 		case it.fact != 0:
 			if f, err := s.memory.Get(ctx, it.fact); err == nil && f.Status == memory.StatusProposed {
 				id := strconv.FormatInt(f.ID, 10)
-				text = "🧠 New fact to confirm:\n<b>" + html.EscapeString(f.Text) + "</b>"
+				text = s.factText(ctx, f)
 				rows = [][]button{{{Text: "Confirm", Data: "f:c:" + id}, {Text: "Reject", Data: "f:r:" + id}}}
 			}
 		}
@@ -187,6 +199,20 @@ func (s *Service) proposals(ctx context.Context, to []target) {
 		}
 		db.ExecContext(ctx, `UPDATE output_state SET value = ? WHERE key = 'activity'`, it.id)
 	}
+}
+
+func (s *Service) factText(ctx context.Context, f memory.Fact) string {
+	if len(f.Replaces) == 0 {
+		return "🧠 New fact to confirm:\n<b>" + html.EscapeString(f.Text) + "</b>"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "🧠 Merge %d facts into:\n<b>%s</b>\nReplaces:", len(f.Replaces), html.EscapeString(f.Text))
+	for _, id := range f.Replaces {
+		if old, err := s.memory.Get(ctx, id); err == nil {
+			b.WriteString("\n• " + html.EscapeString(old.Text))
+		}
+	}
+	return b.String()
 }
 
 // Poll reads the linked chats' messages and button presses. Anything from another chat is ignored.
@@ -262,6 +288,34 @@ func (s *Service) press(ctx context.Context, data string) string {
 			return "Could not confirm"
 		}
 		return "✓ Confirmed"
+	case "l:d":
+		if t, err := s.tasks.Get(ctx, id); err != nil || t.Status != tasks.StatusLikelyDone {
+			return "Already handled"
+		}
+		if _, err := s.tasks.Move(ctx, id, tasks.StatusDone, nil); err != nil {
+			return "Could not close it"
+		}
+		return "✓ Done"
+	case "l:r":
+		if _, err := s.tasks.Reopen(ctx, id); err != nil {
+			return "Already handled"
+		}
+		return "↩ Back on the board"
+	case "m:t":
+		if s.commands.Modes == nil {
+			return "Unknown action"
+		}
+		m, err := s.commands.Modes.Get(ctx, id)
+		if err != nil {
+			return "That mode no longer exists"
+		}
+		if _, err := s.commands.Modes.SetActive(ctx, id, !m.Active); err != nil {
+			return "Could not switch it"
+		}
+		if m.Active {
+			return "○ " + m.Name + " is off"
+		}
+		return "● " + m.Name + " is on"
 	case "f:r":
 		if f, err := s.memory.Get(ctx, id); err != nil || f.Status != memory.StatusProposed {
 			return "Already handled"
@@ -281,7 +335,7 @@ func (s *Service) press(ctx context.Context, data string) string {
 	return "Unknown action"
 }
 
-const help = "<b>Fidus</b>\n/status — sources and what waits for you\n/run — read every source now\n/allow &lt;name&gt; — let a chat be read\n/help — this list"
+const help = "<b>Fidus</b>\n/status — sources and what waits for you\n/run — read every source now\n/allow &lt;name&gt; — let a chat be read\n/modes — switch your modes on or off\n/help — this list"
 
 func (s *Service) command(ctx context.Context, text string) (string, [][]button) {
 	name, arg, _ := strings.Cut(text, " ")
@@ -297,6 +351,8 @@ func (s *Service) command(ctx context.Context, text string) (string, [][]button)
 		return "Reading every source now. New proposals will arrive here.", nil
 	case "/allow":
 		return s.allow(ctx, strings.TrimSpace(arg))
+	case "/modes":
+		return s.modes(ctx)
 	}
 	return help, nil
 }
@@ -322,9 +378,44 @@ func (s *Service) status(ctx context.Context) string {
 		}
 	}
 	review, _ := s.tasks.List(ctx, tasks.Filter{Status: tasks.StatusReview})
+	likely, _ := s.tasks.List(ctx, tasks.Filter{Status: tasks.StatusLikelyDone})
 	facts, _ := s.memory.List(ctx, memory.Filter{Status: memory.StatusProposed})
-	fmt.Fprintf(&b, "\nTo review: %s, %s", plural(len(review), "task", "tasks"), plural(len(facts), "fact", "facts"))
+	fmt.Fprintf(&b, "\nTo review: %s, %s, %s probably done", plural(len(review), "task", "tasks"), plural(len(facts), "fact", "facts"), strconv.Itoa(len(likely)))
+	if s.commands.Modes != nil {
+		list, _ := s.commands.Modes.List(ctx)
+		var on []string
+		for _, m := range list {
+			if m.Active {
+				on = append(on, html.EscapeString(m.Name))
+			}
+		}
+		if len(on) > 0 {
+			b.WriteString("\nModes on: " + strings.Join(on, ", "))
+		}
+	}
 	return b.String()
+}
+
+func (s *Service) modes(ctx context.Context) (string, [][]button) {
+	if s.commands.Modes == nil {
+		return "Modes are not available.", nil
+	}
+	list, _ := s.commands.Modes.List(ctx)
+	if len(list) == 0 {
+		return "You have no modes yet. Add them in Fidus, under Modes.", nil
+	}
+	var b strings.Builder
+	b.WriteString("<b>Modes</b>, tap one to switch it:")
+	var rows [][]button
+	for _, m := range list {
+		mark, state := "○ ", "off"
+		if m.Active {
+			mark, state = "● ", "on"
+		}
+		fmt.Fprintf(&b, "\n%s%s — %s", mark, html.EscapeString(m.Name), state)
+		rows = append(rows, []button{{Text: mark + m.Name, Data: "m:t:" + strconv.FormatInt(m.ID, 10)}})
+	}
+	return b.String(), rows
 }
 
 func (s *Service) allow(ctx context.Context, query string) (string, [][]button) {
