@@ -86,7 +86,7 @@ services:
       - ./whatsapp-data/models:/models:ro
 
   claude:
-    build: ./claude
+    build: ./apps/claude
     image: claude-runner:local
     container_name: claude
     restart: unless-stopped

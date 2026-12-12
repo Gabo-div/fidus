@@ -1,0 +1,37 @@
+import { describe, expect, it } from 'vitest'
+import { afterId, groupByStatus, type Task } from './board'
+
+const task = (id: number, status: Task['status'], position: number): Task => ({
+  id,
+  status,
+  position,
+  title: `t${id}`,
+  notes: '',
+  area: '',
+  priority: '',
+  created_at: '2026-12-11T00:00:00Z',
+  updated_at: '2026-12-11T00:00:00Z',
+})
+
+describe('groupByStatus', () => {
+  it('puts every column in position order, including empty ones', () => {
+    const grouped = groupByStatus([task(1, 'todo', 2), task(2, 'todo', 1), task(3, 'done', 1)])
+    expect(grouped.todo.map((t) => t.id)).toEqual([2, 1])
+    expect(grouped.done.map((t) => t.id)).toEqual([3])
+    expect(grouped.review).toEqual([])
+    expect(Object.keys(grouped)).toEqual(['review', 'todo', 'doing', 'waiting', 'likely_done', 'done'])
+  })
+})
+
+describe('afterId', () => {
+  it('is the task right before the moved one', () => {
+    expect(afterId([4, 7, 9], 7)).toBe(4)
+    expect(afterId([4, 7, 9], 9)).toBe(7)
+  })
+  it('is null when the task goes first', () => {
+    expect(afterId([7, 4], 7)).toBeNull()
+  })
+  it('throws when the task is not in the column', () => {
+    expect(() => afterId([1, 2], 3)).toThrow()
+  })
+})

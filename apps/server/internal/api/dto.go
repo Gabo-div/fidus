@@ -1,0 +1,217 @@
+package api
+
+import (
+	"time"
+
+	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
+	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
+	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
+	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
+	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
+)
+
+type ErrorResponse struct {
+	Error string `json:"error"`
+}
+
+type Health struct {
+	OK bool `json:"ok"`
+}
+
+type LoginRequest struct {
+	Username string `json:"username" binding:"max=100"`
+	Password string `json:"password" binding:"max=1024"`
+	Code     string `json:"code" binding:"max=10"`
+}
+
+type Me struct {
+	Username string `json:"username"`
+}
+
+type TaskList struct {
+	Tasks []tasks.Task `json:"tasks"`
+}
+
+type CreateTaskRequest struct {
+	Title    string       `json:"title" binding:"required,max=500"`
+	Status   tasks.Status `json:"status,omitempty" binding:"omitempty,oneof=review todo doing waiting likely_done done"`
+	Notes    string       `json:"notes,omitempty" binding:"max=20000"`
+	Area     string       `json:"area,omitempty" binding:"max=100"`
+	Priority string       `json:"priority,omitempty" binding:"omitempty,oneof=low medium high"`
+	Due      *time.Time   `json:"due,omitempty"`
+}
+
+type UpdateTaskRequest struct {
+	Title    *string    `json:"title,omitempty" binding:"omitempty,min=1,max=500"`
+	Notes    *string    `json:"notes,omitempty" binding:"omitempty,max=20000"`
+	Area     *string    `json:"area,omitempty" binding:"omitempty,max=100"`
+	Priority *string    `json:"priority,omitempty" binding:"omitempty,oneof=none low medium high"`
+	Due      *time.Time `json:"due,omitempty"`
+	ClearDue bool       `json:"clear_due,omitempty"`
+}
+
+type MoveTaskRequest struct {
+	Status tasks.Status `json:"status" binding:"required,oneof=review todo doing waiting likely_done done"`
+	// AfterID places the task right after that one; omit it to place the task first.
+	AfterID *int64 `json:"after_id,omitempty"`
+}
+
+type FactList struct {
+	Facts []memory.Fact `json:"facts"`
+}
+
+type CreateFactRequest struct {
+	Text string `json:"text" binding:"required,max=2000"`
+	Area string `json:"area,omitempty" binding:"max=100"`
+}
+
+type UpdateFactRequest struct {
+	Text *string `json:"text,omitempty" binding:"omitempty,min=1,max=2000"`
+	Area *string `json:"area,omitempty" binding:"omitempty,max=100"`
+}
+
+type ProviderList struct {
+	Providers []providers.Provider `json:"providers"`
+}
+
+type CreateProviderRequest struct {
+	Name    string         `json:"name" binding:"required,max=100"`
+	Kind    providers.Kind `json:"kind" binding:"required,oneof=openai claude_code"`
+	BaseURL string         `json:"base_url" binding:"required,http_url,max=500"`
+	Model   string         `json:"model" binding:"required,max=200"`
+	APIKey  string         `json:"api_key,omitempty" binding:"max=4096"`
+}
+
+// ModelsRequest lists the models of an agent being set up; ProviderID lets an unchanged agent reuse its saved key.
+type ModelsRequest struct {
+	Kind       providers.Kind `json:"kind" binding:"required,oneof=openai claude_code"`
+	BaseURL    string         `json:"base_url" binding:"required,http_url,max=500"`
+	APIKey     string         `json:"api_key,omitempty" binding:"max=4096"`
+	ProviderID *int64         `json:"provider_id,omitempty"`
+}
+
+type UpdateProviderRequest struct {
+	Name        *string `json:"name,omitempty" binding:"omitempty,min=1,max=100"`
+	BaseURL     *string `json:"base_url,omitempty" binding:"omitempty,http_url,max=500"`
+	Model       *string `json:"model,omitempty" binding:"omitempty,min=1,max=200"`
+	APIKey      *string `json:"api_key,omitempty" binding:"omitempty,max=4096"`
+	ClearAPIKey bool    `json:"clear_api_key,omitempty"`
+}
+
+type SourceList struct {
+	Sources []sources.Source `json:"sources"`
+	// DefaultSyncMinutes applies to sources without their own sync_minutes.
+	DefaultSyncMinutes int `json:"default_sync_minutes"`
+}
+
+type CreateSourceRequest struct {
+	Name         string       `json:"name" binding:"required,max=100"`
+	Kind         sources.Kind `json:"kind" binding:"required,oneof=gmail telegram whatsapp"`
+	Enabled      bool         `json:"enabled,omitempty"`
+	ProviderID   *int64       `json:"provider_id,omitempty" binding:"omitempty,min=1"`
+	Area         string       `json:"area,omitempty" binding:"max=100"`
+	SyncMinutes  *int         `json:"sync_minutes,omitempty" binding:"omitempty,min=1,max=1440"`
+	Instructions string       `json:"instructions,omitempty" binding:"max=2000"`
+}
+
+type UpdateSourceRequest struct {
+	Name             *string `json:"name,omitempty" binding:"omitempty,min=1,max=100"`
+	Enabled          *bool   `json:"enabled,omitempty"`
+	ProviderID       *int64  `json:"provider_id,omitempty" binding:"omitempty,min=1"`
+	ClearProvider    bool    `json:"clear_provider,omitempty"`
+	Area             *string `json:"area,omitempty" binding:"omitempty,max=100"`
+	SyncMinutes      *int    `json:"sync_minutes,omitempty" binding:"omitempty,min=1,max=1440"`
+	ClearSyncMinutes bool    `json:"clear_sync_minutes,omitempty"`
+	Instructions     *string `json:"instructions,omitempty" binding:"omitempty,max=2000"`
+}
+
+type TaskDetail struct {
+	Task    tasks.Task      `json:"task"`
+	Context []tasks.Context `json:"context"`
+	// Updates are the notes agents added from later messages, newest first.
+	Updates []activity.Entry `json:"updates"`
+}
+
+type ModeList struct {
+	Modes []modes.Mode `json:"modes"`
+}
+
+type CreateModeRequest struct {
+	Name         string `json:"name" binding:"required,max=60"`
+	Instructions string `json:"instructions" binding:"required,max=2000"`
+	ProviderID   *int64 `json:"provider_id,omitempty"`
+}
+
+type UpdateModeRequest struct {
+	Name          *string `json:"name,omitempty" binding:"omitempty,min=1,max=60"`
+	Instructions  *string `json:"instructions,omitempty" binding:"omitempty,min=1,max=2000"`
+	ProviderID    *int64  `json:"provider_id,omitempty"`
+	ClearProvider bool    `json:"clear_provider,omitempty"`
+	Active        *bool   `json:"active,omitempty"`
+}
+
+type ActivityList struct {
+	Activity []activity.Entry `json:"activity"`
+}
+
+type ChatList struct {
+	Chats []sources.Chat `json:"chats"`
+	// Syncing is true while a newly linked account is still sending its chats; Progress is 0 to 100.
+	Syncing  bool `json:"syncing"`
+	Progress int  `json:"progress"`
+}
+
+type SetFilterRequest struct {
+	Mode  sources.FilterMode `json:"mode" binding:"required,oneof=all allow block"`
+	Chats []string           `json:"chats,omitempty" binding:"max=2000,dive,min=1,max=256"`
+}
+
+type ConnectResponse struct {
+	AuthURL string `json:"auth_url,omitempty"`
+	Step    string `json:"step,omitempty"`
+}
+
+// LinkStatus is where linking a WhatsApp or Telegram source stands.
+type LinkStatus struct {
+	Step    string `json:"step"`
+	QR      string `json:"qr,omitempty"`
+	Hint    string `json:"hint,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// LinkError is a sign-in answer the owner can correct, with the step the sign-in is now at.
+type LinkError struct {
+	Error string `json:"error"`
+	Step  string `json:"step"`
+}
+
+type LinkRequest struct {
+	Value string `json:"value" binding:"required,max=256"`
+}
+
+type OutputList struct {
+	Outputs []outputs.Output `json:"outputs"`
+}
+
+type CreateOutputRequest struct {
+	Name  string   `json:"name" binding:"required,max=100"`
+	Token string   `json:"token" binding:"required,max=200"`
+	Times []string `json:"times" binding:"required,max=8"`
+	Days  []int    `json:"days" binding:"required,max=7"`
+}
+
+type UpdateOutputRequest struct {
+	Name    *string  `json:"name,omitempty" binding:"omitempty,min=1,max=100"`
+	Enabled *bool    `json:"enabled,omitempty"`
+	Times   []string `json:"times,omitempty" binding:"omitempty,max=8"`
+	Days    []int    `json:"days,omitempty" binding:"omitempty,max=7"`
+}
+
+type SyncResponse struct {
+	New    int            `json:"new"`
+	Tasks  int            `json:"tasks"`
+	Facts  int            `json:"facts"`
+	Source sources.Source `json:"source"`
+}

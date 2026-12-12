@@ -8,5 +8,11 @@ __pycache__/
 .venv/
 workflow/instance.json
 node_modules/
-server/internal/web/dist/app/
+apps/server/internal/web/dist/app/
 .dev/
+.turbo/
+coverage/
+dist/
+apps/server/bin/
+apps/server/tmp/
+.env.dev

@@ -1,0 +1,20 @@
+# Installed by `npm install`. Skip once with LEFTHOOK=0 git commit ..., never by habit.
+pre-commit:
+  parallel: true
+  jobs:
+    - name: format web and claude
+      glob: "apps/{web,claude}/**/*.{ts,tsx,js,mjs,json,css,md,html}"
+      run: npx prettier --write --ignore-unknown {staged_files}
+      stage_fixed: true
+    - name: format go
+      root: apps/server/
+      glob: "*.go"
+      run: go tool -modfile=tools/go.mod golangci-lint fmt {staged_files}
+      stage_fixed: true
+    - name: lint
+      run: npx turbo run lint typecheck --output-logs=errors-only
+
+pre-push:
+  jobs:
+    - name: tests and coverage
+      run: npx turbo run coverage --output-logs=errors-only

@@ -51,21 +51,72 @@ The n8n workflow is being replaced by a single Go service with its own web app. 
 
 **Left behind on purpose:** the morning Telegram channel digest (channels are now ordinary chats of a Telegram source) and the AI-written morning briefing (the summary is a template). Tasks are never closed automatically: a verified notification moves them to *Probably done*.
 
-**Running it**
+**Running it with Docker Compose**
 
 1. Set `ASSISTANT_SECRET_KEY` in `.env` (`openssl rand -base64 32`). Keep a copy somewhere safe: without it, stored secrets can't be read.
-2. Run `docker compose up -d --build assistant`.
-3. Run `docker compose run --rm -it assistant owner` to create the owner. Add the printed secret to your authenticator app.
+2. Run `docker compose up -d --build assistant` (add `whisper` for voice notes and `claude` for the work agent).
+3. Run `docker compose run --rm -it assistant owner` to create the owner. It asks for a username and a password (at least 12 characters, checked before you repeat it), draws a QR code for your authenticator app and saves the account only once you type a valid code from the app. If an owner already exists it warns you and changes nothing unless you type `yes`; replacing it signs out every session.
 4. Open `http://127.0.0.1:8090` or publish it on the tailnet with `tailscale serve`. Session cookies are `Secure`, so outside `localhost` use HTTPS.
 
-**Developing**
+**Running it as a single container**
+
+The root `Dockerfile` builds the web app and embeds it in the Go binary, so one image is the whole app:
 
 ```sh
-cd server && ASSISTANT_SECRET_KEY=$(openssl rand -base64 32) ASSISTANT_DATA_DIR=../.dev \
-  ASSISTANT_ADDR=127.0.0.1:8080 go run ./cmd/assistant      # API on :8080
-cd web && npm run dev                                         # app on :5173, proxies /api
-cd web && npm run gen:api   # after changing Go types or DTOs: regenerates src/api/types/
+docker build -t fidus .
+docker volume create fidus-data
+docker run --rm -it -v fidus-data:/data -e ASSISTANT_SECRET_KEY="$KEY" fidus owner   # once
+docker run -d --name fidus -p 127.0.0.1:8090:8080 -v fidus-data:/data \
+  -e ASSISTANT_SECRET_KEY="$KEY" -e ASSISTANT_TIMEZONE=America/Caracas fidus
 ```
+
+Every setting in `.env.example` can be passed with `-e` (or `--env-file .env`). Without `ASSISTANT_WHISPER_URL` voice notes are skipped; add `-e ASSISTANT_INSECURE_COOKIES=true` only to try it over plain HTTP on `localhost`.
+
+## Developing Fidus
+
+The repository is a [Turborepo](https://turborepo.dev) monorepo with npm workspaces:
+
+| Package | Path | What it is |
+| --- | --- | --- |
+| `@fidus/server` | `apps/server` | Go service (Gin, Uber Fx, SQLite). Its `package.json` only wraps Go commands. |
+| `@fidus/web` | `apps/web` | React app (Vite, TypeScript, Tailwind, our own components). |
+| `@fidus/claude` | `apps/claude` | The Claude Code runner the work agent calls (Node). |
+
+The n8n setup (`workflow/`, `whatsapp/`, `telegram/`) stays outside the workspaces until n8n is switched off.
+
+**Requirements:** Node 26 with npm 12, Go 1.27 and `ffmpeg` only if you run `whisper` outside Docker. Go tools (Air, golangci-lint) are pinned in `apps/server/tools/go.mod` and run with `go tool`, so nothing is installed globally.
+
+**First time**
+
+```sh
+npm install        # installs every workspace and the git hooks
+npm run owner      # creates the local owner in apps/server/.dev
+```
+
+**Commands** (from the root; turbo runs them in every package that has them and caches the results):
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | The web app on `http://localhost:5173` (Vite) and the server on `:8080` with live reload (Air). Vite proxies `/api` to the server. |
+| `npm run build` | Builds the web app, then the server binary with it embedded (`apps/server/bin/assistant`). |
+| `npm test` | Go tests with the race detector, Vitest and the runner's tests. |
+| `npm run coverage` | Tests with coverage. Fails below the minimum: Go 70% of statements, web 70% of lines (and 68% statements, 62% branches, 60% functions), runner 70% of lines. Reports go to each package's `coverage/`. |
+| `npm run lint` | `go vet` and golangci-lint for Go, oxlint and `tsc` for the web. Warnings fail. |
+| `npm run format` / `npm run format:check` | Prettier for TypeScript, JSON, CSS and YAML; golangci-lint `fmt` (gofmt, goimports) for Go. |
+| `npm run gen:api` | Regenerates `apps/web/src/api/types/` from the Go types and DTOs (tygo). Run it after changing them and commit the result. |
+
+To run one package, add `--filter`, for example `npx turbo run test --filter=@fidus/server`, or use npm workspaces: `npm run test -w @fidus/web`.
+
+**Local settings:** `npm run dev` keeps its data in `apps/server/.dev/` with its own secret key, so it never touches your real data. To try Gmail, Telegram or voice notes locally, copy `apps/server/.env.dev.example` to `apps/server/.env.dev` and fill in what you need.
+
+**Git hooks** ([lefthook](https://lefthook.dev), installed by `npm install`):
+
+- `pre-commit`: formats the staged files (Prettier, golangci-lint `fmt`) and stages the result, then runs `lint`.
+- `pre-push`: runs `coverage`, which runs every test and checks the minimums.
+
+Skip them only when you mean to, for example `LEFTHOOK=0 git commit`.
+
+**Note on oxlint:** it is pinned to 1.94.0 because later builds need AVX2 and crash on older CPUs.
 
 ## How it works
 
@@ -82,7 +133,7 @@ Work Gmail ── Gmail API (read-only OAuth) ──► work lane ────�
 | `n8n` | Runs the single workflow in [`workflow/assistant.json`](workflow/assistant.json). Reachable only on localhost; remote access goes through Tailscale Serve. |
 | `whatsapp` | [verygoodplugins/whatsapp-mcp](https://github.com/verygoodplugins/whatsapp-mcp) with [`whatsapp/fork.patch`](whatsapp/fork.patch) applied. The patch removes every tool that sends or changes anything, keeps message text out of the logs, and hides the pairing secret. Voice notes are transcribed locally with whisper.cpp. |
 | `telegram` | [`telegram/`](telegram), a small Telethon reader logged in as **you** (not a bot). It exposes `/dialogs`, `/messages` and `/media` to the compose network only. Voice notes are transcribed locally; pictures are resized for the vision model. It also relays your messages to the bot (see [Bot commands](#bot-commands)). |
-| `claude` | [`claude/`](claude), optional. Runs Claude Code headless (`claude -p`) with your subscription for the work lane: no tools, no MCP servers, no saved sessions, one run at a time. Reachable only from the compose network. |
+| `claude` | [`apps/claude/`](apps/claude), optional. Runs Claude Code headless (`claude -p`) with your subscription for the work lane: no tools, no MCP servers, no saved sessions, one run at a time. Reachable only from the compose network. |
 
 ### The hourly run
 
@@ -159,10 +210,13 @@ To set it up, run `claude setup-token`, put the token in `.env` as `CLAUDE_CODE_
 
 ```
 compose.yaml              the services
-Dockerfile                the Go service with the web app embedded
-server/                   Go service (Gin, Uber Fx): cmd/assistant, internal/app (wiring), internal/* packages and tests
-web/                      React app (Vite, TypeScript, Tailwind, our own components) and its tests
-claude/                   Claude Code runner for the work lane (Node) and its tests
+Dockerfile                Fidus in one image: the web app embedded in the Go binary
+package.json, turbo.json  the monorepo: npm workspaces and turbo tasks
+lefthook.yml              git hooks
+apps/server/              Go service (Gin, Uber Fx): cmd/assistant, internal/app (wiring), internal/* packages and tests
+apps/web/                 React app (Vite, TypeScript, Tailwind, our own components) and its tests
+apps/claude/              Claude Code runner for the work lane (Node) and its tests
+whisper/                  whisper.cpp server that transcribes voice notes for Fidus
 .env.example              settings for compose
 telegram/                 Telegram reader (Python, uv) and its tests
 whatsapp/                 Dockerfile, entrypoint and patch for the WhatsApp service
@@ -362,7 +416,7 @@ Memory proposals arrive as messages with ✅ Confirmar / ❌ Rechazar buttons, w
   - The export refuses to write if it finds an email address, a tailnet host or a phone number that isn't covered by `instance.json`.
 - **Tests:**
   - Workflow: `node --test workflow/tests/` and `python3 -m unittest discover -s workflow/tests`.
-  - Claude runner: `node --test claude/tests/`.
+  - Fidus (server, web and Claude runner): `npm test`, see *Developing Fidus*.
   - Telegram reader: `cd telegram && uv run pytest`.
 - **Backups:** `data/` is n8n itself, including the workflow history, executions and credentials.
   - `data/config` holds the key that decrypts your credentials. Back it up somewhere safe; without it the credentials are unrecoverable.

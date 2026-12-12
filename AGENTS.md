@@ -41,17 +41,20 @@ The live workflow is in n8n; `workflow/assistant.json` is its committed copy. Wi
 - **The bot relay only receives.** `telegram/bot_relay.py` forwards bot updates to n8n; replies are sent by n8n's Telegram nodes. Keep the owner and secret checks in *Bot Update* and *Parse Bot Update*.
 - **Notion:** the API is pinned to version `2025-09-03`, which uses **data source** IDs, not database IDs.
 - **Notion select filters:** filtering on a select option that does not exist yet fails the whole query. Create the option first (update the data source's options, keeping every existing one), then publish the filter.
-- **The claude service** gets untrusted text, so it runs Claude Code with `--tools ""`, `--strict-mcp-config` and no saved sessions. Keep it that way; its tests are in `claude/tests/`.
+- **The claude service** gets untrusted text, so it runs Claude Code with `--tools ""`, `--strict-mcp-config` and no saved sessions. Keep it that way; its tests are in `apps/claude/tests/`.
 - **Importing** with `workflow/import.sh` deactivates the workflow. Publish it right after, or the hourly runs stop.
 
-## The Go service (`server/`, `web/`)
+## The Go service (`apps/server/`, `apps/web/`)
+
+The repo is a Turborepo monorepo (npm workspaces `apps/*`). Run everything from the root: `npm run dev`, `npm test`, `npm run coverage`, `npm run lint`, `npm run format`. The git hooks run format and lint before each commit and coverage before each push; don't skip them to get a change in. Go tools are pinned in `apps/server/tools/go.mod` (`go tool -modfile=tools/go.mod air|golangci-lint`); never add them to the app's `go.mod`.
+
 
 - **Dependency injection with Uber Fx:** all wiring lives in `internal/app` (`Core()` for storage and services, `Serve()` adds HTTP). Packages expose plain constructors that take their dependencies, including a `now func() time.Time` clock, and don't import Fx. `internal/app/app_test.go` boots the real graph; keep it passing when adding providers.
 - **HTTP with Gin:** routes are in `internal/api/api.go`. Request and response types live in `internal/api/dto.go` and are validated with `binding` tags: validation errors return 422, malformed or unknown fields return 400. Errors are `{"error": "..."}`.
-- **Frontend types:** `npm run gen:api` in `web/` runs tygo over the `model.go` of `tasks`, `memory`, `providers`, `sources` and `activity`, plus `api/dto.go`, and writes `web/src/api/types/`. Commit the generated files.
-- **Schema changes:** add a new numbered file under `server/internal/db/migrations/`. Never edit one that has shipped. Each migration runs in a transaction with foreign keys off, so it can rebuild a table to change a `CHECK`; it fails if it leaves broken references.
+- **Frontend types:** `npm run gen:api` runs tygo over the `model.go` of `tasks`, `memory`, `providers`, `sources` and `activity`, plus `api/dto.go`, and writes `apps/web/src/api/types/`. Commit the generated files.
+- **Schema changes:** add a new numbered file under `apps/server/internal/db/migrations/`. Never edit one that has shipped. Each migration runs in a transaction with foreign keys off, so it can rebuild a table to change a `CHECK`; it fails if it leaves broken references.
 - **Activity:** every change a source proposes or the owner makes is recorded with `activity.Record` inside the same transaction as the change, so the history never disagrees with the data. Resumen's stats read it.
-- **Frontend:** no UI library. Our components live in `web/src/components/ui` (Dialog with focus trap, Select as a WAI-ARIA combobox, OtpInput, Switch, Popover, Toast) and follow the design tokens in `web/src/index.css`. Pages are lazy-loaded; mutations that the user sees right away are optimistic and roll back on error (`web/src/api/queries.ts`). Fonts are bundled, not loaded from Google, because the CSP only allows `'self'`.
+- **Frontend:** no UI library. Our components live in `apps/web/src/components/ui` (Dialog with focus trap, Select as a WAI-ARIA combobox, OtpInput, Switch, Popover, Toast) and follow the design tokens in `apps/web/src/index.css`. Pages are lazy-loaded; mutations that the user sees right away are optimistic and roll back on error (`apps/web/src/api/queries.ts`). Fonts are bundled, not loaded from Google, because the CSP only allows `'self'`.
 - **Lanes in the Go service:** an agent only sees existing tasks and facts from sources routed to it, plus hand-made ones whose area no other agent's source uses (`ingest.lane`). Keep `internal/ingest/lanes_test.go` passing.
 - **Sources and agents:** connectors only read. Gmail is polled; WhatsApp (`internal/whatsapp`, a linked device via whatsmeow, sessions in `data/whatsapp.db`) and Telegram (`internal/telegram`, a user session via gotd, update state in `data/telegram/`) keep live sessions that write each message to `internal/inbox`. Never add calls that send, mark as read or set presence. `internal/syncer` polls Gmail and drains the inbox and hands messages to `internal/ingest`, which filters chats, drops what it already saw, asks the source's agent (`internal/agents`) and keeps only suggestions that pass its guards: they become `review` tasks and `proposed` facts with the original messages as context. Message text is fenced as untrusted data in the prompt, and so is a quoted reply (`reply_to`). Connector credentials are sealed per source (`syncer.Seal`).
 - **Updates and Probably done:** an agent may add news to an open task it was shown (`ingest.guardUpdate`): a note plus the messages as context. `done: true` only moves the task to `likely_done`, remembering `previous_status`; the owner moves it to `done` or back (`tasks.Reopen`). Never let an agent change a task's title, date, area or status otherwise, or confirm a fact.
@@ -79,10 +82,8 @@ A manual run of *Every Hour* is a real run: it writes to Notion and moves every 
 ## Tests
 
 ```sh
-(cd server && go vet ./... && go test ./...)
-(cd web && npm run typecheck && npm run lint && npm test)
+npm run lint && npm run coverage    # Fidus: server, web and the Claude runner
 node --test workflow/tests/
-node --test claude/tests/
 python3 -m unittest discover -s workflow/tests
 docker run --rm -v "$PWD/telegram":/app -w /app ghcr.io/astral-sh/uv:python3.11-bookworm-slim \
   sh -c "uv run -q pytest -q -p no:cacheprovider; rm -rf .venv"

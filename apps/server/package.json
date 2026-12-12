@@ -1,0 +1,19 @@
+{
+  "name": "@fidus/server",
+  "private": true,
+  "version": "0.0.0",
+  "scripts": {
+    "dev": "sh scripts/dev.sh",
+    "owner": "sh scripts/dev.sh go run ./cmd/assistant owner",
+    "build": "sh scripts/build.sh",
+    "test": "go test -race ./...",
+    "coverage": "sh scripts/coverage.sh",
+    "lint": "go vet ./... && go tool -modfile=tools/go.mod golangci-lint run ./...",
+    "format": "go tool -modfile=tools/go.mod golangci-lint fmt ./...",
+    "format:check": "go tool -modfile=tools/go.mod golangci-lint fmt --diff ./...",
+    "gen:api": "go tool tygo generate"
+  },
+  "devDependencies": {
+    "@fidus/web": "*"
+  }
+}
