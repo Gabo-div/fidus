@@ -48,9 +48,19 @@ export function parseResult(stdout) {
 
 class Timeout extends Error {}
 
-function authStatus(bin) {
+// The agent's token, when the request carries one, is given to Claude Code for that run only.
+function bearer(request) {
+  const match = /^Bearer (\S+)$/.exec(request.headers.authorization ?? '')
+  return match?.[1]
+}
+
+function claudeEnv(token) {
+  return token ? { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token } : process.env
+}
+
+function authStatus(bin, token) {
   return new Promise((resolve) => {
-    const child = spawn(bin, ['auth', 'status'], { stdio: ['ignore', 'pipe', 'ignore'] })
+    const child = spawn(bin, ['auth', 'status'], { stdio: ['ignore', 'pipe', 'ignore'], env: claudeEnv(token) })
     let stdout = ''
     const timer = setTimeout(() => child.kill('SIGKILL'), 15000)
     child.stdout.on('data', (chunk) => (stdout += chunk))
@@ -66,9 +76,9 @@ function authStatus(bin) {
   })
 }
 
-function runClaude({ bin, args, input, timeoutMs }) {
+function runClaude({ bin, args, input, token, timeoutMs }) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: claudeEnv(token) })
     let stdout = ''
     let timedOut = false
     const timer = setTimeout(() => {
@@ -132,7 +142,7 @@ export function createServer({ bin = 'claude', model, timeoutMs }) {
 
   return http.createServer(async (request, response) => {
     if (request.method === 'GET' && request.url === '/health') {
-      const logged_in = await authStatus(bin)
+      const logged_in = await authStatus(bin, bearer(request))
       return send(response, logged_in ? 200 : 503, { ok: logged_in, logged_in })
     }
     if (request.method === 'GET' && request.url === '/models') {
@@ -157,6 +167,7 @@ export function createServer({ bin = 'claude', model, timeoutMs }) {
         bin,
         args: claudeArgs({ system: job.system, schema: job.schema, model: job.model ?? model }),
         input: userMessage(job.prompt, job.images),
+        token: bearer(request),
         timeoutMs,
       }),
     )

@@ -13,7 +13,6 @@ const whatsapp: Source = {
   kind: 'whatsapp',
   enabled: true,
   provider_id: 1,
-  area: '',
   sync_minutes: null,
   instructions: '',
   filter_mode: 'allow',

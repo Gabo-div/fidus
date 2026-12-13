@@ -48,8 +48,8 @@ func setup(t *testing.T, kind sources.Kind) *world {
 	prov := providers.NewStore(conn, box, clock.Now)
 	srcs := sources.NewStore(conn, clock.Now)
 	ctx := context.Background()
-	agent, _ := prov.Create(ctx, providers.New{Name: "fake", Kind: providers.KindOpenAI, BaseURL: "https://x/v1", Model: "m"})
-	src, err := srcs.Create(ctx, sources.New{Name: "WhatsApp", Kind: kind, Area: "personal", Enabled: true, ProviderID: &agent.ID})
+	agent, _ := prov.Create(ctx, providers.New{Name: "fake", Kind: providers.KindOpenAI, BaseURL: "https://x/v1", Model: "m", Areas: []string{"personal"}})
+	src, err := srcs.Create(ctx, sources.New{Name: "WhatsApp", Kind: kind, Enabled: true, ProviderID: &agent.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,8 +160,8 @@ func TestSourcesThatAreOffOrHaveNoAgentAreSkipped(t *testing.T) {
 func TestGuardsKeepOnlyValidNewSuggestions(t *testing.T) {
 	w := setup(t, sources.KindWhatsApp)
 	ctx := context.Background()
-	w.tasks.Create(ctx, tasks.New{Title: "Pay the internet bill", Status: tasks.StatusTodo})
-	w.memory.Create(ctx, memory.New{Text: "Laura runs finance", Status: memory.StatusConfirmed})
+	w.tasks.Create(ctx, tasks.New{Title: "Pay the internet bill", Status: tasks.StatusTodo, Area: "personal"})
+	w.memory.Create(ctx, memory.New{Text: "Laura runs finance", Area: "personal", Status: memory.StatusConfirmed})
 	many := make([]agents.Task, 0, 15)
 	for i := 0; i < 15; i++ {
 		many = append(many, agents.Task{Title: "Task " + strings.Repeat("x", i), Evidence: []int{0}})

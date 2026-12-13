@@ -92,7 +92,7 @@ func TestClaudeCodeDescribesAnImageWithoutASchema(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"output": "A receipt for 20 USD"})
 	}))
 	defer srv.Close()
-	text, err := (ClaudeCode{BaseURL: srv.URL, HTTP: srv.Client()}).Describe(context.Background(), png, "image/png")
+	text, err := (ClaudeCode{BaseURL: srv.URL, Key: "t", HTTP: srv.Client()}).Describe(context.Background(), png, "image/png")
 	if err != nil || text != "A receipt for 20 USD" {
 		t.Fatalf("%q %v", text, err)
 	}
@@ -112,7 +112,7 @@ func TestCompactAsksForMergesOfTheGivenFacts(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"output": map[string]any{"merges": []any{map[string]any{"ids": []int{1, 2}, "text": "I am in group 1 of \"Software\"", "area": "uni"}}}})
 	}))
 	defer srv.Close()
-	merges, err := (ClaudeCode{BaseURL: srv.URL, HTTP: srv.Client()}).Compact(context.Background(), []FactRef{{ID: 1, Text: "I am in group 1", Area: "uni"}, {ID: 2, Text: "Group 1 of \"Software\" is mine", Area: "uni"}})
+	merges, err := (ClaudeCode{BaseURL: srv.URL, Key: "t", HTTP: srv.Client()}).Compact(context.Background(), []FactRef{{ID: 1, Text: "I am in group 1", Area: "uni"}, {ID: 2, Text: "Group 1 of \"Software\" is mine", Area: "uni"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,15 +129,43 @@ func TestClaudeCodeSendsTheAgentsModel(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"output": Proposal{}})
 	}))
 	defer srv.Close()
-	if _, err := (ClaudeCode{BaseURL: srv.URL, Model: "claude-sonnet-5-5", HTTP: srv.Client()}).Propose(context.Background(), sample); err != nil {
+	if _, err := (ClaudeCode{BaseURL: srv.URL, Model: "claude-sonnet-5-5", Key: "t", HTTP: srv.Client()}).Propose(context.Background(), sample); err != nil {
 		t.Fatal(err)
 	}
 	if job["model"] != "claude-sonnet-5-5" {
 		t.Fatalf("job %v", job)
 	}
 	job = nil
-	(ClaudeCode{BaseURL: srv.URL, HTTP: srv.Client()}).Propose(context.Background(), sample)
+	(ClaudeCode{BaseURL: srv.URL, Key: "t", HTTP: srv.Client()}).Propose(context.Background(), sample)
 	if _, sent := job["model"]; sent {
 		t.Fatal("without a model the service's default is used")
+	}
+}
+
+func TestClaudeCodeSendsItsTokenToTheService(t *testing.T) {
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		json.NewEncoder(w).Encode(map[string]any{"output": "ok"})
+	}))
+	defer srv.Close()
+	if _, err := (ClaudeCode{BaseURL: srv.URL, Key: "sk-ant-oat-1", HTTP: srv.Client()}).Describe(context.Background(), png, "image/png"); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "Bearer sk-ant-oat-1" {
+		t.Fatalf("authorization %q", auth)
+	}
+}
+
+func TestAClaudeAgentWithoutATokenDoesNotRun(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		json.NewEncoder(w).Encode(map[string]any{"output": "ok"})
+	}))
+	defer srv.Close()
+	_, err := (ClaudeCode{BaseURL: srv.URL, HTTP: srv.Client()}).Describe(context.Background(), png, "image/png")
+	if err == nil || !strings.Contains(err.Error(), "token") || calls != 0 {
+		t.Fatalf("err %v, calls %d", err, calls)
 	}
 }

@@ -33,10 +33,7 @@ function NodeBody({ node }: { node: FlowNode }) {
           <BrandTile brand={s.kind} size={36} />
           <span className="flex min-w-0 flex-col text-left">
             <b className="truncate font-semibold">{s.name}</b>
-            <span className="truncate text-xs text-muted">
-              {!s.enabled ? 'Off' : s.status === 'connected' ? 'Connected' : 'Not connected'}
-              {s.area ? ` · ${s.area}` : ''}
-            </span>
+            <span className="truncate text-xs text-muted">{!s.enabled ? 'Off' : s.status === 'connected' ? 'Connected' : 'Not connected'}</span>
           </span>
         </>
       )

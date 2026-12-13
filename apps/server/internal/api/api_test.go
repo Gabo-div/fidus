@@ -379,12 +379,12 @@ func TestSourcesAreRoutedToProviders(t *testing.T) {
 		t.Fatalf("unknown kind: %d", rec.Code)
 	}
 
-	rec := h.do("POST", "/api/sources", map[string]any{"name": "Gmail trabajo", "kind": "gmail", "area": "trabajo", "enabled": true, "provider_id": p.ID})
+	rec := h.do("POST", "/api/sources", map[string]any{"name": "Gmail trabajo", "kind": "gmail", "enabled": true, "provider_id": p.ID})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body)
 	}
 	src := decode[sources.Source](t, rec)
-	if !src.Enabled || src.ProviderID == nil || *src.ProviderID != p.ID || src.Area != "trabajo" {
+	if !src.Enabled || src.ProviderID == nil || *src.ProviderID != p.ID {
 		t.Fatalf("created %+v", src)
 	}
 
@@ -414,7 +414,7 @@ func TestProposalsCanBeAcceptedOrDiscarded(t *testing.T) {
 	ctx := context.Background()
 	store := tasks.NewStore(h.db, h.clock.Now)
 	var src int64
-	h.db.QueryRow(`INSERT INTO sources (name, kind, enabled, area, created_at, updated_at) VALUES ('Gmail', 'gmail', 0, '', 0, 0) RETURNING id`).Scan(&src)
+	h.db.QueryRow(`INSERT INTO sources (name, kind, enabled, created_at, updated_at) VALUES ('Gmail', 'gmail', 0, 0, 0) RETURNING id`).Scan(&src)
 	keep, _ := store.Create(ctx, tasks.New{Title: "keep", SourceID: &src, Context: []tasks.Context{{Kind: tasks.ContextEmail, Author: "Laura", Subject: "Q1", Body: "antes del viernes", SentAt: h.clock.Now()}}})
 	drop, _ := store.Create(ctx, tasks.New{Title: "drop", SourceID: &src})
 	mine := decode[tasks.Task](t, h.do("POST", "/api/tasks", map[string]any{"title": "mine", "status": "todo"}))
@@ -561,5 +561,26 @@ func TestConnectWithoutGoogleConfigured(t *testing.T) {
 	rec := harness.do("POST", "/api/sources/"+itoa(src.ID)+"/connect", nil)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "GOOGLE_CLIENT_ID") {
 		t.Fatalf("not configured: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAnAgentIsGivenItsAreas(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	rec := h.do("POST", "/api/providers", map[string]any{
+		"name": "DeepSeek", "kind": "openai", "base_url": "https://openrouter.ai/api/v1", "model": "x/y", "areas": []string{"University", "Dolita"}})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	p := decode[providers.Provider](t, rec)
+	if strings.Join(p.Areas, ",") != "Dolita,University" {
+		t.Fatalf("created %+v", p)
+	}
+	p = decode[providers.Provider](t, h.do("PATCH", "/api/providers/"+itoa(p.ID), map[string]any{"areas": []string{"Personal"}}))
+	if strings.Join(p.Areas, ",") != "Personal" {
+		t.Fatalf("updated %+v", p)
+	}
+	if rec := h.do("PATCH", "/api/providers/"+itoa(p.ID), map[string]any{"areas": []string{strings.Repeat("a", 101)}}); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("a long area: %d", rec.Code)
 	}
 }

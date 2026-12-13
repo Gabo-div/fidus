@@ -12,7 +12,7 @@ import (
 func source(t *testing.T, conn *sql.DB, name string) int64 {
 	t.Helper()
 	var id int64
-	if err := conn.QueryRow(`INSERT INTO sources (name, kind, enabled, area, created_at, updated_at) VALUES (?, 'gmail', 0, '', 0, 0) RETURNING id`, name).Scan(&id); err != nil {
+	if err := conn.QueryRow(`INSERT INTO sources (name, kind, enabled, created_at, updated_at) VALUES (?, 'gmail', 0, 0, 0) RETURNING id`, name).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	return id

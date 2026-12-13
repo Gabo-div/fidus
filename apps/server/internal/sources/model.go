@@ -50,7 +50,6 @@ type Source struct {
 	Kind          Kind       `json:"kind"`
 	Enabled       bool       `json:"enabled"`
 	ProviderID    *int64     `json:"provider_id" tstype:"number | null"`
-	Area          string     `json:"area"`
 	SyncMinutes   *int       `json:"sync_minutes" tstype:"number | null"`
 	Instructions  string     `json:"instructions"`
 	FilterMode    FilterMode `json:"filter_mode"`

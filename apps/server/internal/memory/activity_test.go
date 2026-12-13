@@ -13,7 +13,7 @@ func TestProposedFactsKeepTheirSourceAndAreRecorded(t *testing.T) {
 	s := NewStore(conn, testutil.NewClock().Now)
 	ctx := context.Background()
 	var src int64
-	if err := conn.QueryRow(`INSERT INTO sources (name, kind, enabled, area, created_at, updated_at) VALUES ('Telegram', 'telegram', 0, '', 0, 0) RETURNING id`).Scan(&src); err != nil {
+	if err := conn.QueryRow(`INSERT INTO sources (name, kind, enabled, created_at, updated_at) VALUES ('Telegram', 'telegram', 0, 0, 0) RETURNING id`).Scan(&src); err != nil {
 		t.Fatal(err)
 	}
 	f, err := s.Create(ctx, New{Text: "Su hermana cumple el 3 de marzo", Source: "Telegram", SourceID: &src})

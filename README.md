@@ -31,7 +31,7 @@ The n8n workflow is being replaced by a single Go service with its own web app. 
   - a strict Content-Security-Policy;
   - secrets at rest are encrypted with `ASSISTANT_SECRET_KEY`;
   - the container is distroless, read-only, non-root and has no capabilities.
-- **Sources and agents:** Gmail (inbox without Promotions and Social, plus Sent), WhatsApp (linked device, QR) and Telegram (your account, channels included) are set up in the app, each with its own agent, area, read interval, chat filter and instructions.
+- **Sources and agents:** Gmail (inbox without Promotions and Social, plus Sent), WhatsApp (linked device, QR) and Telegram (your account, channels included) are set up in the app, each with its own agent, read interval, chat filter and instructions. Areas belong to agents: each agent files suggestions under its own areas and only sees the hand-made tasks and facts in them or with no area.
 - **What the agents read:** replies come with the message they answer. Pictures are described by the source's own agent, voice notes are transcribed by the local `whisper` service, and PDFs (from chats and Gmail attachments) are read as text. All of it is as untrusted as the messages.
 - **Updates and Probably done:** news about an open task is added to it as a note with the messages behind it. When the messages show a task was finished (you said so, or a real notification such as a merged pull request), it moves to *Probably done*; only you move it to Done, or back with *Not yet*. Agents never change a task's title, date or status otherwise.
 - **Modes:** situations you switch on and off (a support rotation, exam week, a trip). While one is on, its text goes to every agent, or only to the agent you chose. Switch them in the app or with `/modes` in your bot.
@@ -42,7 +42,7 @@ The n8n workflow is being replaced by a single Go service with its own web app. 
 
 1. Set `TELEGRAM_APP_ID` and `TELEGRAM_APP_HASH` (the same values as `TELEGRAM_API_ID`/`TELEGRAM_API_HASH`), and for Gmail `ASSISTANT_PUBLIC_URL`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` with the redirect URI `<ASSISTANT_PUBLIC_URL>/api/oauth/google/callback`.
 2. Bring your tasks and memory over: `docker compose run --rm -it assistant import-notion <tasks data source ID> <memory data source ID>`. It asks for the Notion integration secret, imports open tasks and confirmed or proposed facts, and can be run again safely.
-3. Add your agents (OpenRouter, and the `claude` service for work), then your sources. Give work sources their work area and the Claude agent: an agent only sees tasks and facts from its own sources.
+3. Add your agents (OpenRouter, and the `claude` service for work, with a token from `claude setup-token` pasted in its form), then your sources. Give each agent its areas (work ones to Claude, personal ones to OpenRouter) and route work sources to Claude: an agent only sees tasks and facts from its own sources, plus the hand-made ones in its areas or with no area.
 4. Link WhatsApp and Telegram from the app. Fidus is one more linked device, so the n8n services can keep running until you switch.
 5. Create a **new** bot with @BotFather for the output (the old one is used by the n8n relay), add it under Outputs and press Start.
 6. For voice notes, start the `whisper` service: `docker compose up -d --build whisper`. It uses `ggml-small.bin` from `WHISPER_MODELS_DIR` (by default the model the n8n WhatsApp service already downloaded).
@@ -133,7 +133,7 @@ Work Gmail ── Gmail API (read-only OAuth) ──► work lane ────�
 | `n8n` | Runs the single workflow in [`workflow/assistant.json`](workflow/assistant.json). Reachable only on localhost; remote access goes through Tailscale Serve. |
 | `whatsapp` | [verygoodplugins/whatsapp-mcp](https://github.com/verygoodplugins/whatsapp-mcp) with [`whatsapp/fork.patch`](whatsapp/fork.patch) applied. The patch removes every tool that sends or changes anything, keeps message text out of the logs, and hides the pairing secret. Voice notes are transcribed locally with whisper.cpp. |
 | `telegram` | [`telegram/`](telegram), a small Telethon reader logged in as **you** (not a bot). It exposes `/dialogs`, `/messages` and `/media` to the compose network only. Voice notes are transcribed locally; pictures are resized for the vision model. It also relays your messages to the bot (see [Bot commands](#bot-commands)). |
-| `claude` | [`apps/claude/`](apps/claude), optional. Runs Claude Code headless (`claude -p`) with your subscription for the work lane: no tools, no MCP servers, no saved sessions, one run at a time. Reachable only from the compose network. |
+| `claude` | [`apps/claude/`](apps/claude), optional. Runs Claude Code headless (`claude -p`) with your subscription for the work lane: no tools, no MCP servers, no saved sessions, one run at a time. It holds no token: Fidus sends the Claude agent's token with each job. Reachable only from the compose network. |
 
 ### The hourly run
 

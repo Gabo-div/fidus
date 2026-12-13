@@ -18,7 +18,6 @@ const gmail: Source = {
   kind: 'gmail',
   enabled: true,
   provider_id: 1,
-  area: 'trabajo',
   sync_minutes: null,
   instructions: '',
   filter_mode: 'all',
@@ -34,7 +33,6 @@ const whatsapp: Source = {
   kind: 'whatsapp',
   enabled: false,
   provider_id: null,
-  area: '',
   sync_minutes: null,
   instructions: '',
   filter_mode: 'allow',
@@ -44,14 +42,23 @@ const whatsapp: Source = {
   last_error: '',
   ...stamp,
 }
-const claude: Provider = { id: 1, name: 'Claude', kind: 'claude_code', base_url: 'http://claude:8080', model: 'haiku', has_api_key: false, ...stamp }
-const openrouter: Provider = { id: 2, name: 'OpenRouter', kind: 'openai', base_url: 'https://openrouter.ai/api/v1', model: 'x/y', has_api_key: true, ...stamp }
+const claude: Provider = { id: 1, name: 'Claude', kind: 'claude_code', base_url: 'http://claude:8080', model: 'haiku', has_api_key: false, areas: [], ...stamp }
+const openrouter: Provider = {
+  id: 2,
+  name: 'OpenRouter',
+  kind: 'openai',
+  base_url: 'https://openrouter.ai/api/v1',
+  model: 'x/y',
+  has_api_key: true,
+  areas: [],
+  ...stamp,
+}
 const task = (over: Partial<Task>): Task => ({
   id: 1,
   title: 'Tarea',
   notes: '',
-  status: 'todo',
   area: '',
+  status: 'todo',
   priority: '',
   position: 1,
   source_id: null,
@@ -154,6 +161,27 @@ describe('BoardPage', () => {
     expect(screen.queryByRole('article', { name: 'Contador' })).not.toBeInTheDocument()
   })
 
+  it('opens a task by clicking anywhere on its card, but not from its buttons', async () => {
+    const calls = mockApi({
+      ...routes,
+      'GET /api/tasks/2': { task: tasks[1], context: [], updates: [] },
+      'GET /api/tasks/1': { task: tasks[0], context: [], updates: [] },
+      'POST /api/tasks/1/accept': tasks[0],
+    })
+    renderAt('/board', '/board', <BoardPage />)
+    const card = await screen.findByRole('article', { name: 'Pagar factura' })
+    expect(card).toHaveClass('cursor-pointer')
+    await userEvent.click(within(card).getByText('personal'))
+    expect(await screen.findByRole('dialog', { name: 'Pagar factura' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    const proposal = screen.getByRole('article', { name: 'Revisar presupuesto' })
+    await userEvent.click(within(proposal).getByRole('button', { name: /Accept/ }))
+    expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/tasks/1/accept' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it('opens the detail with the original context', async () => {
     mockApi({
       ...routes,
@@ -228,9 +256,12 @@ describe('SourcesPage', () => {
     expect(await screen.findByRole('switch', { name: 'WhatsApp on' })).toBeDisabled()
     await userEvent.click(screen.getByRole('switch', { name: 'Gmail trabajo on' }))
     expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/api/sources/1', body: { enabled: false } }))
-    await userEvent.click(screen.getByRole('combobox', { name: 'Agent for Gmail trabajo' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Gmail trabajo' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Gmail trabajo' })
+    await userEvent.click(within(dialog).getByRole('combobox', { name: 'Agent' }))
     await userEvent.click(screen.getByRole('option', { name: 'OpenRouter' }))
-    expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/api/sources/1', body: { provider_id: 2 } }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await vi.waitFor(() => expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/api/sources/1', body: { provider_id: 2 } })))
   })
 
   it('chooses the chats a source may read', async () => {
@@ -552,13 +583,19 @@ describe('SourcesPage sync interval', () => {
       },
     })
     renderAt('/sources', '/sources', <SourcesPage />)
-    const every = await screen.findByRole('combobox', { name: 'Read Gmail trabajo every' })
-    expect(every).toHaveTextContent('Default (10 min)')
-    await userEvent.click(every)
-    await userEvent.click(screen.getByRole('option', { name: '30 min' }))
+    const choose = async (current: string, option: string) => {
+      await userEvent.click(await screen.findByRole('button', { name: 'Edit Gmail trabajo' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Edit Gmail trabajo' })
+      const every = within(dialog).getByRole('combobox', { name: 'Read every' })
+      expect(every).toHaveTextContent(current)
+      await userEvent.click(every)
+      await userEvent.click(screen.getByRole('option', { name: option }))
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+      await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    }
+    await choose('Default (10 min)', '30 min')
     expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/api/sources/1', body: { sync_minutes: 30 } }))
-    await userEvent.click(screen.getByRole('combobox', { name: 'Read Gmail trabajo every' }))
-    await userEvent.click(screen.getByRole('option', { name: 'Default (10 min)' }))
+    await choose('30 min', 'Default (10 min)')
     expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/api/sources/1', body: { clear_sync_minutes: true } }))
   })
 })
@@ -567,12 +604,14 @@ describe('SourcesPage instructions', () => {
   it('saves notes for the source agent', async () => {
     const calls = mockApi({ 'GET /api/sources': { sources: [gmail] }, 'GET /api/providers': { providers: [claude] }, 'PATCH /api/sources/1': gmail })
     renderAt('/sources', '/sources', <SourcesPage />)
-    await userEvent.click(await screen.findByRole('button', { name: 'Instructions for Gmail trabajo' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Instructions for Gmail trabajo' })
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit Gmail trabajo' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Gmail trabajo' })
     await userEvent.type(within(dialog).getByLabelText('Instructions'), 'Support week: HPC tickets first.')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    expect(calls).toContainEqual(
-      expect.objectContaining({ method: 'PATCH', path: '/api/sources/1', body: { instructions: 'Support week: HPC tickets first.' } }),
+    await vi.waitFor(() =>
+      expect(calls).toContainEqual(
+        expect.objectContaining({ method: 'PATCH', path: '/api/sources/1', body: { instructions: 'Support week: HPC tickets first.' } }),
+      ),
     )
   })
 })

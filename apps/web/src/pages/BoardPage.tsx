@@ -1,21 +1,23 @@
 import { move } from '@dnd-kit/helpers'
+import { KeyboardSensor, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import { DragDropProvider } from '@dnd-kit/react'
-import { CalendarDays, CalendarRange, Clock, Hourglass, ListFilter, Plus, Search, SquareKanban, Tag, X, type LucideIcon } from 'lucide-react'
+import { CalendarDays, CalendarRange, Clock, Hourglass, Plus, Search, SquareKanban, Tag, type LucideIcon } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { useAcceptTask, useAreas, useDiscardTask, useMoveTask, useReopenTask, useSources, useTasks } from '@/api/queries'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Column } from '@/components/tasks/Column'
+import { FilterMenu } from '@/components/tasks/FilterMenu'
 import { NewTaskDialog } from '@/components/tasks/NewTaskDialog'
 import { TaskCard } from '@/components/tasks/TaskCard'
 import { TaskSheet } from '@/components/tasks/TaskSheet'
 import { Button } from '@/components/ui/Button'
 import { Empty, Skeleton } from '@/components/ui/Empty'
 import { PriorityIcon } from '@/components/ui/Icons'
-import { Popover } from '@/components/ui/Popover'
+import { Select } from '@/components/ui/Select'
 import { AreaTag, Count } from '@/components/ui/Tag'
 import { useToast } from '@/components/ui/toast-context'
-import { afterId, groupByStatus, STATUSES, type Status, type Task } from '@/lib/board'
+import { afterId, dropPosition, groupByStatus, STATUSES, type Sort, type Status, type Task } from '@/lib/board'
 import { areasOf, filterTasks, overdueCount, type View } from '@/lib/views'
 import { cn } from '@/lib/utils'
 
@@ -31,6 +33,32 @@ const VIEWS: { id: View; label: string; icon: LucideIcon }[] = [
 ]
 
 const PRIORITY_LABEL: Record<string, string> = { high: 'High', medium: 'Medium', low: 'Low', '': 'No priority' }
+
+const SORTS: { value: Sort; label: string }[] = [
+  { value: 'manual', label: 'Manual' },
+  { value: 'due', label: 'Due date' },
+  { value: 'priority', label: 'Priority' },
+  { value: 'newest', label: 'Newest' },
+]
+
+const HAND = 'hand'
+
+// A mouse drags after moving 5px, so a plain click still opens the task; touch waits a moment so the board can scroll.
+// A focused card is moved with Space or Enter and the arrow keys.
+const sensors = [
+  PointerSensor.configure({
+    activationConstraints: (event) =>
+      event.pointerType === 'touch'
+        ? [new PointerActivationConstraints.Delay({ value: 250, tolerance: 5 })]
+        : [new PointerActivationConstraints.Distance({ value: 5 })],
+  }),
+  KeyboardSensor,
+]
+
+// NONE stands for "no area" or "no priority" in the URL, where an empty value would drop the filter.
+const NONE = '-'
+const list = (raw: string | null) => (raw === null ? null : raw.split(',').map((v) => (v === NONE ? '' : v)))
+const join = (values: string[] | null) => values && values.map((v) => v || NONE).join(',')
 
 export default function BoardPage() {
   const tasks = useTasks()
@@ -51,8 +79,12 @@ export default function BoardPage() {
   const query = useDeferredValue(search)
   const areasParam = params.get('areas')
   const priorityParam = params.get('priority')
-  const areaFilter = useMemo(() => areasParam?.split(',') ?? null, [areasParam])
-  const priorityFilter = useMemo(() => priorityParam?.split(',') ?? null, [priorityParam])
+  const sourceParam = params.get('source')
+  const areaFilter = useMemo(() => list(areasParam), [areasParam])
+  const priorityFilter = useMemo(() => list(priorityParam), [priorityParam])
+  const sourceFilter = useMemo(() => list(sourceParam), [sourceParam])
+  const sort = (SORTS.find((x) => x.value === params.get('sort'))?.value ?? 'manual') as Sort
+  const dropped = useRef(0)
   const openId = Number(params.get('task')) || null
   const creating = params.get('new') ? ((params.get('status') as Status) ?? 'todo') : null
 
@@ -81,20 +113,27 @@ export default function BoardPage() {
   const all = useMemo(() => tasks.data ?? [], [tasks.data])
   const areas = useMemo(() => areasOf(all), [all])
   const visible = useMemo(() => {
-    const filtered = filterTasks(all, { view, query, areas: areaFilter ?? undefined }, now)
-    return priorityFilter ? filtered.filter((t) => priorityFilter.includes(t.priority)) : filtered
-  }, [all, view, query, areaFilter, priorityFilter, now])
+    return filterTasks(all, { view, query, areas: areaFilter ?? undefined }, now)
+      .filter((t) => !priorityFilter || priorityFilter.includes(t.priority))
+      .filter((t) => !sourceFilter || sourceFilter.includes(t.source_id ? String(t.source_id) : HAND))
+  }, [all, view, query, areaFilter, priorityFilter, sourceFilter, now])
   const byId = useMemo(() => new Map(all.map((t) => [t.id, t])), [all])
   const sourceById = useMemo(() => new Map((sources.data ?? []).map((s) => [s.id, s])), [sources.data])
   const columns = useMemo<Columns>(() => {
-    const grouped = groupByStatus(visible)
+    const grouped = groupByStatus(visible, sort)
     return Object.fromEntries(STATUSES.map((s) => [s, grouped[s].map((t) => t.id)])) as Columns
-  }, [visible])
+  }, [visible, sort])
   const shown = dragging ?? columns
-  const draggable = view === 'board' && !query && !areaFilter && !priorityFilter
+  const draggable = view === 'board' && sort === 'manual'
 
   const failed = useCallback(() => toast.show('Could not save the change.', { tone: 'error' }), [toast])
-  const open = useCallback((id: number) => setParam({ task: String(id) }), [setParam])
+  const open = useCallback(
+    (id: number) => {
+      if (Date.now() - dropped.current < 300) return
+      setParam({ task: String(id) })
+    },
+    [setParam],
+  )
   const onAccept = useCallback(
     (id: number) => accept.mutate(id, { onSuccess: () => toast.show('Accepted into To do'), onError: failed }),
     [accept, toast, failed],
@@ -115,15 +154,17 @@ export default function BoardPage() {
     [reopen, toast, failed],
   )
 
-  const filtersActive = !!(areaFilter || priorityFilter || query)
-  const toggle = (list: string[] | null, value: string, every: string[]) => {
-    const base = list ?? every
-    const next = base.includes(value) ? base.filter((v) => v !== value) : [...base, value]
-    return next.length === every.length ? null : next.join(',')
-  }
+  const filtersActive = !!(areaFilter || priorityFilter || sourceFilter || query)
+  const count = (keep: (t: Task) => boolean) => all.filter(keep).length
+  const sourceOptions = [
+    { value: HAND, label: 'Added by hand', count: count((t) => !t.source_id) },
+    ...(sources.data ?? [])
+      .filter((src) => all.some((t) => t.source_id === src.id))
+      .map((src) => ({ value: String(src.id), label: src.name, count: count((t) => t.source_id === src.id) })),
+  ].filter((o) => o.count > 0)
 
   return (
-    <div className="flex min-h-svh flex-col gap-3.5 p-7 pb-6">
+    <div className="flex h-svh flex-col gap-3.5 overflow-hidden p-7 pb-6">
       <PageHeader
         title="Board"
         subtitle={tasks.data ? `${all.length} tasks` : undefined}
@@ -171,108 +212,63 @@ export default function BoardPage() {
             )
           })}
         </nav>
-        <Popover
-          id="board-filters"
-          label="Filter tasks"
-          align="end"
-          trigger={({ open, toggle: t, id }) => (
-            <button
-              type="button"
-              aria-expanded={open}
-              aria-controls={id}
-              onClick={t}
-              className={cn(
-                'inline-flex h-[34px] items-center gap-2 rounded-[10px] px-3 text-[13px] font-medium',
-                filtersActive ? 'bg-hover text-ink' : 'text-[#B8B8B8] hover:text-ink',
-              )}
-            >
-              <ListFilter aria-hidden className="size-[15px]" />
-              Filter
-              {filtersActive && <Count value={(areaFilter ? 1 : 0) + (priorityFilter ? 1 : 0) + (query ? 1 : 0)} />}
-            </button>
-          )}
-        >
-          {() => (
-            <>
-              <p className="px-2 pt-1 pb-1 text-xs font-medium text-muted">Area</p>
-              {areas.map(({ area, count }) => (
-                <label key={area || 'none'} className="flex h-[34px] cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13px] hover:bg-hover">
-                  <input
-                    type="checkbox"
-                    className="size-[15px] accent-ink"
-                    checked={!areaFilter || areaFilter.includes(area)}
-                    onChange={() =>
-                      setParam({
-                        areas: toggle(
-                          areaFilter,
-                          area,
-                          areas.map((a) => a.area),
-                        ),
-                      })
-                    }
-                  />
-                  {area ? <AreaTag area={area} /> : <span className="text-muted">No area</span>}
-                  <span className="ml-auto text-xs text-muted">{count}</span>
-                </label>
-              ))}
-              <p className="px-2 pt-2 pb-1 text-xs font-medium text-muted">Priority</p>
-              {['high', 'medium', 'low', ''].map((p) => (
-                <label key={p || 'none'} className="flex h-[34px] cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13px] hover:bg-hover">
-                  <input
-                    type="checkbox"
-                    className="size-[15px] accent-ink"
-                    checked={!priorityFilter || priorityFilter.includes(p)}
-                    onChange={() => setParam({ priority: toggle(priorityFilter, p, ['high', 'medium', 'low', '']) })}
-                  />
-                  <PriorityIcon priority={p} />
-                  {PRIORITY_LABEL[p]}
-                </label>
-              ))}
-            </>
-          )}
-        </Popover>
       </div>
 
-      {filtersActive && (
-        <div className="flex flex-wrap items-center gap-2">
-          {areaFilter && (
-            <span className="inline-flex h-[30px] items-center gap-1.5 rounded-full border border-[#3A3A3A] bg-[#1F1F1F] pr-1.5 pl-3 text-[13px] text-ink-2">
-              <span className="text-muted">Area:</span> {areaFilter.map((a) => a || 'no area').join(', ') || 'none'}
-              <button
-                type="button"
-                aria-label="Remove the area filter"
-                onClick={() => setParam({ areas: null })}
-                className="flex size-[22px] items-center justify-center rounded-full bg-line-2"
-              >
-                <X aria-hidden className="size-3" />
-              </button>
-            </span>
-          )}
-          {priorityFilter && (
-            <span className="inline-flex h-[30px] items-center gap-1.5 rounded-full border border-[#3A3A3A] bg-[#1F1F1F] pr-1.5 pl-3 text-[13px] text-ink-2">
-              <span className="text-muted">Priority:</span> {priorityFilter.map((p) => PRIORITY_LABEL[p].toLowerCase()).join(', ') || 'none'}
-              <button
-                type="button"
-                aria-label="Remove the priority filter"
-                onClick={() => setParam({ priority: null })}
-                className="flex size-[22px] items-center justify-center rounded-full bg-line-2"
-              >
-                <X aria-hidden className="size-3" />
-              </button>
-            </span>
-          )}
+      <div className="flex flex-wrap items-center gap-2">
+        <FilterMenu
+          id="filter-area"
+          label="Area"
+          options={areas.map(({ area, count: n }) => ({
+            value: area,
+            label: area || 'No area',
+            display: area ? <AreaTag area={area} /> : <span className="text-muted">No area</span>,
+            count: n,
+          }))}
+          selected={areaFilter}
+          onChange={(next) => setParam({ areas: join(next) })}
+        />
+        <FilterMenu
+          id="filter-priority"
+          label="Priority"
+          options={['high', 'medium', 'low', ''].map((p) => ({
+            value: p,
+            label: PRIORITY_LABEL[p],
+            display: (
+              <>
+                <PriorityIcon priority={p} />
+                {PRIORITY_LABEL[p]}
+              </>
+            ),
+            count: count((t) => t.priority === p),
+          }))}
+          selected={priorityFilter}
+          onChange={(next) => setParam({ priority: join(next) })}
+        />
+        <FilterMenu id="filter-source" label="Source" options={sourceOptions} selected={sourceFilter} onChange={(next) => setParam({ source: join(next) })} />
+        {filtersActive && (
           <button
             type="button"
             onClick={() => {
               setSearch('')
-              setParam({ areas: null, priority: null, q: null })
+              setParam({ areas: null, priority: null, source: null, q: null })
             }}
-            className="h-[30px] px-2 text-[13px] font-medium text-muted hover:text-ink"
+            className="h-8 px-2 text-[13px] font-medium text-muted hover:text-ink"
           >
-            Clear
+            Clear filters
           </button>
-        </div>
-      )}
+        )}
+        <span className="flex-1" />
+        {view === 'board' && sort !== 'manual' && (
+          <span className="text-xs text-muted">Sorted by {SORTS.find((x) => x.value === sort)?.label.toLowerCase()}: switch to Manual to drag.</span>
+        )}
+        <Select
+          label="Sort"
+          value={sort}
+          onChange={(v) => setParam({ sort: v === 'manual' ? null : v })}
+          options={SORTS.map((x) => ({ value: x.value, label: x.label }))}
+          className="w-40"
+        />
+      </div>
 
       {tasks.isPending ? (
         <div className="grid grid-cols-6 gap-3">
@@ -285,15 +281,19 @@ export default function BoardPage() {
           Check the connection to the server.
         </Empty>
       ) : view === 'area' ? (
-        <AreaView tasks={visible} onOpen={open} />
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <AreaView tasks={visible} onOpen={open} />
+        </div>
       ) : (
         <DragDropProvider
+          sensors={sensors}
           onDragStart={() => {
             snapshot.current = columns
             setDragging(columns)
           }}
           onDragOver={(event) => setDragging((current) => move(current ?? columns, event))}
           onDragEnd={(event) => {
+            dropped.current = Date.now()
             const final = dragging
             const initial = snapshot.current
             const id = Number(event.operation.source?.id)
@@ -302,11 +302,7 @@ export default function BoardPage() {
             const after = afterId(final[status], id)
             const before = STATUSES.find((s) => initial[s].includes(id))
             if (before === status && afterId(initial[status], id) === after) return setDragging(null)
-            const neighbours = final[status].map((i) => byId.get(i)!.position)
-            const index = final[status].indexOf(id)
-            const prev = neighbours[index - 1]
-            const next = neighbours[index + 1]
-            const position = prev === undefined ? (next ?? 1) - 1 : next === undefined ? prev + 1 : (prev + next) / 2
+            const position = dropPosition(all, status, id, after)
             if (status === 'review' && before !== 'review') {
               toast.show('Only Fidus suggests tasks in To review.', { tone: 'error' })
               return setDragging(null)
@@ -315,8 +311,8 @@ export default function BoardPage() {
             setDragging(null)
           }}
         >
-          <div className="min-h-0 flex-1 overflow-x-auto pb-1">
-            <div className="grid min-w-[1330px] grid-cols-6 items-start gap-3">
+          <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden pb-1">
+            <div className="grid h-full min-w-[1330px] grid-cols-6 grid-rows-[100%] items-start gap-3">
               {STATUSES.map((status) => (
                 <Column
                   key={status}

@@ -9,8 +9,9 @@ import { Input } from '@/components/ui/Input'
 import { useDebounced } from '@/hooks/useDebounced'
 import { AGENT_PRESETS, type AgentPreset } from '@/lib/agents'
 import { cn } from '@/lib/utils'
+import { AreasField } from './AreasField'
 
-export type AgentValues = { preset: AgentPreset; name: string; model: string; baseURL: string; key: string }
+export type AgentValues = { preset: AgentPreset; name: string; model: string; baseURL: string; key: string; areas: string[] }
 
 export function PresetPicker({ value, onChange }: { value: AgentPreset; onChange: (p: AgentPreset) => void }) {
   return (
@@ -59,10 +60,9 @@ function modelsRequest(values: AgentValues, saved?: { id: number; baseURL: strin
   const { kind } = AGENT_PRESETS[values.preset]
   const base_url = values.baseURL.trim()
   if (!validURL(base_url)) return null
-  if (kind === 'claude_code') return { kind, base_url }
   if (values.key.trim()) return { kind, base_url, api_key: values.key.trim() }
   if (saved?.hasKey && saved.baseURL === base_url) return { kind, base_url, provider_id: saved.id }
-  return values.preset === 'ollama' ? { kind, base_url } : null
+  return values.preset === 'openai' ? null : { kind, base_url }
 }
 
 function ModelStatus({ query }: { query: ReturnType<typeof useModels> }) {
@@ -108,7 +108,8 @@ export function AgentFields({
   const models = useModels(modelsRequest(settled, saved && { ...saved, hasKey: !!hasKey }))
   const [showKey, setShowKey] = useState(false)
   const set = <K extends keyof AgentValues>(k: K, v: AgentValues[K]) => onChange({ ...values, [k]: v })
-  const needsKey = values.preset === 'openai'
+  const claude = values.preset === 'claude'
+  const needsKey = values.preset !== 'ollama'
   return (
     <>
       <div className="grid gap-3.5 sm:grid-cols-2">
@@ -141,41 +142,47 @@ export function AgentFields({
           className="font-mono text-[13px]"
         />
       </Field>
-      {values.preset !== 'claude' && (
-        <Field
-          id={`${id}-key`}
-          label="API key"
-          hint={
-            hasKey
+      <Field
+        id={`${id}-key`}
+        label={claude ? 'Claude Code token' : 'API key'}
+        hint={
+          <>
+            {claude && (
+              <>
+                Run <code className="font-mono">claude setup-token</code> on a computer signed in to your Claude account.{' '}
+              </>
+            )}
+            {hasKey
               ? 'Leave empty to keep the current one. It is stored encrypted.'
               : needsKey
                 ? 'It is stored encrypted and never shown again.'
-                : 'Optional for local models.'
-          }
-        >
-          <span className="relative flex">
-            <Input
-              id={`${id}-key`}
-              type={showKey ? 'text' : 'password'}
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={4096}
-              value={values.key}
-              onChange={(e) => set('key', e.target.value)}
-              placeholder={hasKey ? '••••••••' : 'sk-…'}
-              className="pr-12 font-mono"
-            />
-            <button
-              type="button"
-              aria-label={showKey ? 'Hide the key' : 'Show the key'}
-              onClick={() => setShowKey((s) => !s)}
-              className="absolute top-1.5 right-1.5 flex size-[30px] items-center justify-center rounded-lg bg-hover text-ink-2"
-            >
-              {showKey ? <EyeOff aria-hidden className="size-[15px]" /> : <Eye aria-hidden className="size-[15px]" />}
-            </button>
-          </span>
-        </Field>
-      )}
+                : 'Optional for local models.'}
+          </>
+        }
+      >
+        <span className="relative flex">
+          <Input
+            id={`${id}-key`}
+            type={showKey ? 'text' : 'password'}
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={4096}
+            value={values.key}
+            onChange={(e) => set('key', e.target.value)}
+            placeholder={hasKey ? '••••••••' : claude ? 'sk-ant-oat…' : 'sk-…'}
+            className="pr-12 font-mono"
+          />
+          <button
+            type="button"
+            aria-label={showKey ? 'Hide the key' : 'Show the key'}
+            onClick={() => setShowKey((s) => !s)}
+            className="absolute top-1.5 right-1.5 flex size-[30px] items-center justify-center rounded-lg bg-hover text-ink-2"
+          >
+            {showKey ? <EyeOff aria-hidden className="size-[15px]" /> : <Eye aria-hidden className="size-[15px]" />}
+          </button>
+        </span>
+      </Field>
+      <AreasField id={`${id}-areas`} value={values.areas} onChange={(areas) => set('areas', areas)} />
     </>
   )
 }

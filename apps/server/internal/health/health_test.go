@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -224,5 +225,72 @@ func TestOutputProblems(t *testing.T) {
 	}
 	if find(r, AreaOutputs, "Fine") != nil || find(r, AreaOutputs, "Outputs") != nil {
 		t.Fatalf("a working output is quiet: %+v", r.Issues)
+	}
+}
+
+func TestAClaudeAgentThatIsNotSignedInAsksForItsToken(t *testing.T) {
+	w := setup(t, ready)
+	ctx := context.Background()
+	none, _ := w.providers.Create(ctx, providers.New{Name: "Tokenless", Kind: providers.KindClaudeCode, BaseURL: "http://claude:8080", Model: "haiku"})
+	bad, _ := w.providers.Create(ctx, providers.New{Name: "Expired", Kind: providers.KindClaudeCode, BaseURL: "http://claude:8080", Model: "haiku", APIKey: "sk-ant-oat-old"})
+	w.reach[none.ID] = providers.CheckResult{Status: 503}
+	w.reach[bad.ID] = providers.CheckResult{Status: 503}
+	r := run(t, w)
+	if i := find(r, AreaAgents, "Tokenless"); i == nil || i.Severity != SeverityError || !strings.Contains(i.Message, "no Claude Code token") || !strings.Contains(i.Fix, "claude setup-token") {
+		t.Fatalf("without a token: %+v", r.Issues)
+	}
+	if i := find(r, AreaAgents, "Expired"); i == nil || i.Severity != SeverityError || !strings.Contains(i.Message, "did not accept its token") {
+		t.Fatalf("with a rejected token: %+v", r.Issues)
+	}
+}
+
+func TestAreasNoAgentOwnsAreReported(t *testing.T) {
+	w := setup(t, ready)
+	ctx := context.Background()
+	personal, _ := w.providers.Create(ctx, providers.New{Name: "DeepSeek", Kind: providers.KindOpenAI, BaseURL: "https://x/v1", Model: "m", Areas: []string{"Personal"}})
+	bare, _ := w.providers.Create(ctx, providers.New{Name: "Bare", Kind: providers.KindOpenAI, BaseURL: "https://x/v1", Model: "m"})
+	w.sources.Create(ctx, sources.New{Name: "WhatsApp", Kind: sources.KindWhatsApp, Enabled: true, ProviderID: &personal.ID})
+	w.sources.Create(ctx, sources.New{Name: "Mail", Kind: sources.KindGmail, Enabled: true, ProviderID: &bare.ID})
+	w.c.Areas = func(context.Context) ([]string, error) { return []string{"Personal", "Dolita", ""}, nil }
+	r := run(t, w)
+	if i := find(r, AreaAgents, "Dolita"); i == nil || i.Severity != SeverityWarning || !strings.Contains(i.Message, "No agent") || i.Link != "/agents" {
+		t.Fatalf("unowned area: %+v", r.Issues)
+	}
+	if find(r, AreaAgents, "Personal") != nil || find(r, AreaAgents, "") != nil {
+		t.Fatalf("owned or empty areas are quiet: %+v", r.Issues)
+	}
+	if i := find(r, AreaAgents, "Bare"); i == nil || !strings.Contains(i.Message, "no areas") {
+		t.Fatalf("agent without areas: %+v", r.Issues)
+	}
+}
+
+func TestOnlyOpenHandMadeItemsAndAgentsThatReadCountForAreas(t *testing.T) {
+	w := setup(t, ready)
+	ctx := context.Background()
+	reader, _ := w.providers.Create(ctx, providers.New{Name: "Reader", Kind: providers.KindOpenAI, BaseURL: "https://x/v1", Model: "m", Areas: []string{"Personal"}})
+	w.providers.Create(ctx, providers.New{Name: "Idle", Kind: providers.KindOpenAI, BaseURL: "https://x/v1", Model: "m", Areas: []string{"Dolita"}})
+	w.sources.Create(ctx, sources.New{Name: "WhatsApp", Kind: sources.KindWhatsApp, Enabled: true, ProviderID: &reader.ID})
+	w.c.Areas = func(context.Context) ([]string, error) { return []string{"Personal", "Dolita"}, nil }
+	r := run(t, w)
+	if i := find(r, AreaAgents, "Dolita"); i == nil || !strings.Contains(i.Message, "No agent") {
+		t.Fatalf("an area only an agent without sources owns: %+v", r.Issues)
+	}
+
+	conn := testutil.DB(t)
+	for _, q := range []string{
+		`INSERT INTO tasks (title, status, area, position, created_at, updated_at) VALUES ('old', 'done', 'Archive', 1, 0, 0), ('new', 'todo', 'Courses', 2, 0, 0)`,
+		`INSERT INTO memory_facts (text, area, status, created_at, updated_at) VALUES ('fact', 'Health', 'confirmed', 0, 0)`,
+	} {
+		if _, err := conn.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := HandMadeAreas(conn)(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if strings.Join(got, ",") != "Courses,Health" {
+		t.Fatalf("areas %v", got)
 	}
 }

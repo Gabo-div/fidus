@@ -4,14 +4,22 @@ import type { Source } from '@/api/types/sources'
 import { layoutFlow } from './flow'
 
 const stamp = { created_at: '', updated_at: '' }
-const provider = (id: number, name: string): Provider => ({ id, name, kind: 'openai', base_url: 'https://x/v1', model: 'm', has_api_key: true, ...stamp })
+const provider = (id: number, name: string): Provider => ({
+  id,
+  name,
+  kind: 'openai',
+  base_url: 'https://x/v1',
+  model: 'm',
+  has_api_key: true,
+  areas: [],
+  ...stamp,
+})
 const source = (id: number, name: string, provider_id: number | null, enabled = true): Source => ({
   id,
   name,
   kind: 'gmail',
   enabled,
   provider_id,
-  area: '',
   instructions: '',
   sync_minutes: null,
   filter_mode: 'all',

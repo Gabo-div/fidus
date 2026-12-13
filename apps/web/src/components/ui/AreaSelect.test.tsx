@@ -77,3 +77,20 @@ describe('AreaSelect', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 })
+
+describe('AreaSelect in a dialog', () => {
+  it('opens its list outside the field so a dialog cannot clip it', async () => {
+    const onChange = vi.fn()
+    render(
+      <div data-testid="body" style={{ overflow: 'auto' }}>
+        <Harness onChange={onChange} />
+      </div>,
+    )
+    await userEvent.click(screen.getByRole('combobox', { name: 'Area' }))
+    const list = screen.getByRole('listbox')
+    expect(screen.getByTestId('body').contains(list)).toBe(false)
+    expect(list.style.position).toBe('fixed')
+    await userEvent.click(screen.getByRole('option', { name: /trabajo/ }))
+    expect(onChange).toHaveBeenCalledWith('trabajo')
+  })
+})

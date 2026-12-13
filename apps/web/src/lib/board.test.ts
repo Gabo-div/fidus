@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { afterId, groupByStatus, type Task } from './board'
+import { afterId, dropPosition, groupByStatus, type Task } from './board'
 
 const task = (id: number, status: Task['status'], position: number): Task => ({
   id,
@@ -33,5 +33,23 @@ describe('afterId', () => {
   })
   it('throws when the task is not in the column', () => {
     expect(() => afterId([1, 2], 3)).toThrow()
+  })
+})
+
+describe('dropPosition', () => {
+  const column = [task(1, 'todo', 1), task(2, 'todo', 2), task(3, 'todo', 3), task(9, 'doing', 1)]
+
+  it('places the task right after the given one in the whole column, hidden tasks included', () => {
+    expect(dropPosition(column, 'todo', 9, 1)).toBe(1.5)
+    expect(dropPosition(column, 'todo', 9, 3)).toBe(4)
+  })
+
+  it('places it first without a task before it, and at 1 in an empty column', () => {
+    expect(dropPosition(column, 'todo', 9, null)).toBe(0)
+    expect(dropPosition(column, 'done', 9, null)).toBe(1)
+  })
+
+  it('ignores the moved task itself', () => {
+    expect(dropPosition(column, 'todo', 2, 1)).toBe(2)
   })
 })

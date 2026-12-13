@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
@@ -21,6 +23,7 @@ type New struct {
 	BaseURL string
 	Model   string
 	APIKey  string
+	Areas   []string
 }
 
 type Patch struct {
@@ -29,6 +32,7 @@ type Patch struct {
 	Model       *string
 	APIKey      *string
 	ClearAPIKey bool
+	Areas       *[]string
 }
 
 type Store struct {
@@ -69,8 +73,70 @@ func (s *Store) seal(id int64, key string) ([]byte, error) {
 	return s.box.Seal([]byte(key), keyContext(id))
 }
 
+// NormalizeAreas trims, drops empty and repeated (ignoring case) areas, and sorts them.
+func NormalizeAreas(areas []string) []string {
+	out := []string{}
+	for _, a := range areas {
+		a = strings.TrimSpace(a)
+		if a != "" && !slices.ContainsFunc(out, func(b string) bool { return strings.EqualFold(a, b) }) {
+			out = append(out, a)
+		}
+	}
+	slices.SortFunc(out, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return out
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func setAreas(ctx context.Context, db execer, id int64, areas []string) error {
+	if _, err := db.ExecContext(ctx, `DELETE FROM agent_areas WHERE provider_id = ?`, id); err != nil {
+		return err
+	}
+	for _, a := range NormalizeAreas(areas) {
+		if _, err := db.ExecContext(ctx, `INSERT INTO agent_areas (provider_id, area) VALUES (?, ?)`, id, a); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) withAreas(ctx context.Context, list []Provider) error {
+	query, args := `SELECT provider_id, area FROM agent_areas`, []any{}
+	if len(list) == 1 {
+		query, args = query+` WHERE provider_id = ?`, []any{list[0].ID}
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byID := map[int64][]string{}
+	for rows.Next() {
+		var id int64
+		var area string
+		if err := rows.Scan(&id, &area); err != nil {
+			return err
+		}
+		byID[id] = append(byID[id], area)
+	}
+	for i := range list {
+		list[i].Areas = NormalizeAreas(byID[list[i].ID])
+	}
+	return rows.Err()
+}
+
 func (s *Store) Get(ctx context.Context, id int64) (Provider, error) {
-	return scan(s.db.QueryRowContext(ctx, `SELECT `+columns+` FROM ai_providers WHERE id = ?`, id))
+	p, err := scan(s.db.QueryRowContext(ctx, `SELECT `+columns+` FROM ai_providers WHERE id = ?`, id))
+	if err != nil {
+		return Provider{}, err
+	}
+	list := []Provider{p}
+	if err := s.withAreas(ctx, list); err != nil {
+		return Provider{}, err
+	}
+	return list[0], nil
 }
 
 func (s *Store) List(ctx context.Context) ([]Provider, error) {
@@ -87,7 +153,10 @@ func (s *Store) List(ctx context.Context) ([]Provider, error) {
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, s.withAreas(ctx, out)
 }
 
 func (s *Store) Create(ctx context.Context, n New) (Provider, error) {
@@ -108,6 +177,9 @@ func (s *Store) Create(ctx context.Context, n New) (Provider, error) {
 		return Provider{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE ai_providers SET api_key = ? WHERE id = ?`, sealed, id); err != nil {
+		return Provider{}, err
+	}
+	if err := setAreas(ctx, tx, id, n.Areas); err != nil {
 		return Provider{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -143,7 +215,20 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Provider, error)
 		q += `, api_key = ?`
 		args = append(args, sealed)
 	}
-	if _, err := s.db.ExecContext(ctx, q+` WHERE id = ?`, append(args, id)...); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Provider{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, q+` WHERE id = ?`, append(args, id)...); err != nil {
+		return Provider{}, err
+	}
+	if p.Areas != nil {
+		if err := setAreas(ctx, tx, id, *p.Areas); err != nil {
+			return Provider{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return Provider{}, err
 	}
 	return s.Get(ctx, id)

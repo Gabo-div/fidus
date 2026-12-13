@@ -1,10 +1,9 @@
 import { Check, Eye } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import type { Provider, Source } from '@/api/client'
-import { useAreas, useConnectSource, useCreateSource, useDefaultSync } from '@/api/queries'
+import { useConnectSource, useCreateSource, useDefaultSync } from '@/api/queries'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
 import { SOURCE_KINDS } from '@/components/tasks/sourceMeta'
-import { AreaSelect } from '@/components/ui/AreaSelect'
 import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import { Field } from '@/components/ui/Field'
@@ -46,14 +45,12 @@ export function Steps({ current }: { current: number }) {
 
 export function NewSourceDialog({ providers, onClose, onLink }: { providers: Provider[]; onClose: () => void; onLink: (source: Source) => void }) {
   const create = useCreateSource()
-  const areas = useAreas()
   const connect = useConnectSource()
   const [created, setCreated] = useState<Source | null>(null)
   const toast = useToast()
   const [step, setStep] = useState(1)
   const [kind, setKind] = useState<Kind>('gmail')
   const [name, setName] = useState('')
-  const [area, setArea] = useState('')
   const [provider, setProvider] = useState('none')
   const [every, setEvery] = useState('default')
   const defaultSync = useDefaultSync()
@@ -66,7 +63,6 @@ export function NewSourceDialog({ providers, onClose, onLink }: { providers: Pro
       {
         kind,
         name: name.trim(),
-        area: area.trim(),
         ...(provider !== 'none' && { provider_id: Number(provider) }),
         ...(every !== 'default' && { sync_minutes: Number(every) }),
       },
@@ -170,22 +166,17 @@ export function NewSourceDialog({ providers, onClose, onLink }: { providers: Pro
               <BrandTile brand={kind} size={40} />
               <span className="text-[15px] font-semibold">{SOURCE_KINDS[kind].label}</span>
             </div>
-            <div className="grid gap-3.5 sm:grid-cols-2">
-              <Field id="ns-name" label="Name">
-                <Input
-                  id="ns-name"
-                  data-autofocus
-                  required
-                  maxLength={100}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder={`Personal ${SOURCE_KINDS[kind].label}`}
-                />
-              </Field>
-              <Field id="ns-area" label="Area">
-                <AreaSelect id="ns-area" label="Area" value={area} areas={areas} onChange={setArea} />
-              </Field>
-            </div>
+            <Field id="ns-name" label="Name">
+              <Input
+                id="ns-name"
+                data-autofocus
+                required
+                maxLength={100}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={`Personal ${SOURCE_KINDS[kind].label}`}
+              />
+            </Field>
             <Field id="ns-agent" label="Agent that reads it" hint="Messages from this source only go to this agent.">
               <Select
                 id="ns-agent"

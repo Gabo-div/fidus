@@ -30,11 +30,11 @@ func TestCreateRoutesASourceToAProvider(t *testing.T) {
 	s, conn := newStore(t)
 	ctx := context.Background()
 	pid := provider(t, conn, "claude")
-	src, err := s.Create(ctx, New{Name: "Gmail trabajo", Kind: KindGmail, Area: "trabajo", ProviderID: &pid, Enabled: true})
+	src, err := s.Create(ctx, New{Name: "Gmail trabajo", Kind: KindGmail, ProviderID: &pid, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if src.Name != "Gmail trabajo" || src.Kind != KindGmail || src.Area != "trabajo" || !src.Enabled || src.ProviderID == nil || *src.ProviderID != pid {
+	if src.Name != "Gmail trabajo" || src.Kind != KindGmail || !src.Enabled || src.ProviderID == nil || *src.ProviderID != pid {
 		t.Fatalf("got %+v", src)
 	}
 }
@@ -83,12 +83,12 @@ func TestUpdateKeepsUntouchedFields(t *testing.T) {
 	s, conn := newStore(t)
 	ctx := context.Background()
 	pid := provider(t, conn, "p")
-	src, _ := s.Create(ctx, New{Name: "a", Kind: KindGmail, Area: "personal", ProviderID: &pid, Enabled: true})
+	src, _ := s.Create(ctx, New{Name: "a", Kind: KindGmail, ProviderID: &pid, Enabled: true})
 	src, err := s.Update(ctx, src.ID, Patch{Name: ptr("b")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if src.Name != "b" || src.Area != "personal" || !src.Enabled || *src.ProviderID != pid || src.Kind != KindGmail {
+	if src.Name != "b" || !src.Enabled || *src.ProviderID != pid || src.Kind != KindGmail {
 		t.Fatalf("got %+v", src)
 	}
 }

@@ -34,7 +34,7 @@ func ListModels(ctx context.Context, client *http.Client, kind Kind, baseURL, ke
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if kind == KindClaudeCode {
-		return claudeModels(ctx, client, baseURL)
+		return claudeModels(ctx, client, baseURL, key)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/models", nil)
 	if err != nil {
@@ -84,12 +84,15 @@ func decodeModels(r io.Reader) ([]Model, error) {
 }
 
 // claudeModels checks that the claude service answers and is signed in, then asks for the models it accepts.
-func claudeModels(ctx context.Context, client *http.Client, baseURL string) ModelList {
+func claudeModels(ctx context.Context, client *http.Client, baseURL, token string) ModelList {
 	base := strings.TrimRight(baseURL, "/")
 	get := func(path string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 		if err != nil {
 			return nil, err
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		return client.Do(req)
 	}
@@ -105,8 +108,8 @@ func claudeModels(ctx context.Context, client *http.Client, baseURL string) Mode
 	if decodeErr != nil {
 		return ModelList{Error: "The address answered, but it is not the claude service.", Models: []Model{}}
 	}
-	if !state.LoggedIn {
-		return ModelList{Error: "The claude service is running but not signed in; set CLAUDE_CODE_OAUTH_TOKEN (claude setup-token).", Models: []Model{}}
+	if !state.LoggedIn || token == "" {
+		return ModelList{Error: "The claude service is running but not signed in; paste a Claude Code token (claude setup-token).", Models: []Model{}}
 	}
 	resp, err := get("/models")
 	if err != nil {

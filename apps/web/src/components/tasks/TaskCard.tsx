@@ -1,5 +1,5 @@
 import { useSortable } from '@dnd-kit/react/sortable'
-import { CalendarDays, Check, GripVertical, Undo2 } from 'lucide-react'
+import { CalendarDays, Check, Undo2 } from 'lucide-react'
 import { memo, type Ref } from 'react'
 import type { Source, Task } from '@/api/client'
 import { BrandIcon } from '@/components/brand/Brand'
@@ -29,49 +29,47 @@ function dueTone(due: string, now: Date) {
   return d < tomorrow
 }
 
-type BodyProps = Omit<Props, 'index' | 'draggable'> & { cardRef?: Ref<HTMLElement>; handleRef?: Ref<HTMLButtonElement>; dragging?: boolean }
+type BodyProps = Omit<Props, 'index' | 'draggable'> & { cardRef?: Ref<HTMLElement>; dragging?: boolean }
 
 function SortableCard(props: Omit<Props, 'draggable'>) {
-  const { ref, handleRef, isDragging } = useSortable({ id: props.task.id, index: props.index, group: props.status, type: 'item', accept: 'item' })
-  return <CardBody {...props} cardRef={ref} handleRef={handleRef} dragging={isDragging} />
+  const { ref, isDragging } = useSortable({ id: props.task.id, index: props.index, group: props.status, type: 'item', accept: 'item' })
+  return <CardBody {...props} cardRef={ref} dragging={isDragging} />
 }
 
-// TaskCard is sortable only while the board shows every task in manual order; filtered views render a static card.
+// TaskCard can be dragged by its whole body while the board is in manual order; a click that is not a drag opens it.
 export const TaskCard = memo(function TaskCard({ draggable, ...props }: Props) {
   return draggable ? <SortableCard {...props} /> : <CardBody {...props} />
 })
 
-function CardBody({ task, status, source, now, onOpen, onAccept, onDiscard, onClose, onReopen, cardRef, handleRef, dragging }: BodyProps) {
+function CardBody({ task, status, source, now, onOpen, onAccept, onDiscard, onClose, onReopen, cardRef, dragging }: BodyProps) {
   const style = STATUS_STYLE[status]
   const done = status === 'done'
   return (
     <article
       ref={cardRef}
+      role="article"
       data-dragging={dragging || undefined}
       aria-label={task.title}
+      onClick={(e) => {
+        const hit = (e.target as Element).closest('button, a, input, textarea')
+        if ((hit && !hit.hasAttribute('data-open')) || window.getSelection()?.toString()) return
+        onOpen(task.id)
+      }}
       className={cn(
-        'group relative flex flex-col gap-2.5 rounded-xl border p-3 transition-[opacity,box-shadow]',
-        'data-[dragging]:opacity-50 data-[dragging]:shadow-[0_12px_32px_rgba(0,0,0,0.5)]',
+        'group relative flex cursor-pointer flex-col gap-2.5 rounded-xl border p-3 transition-[opacity,box-shadow,filter,translate] duration-150',
+        'hover:-translate-y-px hover:shadow-[0_8px_22px_rgba(0,0,0,0.38)] hover:brightness-110',
+        'has-[[data-open]:focus-visible]:outline-2 has-[[data-open]:focus-visible]:outline-offset-2 has-[[data-open]:focus-visible]:outline-ink',
+        'data-[dragging]:translate-y-0 data-[dragging]:opacity-50 data-[dragging]:shadow-[0_12px_32px_rgba(0,0,0,0.5)]',
       )}
       style={{ background: style.card, borderColor: style.border }}
     >
-      {handleRef && (
-        <button
-          ref={handleRef}
-          type="button"
-          aria-label={`Move “${task.title}”`}
-          className="absolute top-2 right-1.5 flex h-7 w-5 cursor-grab items-center justify-center rounded-md text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing"
-        >
-          <GripVertical aria-hidden className="size-3.5" />
-        </button>
-      )}
       {source && status === 'review' && (
         <span className="flex items-center gap-1.5 text-xs" style={{ color: style.muted }}>
           <BrandIcon brand={source.kind} size={13} />
           {source.name} · suggestion
         </span>
       )}
-      <button type="button" onClick={() => onOpen(task.id)} className={cn('pr-4 text-left text-sm leading-5 font-medium', done && 'text-[#C9D6CD]')}>
+      <button type="button" data-open className={cn('cursor-pointer pr-4 text-left text-sm leading-5 font-medium outline-none', done && 'text-[#C9D6CD]')}>
         {task.title}
       </button>
       {(task.area || task.priority) && (

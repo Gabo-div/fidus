@@ -62,7 +62,7 @@ func TestUpdatesNeedEvidenceAndATaskTheAgentWasShown(t *testing.T) {
 	ctx := context.Background()
 	prov := providers.NewStore(w.db, nil, w.clock.Now)
 	other, _ := prov.Create(ctx, providers.New{Name: "claude", Kind: providers.KindClaudeCode, BaseURL: "http://claude:8080", Model: "haiku"})
-	work, _ := w.sources.Create(ctx, sources.New{Name: "Work mail", Kind: sources.KindGmail, Area: "work", Enabled: true, ProviderID: &other.ID})
+	work, _ := w.sources.Create(ctx, sources.New{Name: "Work mail", Kind: sources.KindGmail, Enabled: true, ProviderID: &other.ID})
 	hidden, _ := w.tasks.Create(ctx, tasks.New{Title: "Work task", Status: tasks.StatusTodo, Area: "work", SourceID: &work.ID})
 	done, _ := w.tasks.Create(ctx, tasks.New{Title: "Done task", Status: tasks.StatusDone, SourceID: &w.src.ID})
 	mine, _ := w.tasks.Create(ctx, tasks.New{Title: "Mine", Status: tasks.StatusTodo, SourceID: &w.src.ID})

@@ -56,5 +56,8 @@ func (c *Checker) Check(ctx context.Context, id int64) (CheckResult, error) {
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if p.Kind == KindClaudeCode && key == "" && resp.StatusCode/100 == 2 {
+		return CheckResult{Status: http.StatusServiceUnavailable, LatencyMS: elapsed}, nil
+	}
 	return CheckResult{OK: resp.StatusCode/100 == 2, Status: resp.StatusCode, LatencyMS: elapsed}, nil
 }

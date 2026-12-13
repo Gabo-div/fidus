@@ -38,7 +38,6 @@ export interface Source {
   kind: Kind
   enabled: boolean
   provider_id?: number | null
-  area: string
   sync_minutes?: number | null
   instructions: string
   filter_mode: FilterMode

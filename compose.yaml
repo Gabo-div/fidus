@@ -90,8 +90,10 @@ services:
     image: claude-runner:local
     container_name: claude
     restart: unless-stopped
-    # Reachable only from n8n on this compose network; no host port. Runs Claude Code headless
-    # with the owner's subscription for the work sources (see claude/runner.mjs).
+    # Reachable only from this compose network; no host port. Runs Claude Code headless with the
+    # owner's subscription for the work sources (see apps/claude/runner.mjs). Fidus sends each
+    # agent's token with its jobs; CLAUDE_CODE_OAUTH_TOKEN is only for the n8n workflow, which
+    # sends none. Remove it together with n8n.
     logging:
       driver: json-file
       options:

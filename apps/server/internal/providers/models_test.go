@@ -65,7 +65,7 @@ func claudeService(t *testing.T, loggedIn bool) *httptest.Server {
 
 func TestTheClaudeServiceListsItsModelsWhenItIsSignedIn(t *testing.T) {
 	srv := claudeService(t, true)
-	res := ListModels(context.Background(), srv.Client(), KindClaudeCode, srv.URL, "")
+	res := ListModels(context.Background(), srv.Client(), KindClaudeCode, srv.URL, "t")
 	if !res.OK || len(res.Models) != 2 || res.Models[0].ID != "claude-opus-5-5" {
 		t.Fatalf("result %+v", res)
 	}
@@ -90,8 +90,40 @@ func TestAnOlderClaudeServiceStillOffersTheAliases(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
-	res := ListModels(context.Background(), srv.Client(), KindClaudeCode, srv.URL, "")
+	res := ListModels(context.Background(), srv.Client(), KindClaudeCode, srv.URL, "t")
 	if !res.OK || len(res.Models) != 3 || res.Models[0].ID != "haiku" {
 		t.Fatalf("result %+v", res)
+	}
+}
+
+func TestTheClaudeServiceIsAskedWithTheAgentsToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		signedIn := r.Header.Get("Authorization") == "Bearer sk-ant-oat-1"
+		if r.URL.Path == "/health" {
+			json.NewEncoder(w).Encode(map[string]any{"ok": signedIn, "logged_in": signedIn})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "haiku", "name": "Haiku"}}})
+	}))
+	defer srv.Close()
+	if res := ListModels(context.Background(), srv.Client(), KindClaudeCode, srv.URL, "sk-ant-oat-1"); !res.OK {
+		t.Fatalf("with the token: %+v", res)
+	}
+	if res := ListModels(context.Background(), srv.Client(), KindClaudeCode, srv.URL, ""); res.OK || !strings.Contains(res.Error, "Claude Code token") {
+		t.Fatalf("without it: %+v", res)
+	}
+}
+
+func TestAClaudeServiceSignedInOnItsOwnStillNeedsTheAgentsToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			json.NewEncoder(w).Encode(map[string]any{"ok": true, "logged_in": true})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "haiku", "name": "Haiku"}}})
+	}))
+	defer srv.Close()
+	if res := ListModels(context.Background(), srv.Client(), KindClaudeCode, srv.URL, ""); res.OK || !strings.Contains(res.Error, "Claude Code token") {
+		t.Fatalf("without a token: %+v", res)
 	}
 }

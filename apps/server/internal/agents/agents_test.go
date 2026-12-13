@@ -14,7 +14,7 @@ import (
 var sample = Request{
 	Today:     time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC),
 	Source:    "Gmail trabajo",
-	Area:      "trabajo",
+	Areas:     []string{"trabajo"},
 	Facts:     []string{"Prefers meetings before 11"},
 	OpenTasks: []OpenTask{{ID: 7, Title: "Pay the internet bill", Status: "todo"}},
 	Messages: []Message{
@@ -94,7 +94,7 @@ func TestClaudeCodeClientUsesTheRunEndpointWithASchema(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"output": Proposal{Facts: []Fact{{Text: "Laura runs finance", Evidence: []int{0}}}}})
 	}))
 	defer srv.Close()
-	p, err := (ClaudeCode{BaseURL: srv.URL, HTTP: srv.Client()}).Propose(context.Background(), sample)
+	p, err := (ClaudeCode{BaseURL: srv.URL, Key: "t", HTTP: srv.Client()}).Propose(context.Background(), sample)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,5 +109,16 @@ func TestPromptCarriesTheOwnersInstructionsOutsideTheMessages(t *testing.T) {
 	i, m := strings.Index(p, "Support week: HPC first."), strings.Index(p, "<message")
 	if i < 0 || i > m || !strings.Contains(p, "Instructions from the person") {
 		t.Fatalf("prompt:\n%s", p)
+	}
+}
+
+func TestThePromptListsTheAgentsAreas(t *testing.T) {
+	p := Prompt(Request{Today: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC), Source: "WhatsApp", Areas: []string{"Personal", "University"}, Messages: []Message{{Author: "x", Body: "hi"}}})
+	if !strings.Contains(p, `Areas to choose from: "Personal", "University".`) || strings.Contains(p, "Default area") {
+		t.Fatalf("prompt:\n%s", p)
+	}
+	none := Prompt(Request{Today: time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC), Source: "WhatsApp", Messages: []Message{{Author: "x", Body: "hi"}}})
+	if !strings.Contains(none, "leave area empty") {
+		t.Fatalf("prompt without areas:\n%s", none)
 	}
 }

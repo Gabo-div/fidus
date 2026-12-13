@@ -23,7 +23,6 @@ type New struct {
 	Kind       Kind
 	Enabled    bool
 	ProviderID *int64
-	Area       string
 	// SyncMinutes is how often the source is read; nil uses the server default.
 	SyncMinutes *int
 	// Instructions are the owner's own notes for this source's agent, such as a writing style or a priority.
@@ -35,7 +34,6 @@ type Patch struct {
 	Enabled       *bool
 	ProviderID    *int64
 	ClearProvider bool
-	Area          *string
 	SyncMinutes   *int
 	// ClearSyncMinutes goes back to the server default.
 	ClearSyncMinutes bool
@@ -51,7 +49,7 @@ func NewStore(db *sql.DB, now func() time.Time) *Store {
 	return &Store{db: db, now: now}
 }
 
-const columns = `id, name, kind, enabled, provider_id, area, sync_minutes, instructions, filter_mode, status, last_read_at, account, last_error,
+const columns = `id, name, kind, enabled, provider_id, sync_minutes, instructions, filter_mode, status, last_read_at, account, last_error,
 	(SELECT COUNT(*) FROM source_chats c WHERE c.source_id = sources.id AND c.selected = 1), created_at, updated_at`
 
 type scanner interface{ Scan(...any) error }
@@ -60,7 +58,7 @@ func scan(row scanner) (Source, error) {
 	var s Source
 	var provider, lastRead, every sql.NullInt64
 	var created, updated int64
-	err := row.Scan(&s.ID, &s.Name, &s.Kind, &s.Enabled, &provider, &s.Area, &every, &s.Instructions, &s.FilterMode, &s.Status, &lastRead, &s.Account, &s.LastError, &s.SelectedChats, &created, &updated)
+	err := row.Scan(&s.ID, &s.Name, &s.Kind, &s.Enabled, &provider, &every, &s.Instructions, &s.FilterMode, &s.Status, &lastRead, &s.Account, &s.LastError, &s.SelectedChats, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Source{}, ErrNotFound
 	}
@@ -131,8 +129,8 @@ func (s *Store) Create(ctx context.Context, n New) (Source, error) {
 	now := s.now().Unix()
 	var id int64
 	if err := s.db.QueryRowContext(ctx, `
-		INSERT INTO sources (name, kind, enabled, provider_id, area, sync_minutes, instructions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`, n.Name, n.Kind, n.Enabled, n.ProviderID, n.Area, n.SyncMinutes, n.Instructions, now, now).Scan(&id); err != nil {
+		INSERT INTO sources (name, kind, enabled, provider_id, sync_minutes, instructions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`, n.Name, n.Kind, n.Enabled, n.ProviderID, n.SyncMinutes, n.Instructions, now, now).Scan(&id); err != nil {
 		return Source{}, err
 	}
 	return s.Get(ctx, id)
@@ -155,9 +153,6 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Source, error) {
 	if p.ClearProvider {
 		current.ProviderID = nil
 	}
-	if p.Area != nil {
-		current.Area = *p.Area
-	}
 	if p.SyncMinutes != nil {
 		current.SyncMinutes = p.SyncMinutes
 	}
@@ -174,8 +169,8 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Source, error) {
 		return Source{}, ErrBadInterval
 	}
 	if _, err := s.db.ExecContext(ctx, `
-		UPDATE sources SET name = ?, enabled = ?, provider_id = ?, area = ?, sync_minutes = ?, instructions = ?, updated_at = ? WHERE id = ?`,
-		current.Name, current.Enabled, current.ProviderID, current.Area, current.SyncMinutes, current.Instructions, s.now().Unix(), id); err != nil {
+		UPDATE sources SET name = ?, enabled = ?, provider_id = ?, sync_minutes = ?, instructions = ?, updated_at = ? WHERE id = ?`,
+		current.Name, current.Enabled, current.ProviderID, current.SyncMinutes, current.Instructions, s.now().Unix(), id); err != nil {
 		return Source{}, err
 	}
 	return s.Get(ctx, id)

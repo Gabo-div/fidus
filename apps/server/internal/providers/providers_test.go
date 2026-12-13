@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
@@ -116,10 +117,41 @@ func TestDeleteRefusesAProviderInUse(t *testing.T) {
 	s, conn := newStore(t)
 	ctx := context.Background()
 	p, _ := s.Create(ctx, New{Name: "a", Kind: KindOpenAI, BaseURL: "https://a.example/v1", Model: "m"})
-	if _, err := conn.Exec(`INSERT INTO sources (name, kind, enabled, provider_id, area, created_at, updated_at) VALUES ('s', 'gmail', 1, ?, '', 0, 0)`, p.ID); err != nil {
+	if _, err := conn.Exec(`INSERT INTO sources (name, kind, enabled, provider_id, created_at, updated_at) VALUES ('s', 'gmail', 1, ?, 0, 0)`, p.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Delete(ctx, p.ID); !errors.Is(err, ErrInUse) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAnAgentOwnsAListOfAreas(t *testing.T) {
+	s, conn := newStore(t)
+	ctx := context.Background()
+	p, err := s.Create(ctx, New{Name: "DeepSeek", Kind: KindOpenAI, BaseURL: "https://x/v1", Model: "m", Areas: []string{" University", "personal", "university", "", "Dolita"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(p.Areas, ",") != "Dolita,personal,University" {
+		t.Fatalf("areas %q", p.Areas)
+	}
+	p, _ = s.Update(ctx, p.ID, Patch{Areas: &[]string{"Courses"}})
+	if strings.Join(p.Areas, ",") != "Courses" {
+		t.Fatalf("after update %q", p.Areas)
+	}
+	p, _ = s.Update(ctx, p.ID, Patch{Name: ptr("Personal agent")})
+	list, _ := s.List(ctx)
+	if len(list) != 1 || strings.Join(list[0].Areas, ",") != "Courses" || p.Name != "Personal agent" {
+		t.Fatalf("list %+v", list)
+	}
+	other, _ := s.Create(ctx, New{Name: "Bare", Kind: KindOpenAI, BaseURL: "https://x/v1", Model: "m"})
+	if other.Areas == nil || len(other.Areas) != 0 {
+		t.Fatalf("an agent without areas has %#v", other.Areas)
+	}
+	s.Delete(ctx, p.ID)
+	var left int
+	conn.QueryRow(`SELECT COUNT(*) FROM agent_areas`).Scan(&left)
+	if left != 0 {
+		t.Fatal("areas outlived their agent")
 	}
 }

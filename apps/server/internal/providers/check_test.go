@@ -72,3 +72,17 @@ func TestCheckGivesUpAfterTheTimeout(t *testing.T) {
 		t.Fatalf("res %+v err %v after %v", res, err, time.Since(start))
 	}
 }
+
+func TestAClaudeAgentWithoutATokenIsNotSignedIn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"ok":true,"logged_in":true}`))
+	}))
+	defer srv.Close()
+	s, _ := newStore(t)
+	ctx := context.Background()
+	p, _ := s.Create(ctx, New{Name: "c", Kind: KindClaudeCode, BaseURL: srv.URL, Model: "haiku"})
+	res, err := NewChecker(s, srv.Client()).Check(ctx, p.ID)
+	if err != nil || res.OK || res.Status != http.StatusServiceUnavailable {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+}

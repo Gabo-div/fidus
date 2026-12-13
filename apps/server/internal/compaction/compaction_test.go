@@ -46,11 +46,11 @@ func setup(t *testing.T) *world {
 	prov := providers.NewStore(conn, box, clock.Now)
 	srcs := sources.NewStore(conn, clock.Now)
 	ctx := context.Background()
-	open, _ := prov.Create(ctx, providers.New{Name: "openrouter", Kind: providers.KindOpenAI, BaseURL: "https://x/v1", Model: "m"})
-	claude, _ := prov.Create(ctx, providers.New{Name: "claude", Kind: providers.KindClaudeCode, BaseURL: "http://claude:8080", Model: "haiku"})
+	open, _ := prov.Create(ctx, providers.New{Name: "openrouter", Kind: providers.KindOpenAI, BaseURL: "https://x/v1", Model: "m", Areas: []string{"personal"}})
+	claude, _ := prov.Create(ctx, providers.New{Name: "claude", Kind: providers.KindClaudeCode, BaseURL: "http://claude:8080", Model: "haiku", Areas: []string{"work"}})
 	w := &world{agents: map[string]*fakeAgent{"openrouter": {}, "claude": {}}, memory: memory.NewStore(conn, clock.Now), clock: clock}
-	w.personal, _ = srcs.Create(ctx, sources.New{Name: "WhatsApp", Kind: sources.KindWhatsApp, Area: "personal", Enabled: true, ProviderID: &open.ID})
-	w.work, _ = srcs.Create(ctx, sources.New{Name: "Work", Kind: sources.KindGmail, Area: "work", Enabled: true, ProviderID: &claude.ID})
+	w.personal, _ = srcs.Create(ctx, sources.New{Name: "WhatsApp", Kind: sources.KindWhatsApp, Enabled: true, ProviderID: &open.ID})
+	w.work, _ = srcs.Create(ctx, sources.New{Name: "Work", Kind: sources.KindGmail, Enabled: true, ProviderID: &claude.ID})
 	w.c = New(conn, srcs, w.memory, prov, func(p providers.Provider, _ string) agents.Client { return w.agents[p.Name] }, clock.Now)
 	return w
 }
@@ -153,5 +153,27 @@ func TestCompactionRunsAtMostOnceADayAndSkipsPendingMerges(t *testing.T) {
 		if f.ID == a.ID || f.ID == b.ID {
 			t.Fatal("facts waiting on a merge are not offered again")
 		}
+	}
+}
+
+func TestAHandMadeFactInAnAreaNoAgentOwnsIsLeftAlone(t *testing.T) {
+	w := setup(t)
+	filler(t, w, 14, "dolita", nil)
+	if err := w.c.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.agents["openrouter"].seen)+len(w.agents["claude"].seen) != 0 {
+		t.Fatal("facts no agent owns were sent to an agent")
+	}
+}
+
+func TestAHandMadeFactWithoutAnAreaIsCompactedByTheFirstAgent(t *testing.T) {
+	w := setup(t)
+	filler(t, w, 14, "", nil)
+	if err := w.c.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.agents["openrouter"].seen) != 1 || len(w.agents["claude"].seen) != 0 {
+		t.Fatalf("openrouter %d, claude %d", len(w.agents["openrouter"].seen), len(w.agents["claude"].seen))
 	}
 }

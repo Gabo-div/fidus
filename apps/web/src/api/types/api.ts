@@ -70,6 +70,7 @@ export interface CreateProviderRequest {
   base_url: string
   model: string
   api_key?: string
+  areas?: string[]
 }
 /**
  * ModelsRequest lists the models of an agent being set up; ProviderID lets an unchanged agent reuse its saved key.
@@ -86,6 +87,7 @@ export interface UpdateProviderRequest {
   model?: string
   api_key?: string
   clear_api_key?: boolean
+  areas?: string[]
 }
 export interface SourceList {
   sources: sources.Source[]
@@ -99,7 +101,6 @@ export interface CreateSourceRequest {
   kind: sources.Kind
   enabled?: boolean
   provider_id?: number /* int64 */
-  area?: string
   sync_minutes?: number /* int */
   instructions?: string
 }
@@ -108,7 +109,6 @@ export interface UpdateSourceRequest {
   enabled?: boolean
   provider_id?: number /* int64 */
   clear_provider?: boolean
-  area?: string
   sync_minutes?: number /* int */
   clear_sync_minutes?: boolean
   instructions?: string

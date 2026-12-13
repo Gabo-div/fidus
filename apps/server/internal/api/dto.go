@@ -82,6 +82,7 @@ type CreateProviderRequest struct {
 	BaseURL string         `json:"base_url" binding:"required,http_url,max=500"`
 	Model   string         `json:"model" binding:"required,max=200"`
 	APIKey  string         `json:"api_key,omitempty" binding:"max=4096"`
+	Areas   []string       `json:"areas,omitempty" binding:"omitempty,max=50,dive,max=100"`
 }
 
 // ModelsRequest lists the models of an agent being set up; ProviderID lets an unchanged agent reuse its saved key.
@@ -93,11 +94,12 @@ type ModelsRequest struct {
 }
 
 type UpdateProviderRequest struct {
-	Name        *string `json:"name,omitempty" binding:"omitempty,min=1,max=100"`
-	BaseURL     *string `json:"base_url,omitempty" binding:"omitempty,http_url,max=500"`
-	Model       *string `json:"model,omitempty" binding:"omitempty,min=1,max=200"`
-	APIKey      *string `json:"api_key,omitempty" binding:"omitempty,max=4096"`
-	ClearAPIKey bool    `json:"clear_api_key,omitempty"`
+	Name        *string   `json:"name,omitempty" binding:"omitempty,min=1,max=100"`
+	BaseURL     *string   `json:"base_url,omitempty" binding:"omitempty,http_url,max=500"`
+	Model       *string   `json:"model,omitempty" binding:"omitempty,min=1,max=200"`
+	APIKey      *string   `json:"api_key,omitempty" binding:"omitempty,max=4096"`
+	ClearAPIKey bool      `json:"clear_api_key,omitempty"`
+	Areas       *[]string `json:"areas,omitempty" binding:"omitempty,max=50,dive,max=100"`
 }
 
 type SourceList struct {
@@ -111,7 +113,6 @@ type CreateSourceRequest struct {
 	Kind         sources.Kind `json:"kind" binding:"required,oneof=gmail telegram whatsapp"`
 	Enabled      bool         `json:"enabled,omitempty"`
 	ProviderID   *int64       `json:"provider_id,omitempty" binding:"omitempty,min=1"`
-	Area         string       `json:"area,omitempty" binding:"max=100"`
 	SyncMinutes  *int         `json:"sync_minutes,omitempty" binding:"omitempty,min=1,max=1440"`
 	Instructions string       `json:"instructions,omitempty" binding:"max=2000"`
 }
@@ -121,7 +122,6 @@ type UpdateSourceRequest struct {
 	Enabled          *bool   `json:"enabled,omitempty"`
 	ProviderID       *int64  `json:"provider_id,omitempty" binding:"omitempty,min=1"`
 	ClearProvider    bool    `json:"clear_provider,omitempty"`
-	Area             *string `json:"area,omitempty" binding:"omitempty,max=100"`
 	SyncMinutes      *int    `json:"sync_minutes,omitempty" binding:"omitempty,min=1,max=1440"`
 	ClearSyncMinutes bool    `json:"clear_sync_minutes,omitempty"`
 	Instructions     *string `json:"instructions,omitempty" binding:"omitempty,max=2000"`

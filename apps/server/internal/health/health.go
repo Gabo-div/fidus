@@ -4,6 +4,7 @@ package health
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -33,7 +34,9 @@ type Checker struct {
 	Reach func(ctx context.Context, providerID int64) (providers.CheckResult, error)
 	// Ping tells whether the whisper service answers.
 	Ping func(ctx context.Context, url string) error
-	Now  func() time.Time
+	// Areas lists the areas the tasks and facts use.
+	Areas func(ctx context.Context) ([]string, error)
+	Now   func() time.Time
 }
 
 type report struct{ issues []Issue }
@@ -57,7 +60,16 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 	}
 	r := &report{}
 	c.settings(ctx, r, srcs)
-	c.agents(ctx, r, agents, srcs)
+	reads := map[int64]bool{}
+	for _, s := range srcs {
+		if s.ProviderID != nil {
+			reads[*s.ProviderID] = true
+		}
+	}
+	c.agents(ctx, r, agents, reads)
+	if err := c.areas(ctx, r, agents, reads); err != nil {
+		return Report{}, err
+	}
 	c.sources(r, srcs)
 	c.outputs(r, outs)
 	out := Report{Issues: r.issues, CheckedAt: c.Now()}
@@ -135,11 +147,68 @@ func (c *Checker) settings(ctx context.Context, r *report, srcs []sources.Source
 	}
 }
 
+// areas reports the areas nobody's lane covers: one that open tasks or facts use but no agent that reads a source
+// owns, and an agent that reads sources but owns no area.
+func (c *Checker) areas(ctx context.Context, r *report, agents []providers.Provider, reads map[int64]bool) error {
+	owned := map[string]bool{}
+	for _, a := range agents {
+		if !reads[a.ID] {
+			continue
+		}
+		for _, area := range a.Areas {
+			owned[strings.ToLower(area)] = true
+		}
+		if len(a.Areas) == 0 {
+			r.add(AreaAgents, SeverityWarning, a.Name, "It has no areas, so what it suggests gets none and, of the tasks and facts you add by hand, it only sees those without an area.", "Edit the agent in Agents and give it the areas its sources talk about.", "/agents")
+		}
+	}
+	if c.Areas == nil {
+		return nil
+	}
+	used, err := c.Areas(ctx)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, area := range used {
+		key := strings.ToLower(strings.TrimSpace(area))
+		if key == "" || owned[key] || seen[key] {
+			continue
+		}
+		seen[key] = true
+		r.add(AreaAgents, SeverityWarning, area, "No agent owns this area, so no agent sees the tasks and facts you added by hand in it.", "Add it to an agent in Agents, or move those items to another area.", "/agents")
+	}
+	return nil
+}
+
+// HandMadeAreas lists the areas of the open tasks and the facts the owner added by hand, the ones a lane is chosen
+// for by area.
+func HandMadeAreas(db *sql.DB) func(context.Context) ([]string, error) {
+	return func(ctx context.Context) ([]string, error) {
+		rows, err := db.QueryContext(ctx, `
+			SELECT area FROM tasks WHERE source_id IS NULL AND area != '' AND status != 'done'
+			UNION SELECT area FROM memory_facts WHERE source_id IS NULL AND area != ''`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var area string
+			if err := rows.Scan(&area); err != nil {
+				return nil, err
+			}
+			out = append(out, area)
+		}
+		return out, rows.Err()
+	}
+}
+
 func local(host string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-func (c *Checker) agents(ctx context.Context, r *report, agents []providers.Provider, srcs []sources.Source) {
+func (c *Checker) agents(ctx context.Context, r *report, agents []providers.Provider, reads map[int64]bool) {
 	if len(agents) == 0 {
 		r.add(AreaAgents, SeverityError, "Agents", "There is no agent, so no source can be read.", "Add an agent: an OpenAI-compatible API such as OpenRouter, or the claude service.", "/agents")
 		return
@@ -168,16 +237,16 @@ func (c *Checker) agents(ctx context.Context, r *report, agents []providers.Prov
 				msg = "It has no API key and the service asks for one."
 			}
 			r.add(AreaAgents, SeverityError, a.Name, msg, "Edit the agent and paste a valid key.", "/agents")
+		case a.Kind == providers.KindClaudeCode && res.Status == http.StatusServiceUnavailable:
+			msg := "Claude Code did not accept its token."
+			if !a.HasAPIKey {
+				msg = "It has no Claude Code token."
+			}
+			r.add(AreaAgents, SeverityError, a.Name, msg, "Run claude setup-token on a computer signed in to your Claude account and paste the token in the agent.", "/agents")
 		case !res.OK:
 			r.add(AreaAgents, SeverityWarning, a.Name, fmt.Sprintf("It answered %d when tested.", res.Status), "Check its address and model in Agents.", "/agents")
 		}
-		used := false
-		for _, s := range srcs {
-			if s.ProviderID != nil && *s.ProviderID == a.ID {
-				used = true
-			}
-		}
-		if !used {
+		if !reads[a.ID] {
 			r.add(AreaAgents, SeverityInfo, a.Name, "No source uses this agent.", "Route a source to it in Sources or Flow, or delete it.", "/agents")
 		}
 	}
@@ -185,7 +254,7 @@ func (c *Checker) agents(ctx context.Context, r *report, agents []providers.Prov
 
 func reachFix(a providers.Provider) string {
 	if a.Kind == providers.KindClaudeCode {
-		return "Start the claude service (docker compose up -d claude) and check CLAUDE_CODE_OAUTH_TOKEN. In development it is not reachable from outside compose."
+		return "Start the claude service (docker compose up -d claude). In development it is not reachable from outside compose."
 	}
 	return "Check the agent's address and your connection."
 }

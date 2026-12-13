@@ -358,14 +358,16 @@ export function useStats(days: number) {
   return useQuery({ queryKey: keys.stats(days), queryFn: ({ signal }) => api.stats(days, signal), placeholderData: (prev) => prev })
 }
 
-// useAreas gathers every area already used by tasks, facts and sources so they can be reused.
+// useAreas gathers every area agents own or tasks and facts already use, so they can be reused.
 export function useAreas() {
   const tasks = useTasks()
   const facts = useFacts()
-  const sources = useSources()
+  const providers = useProviders()
   return useMemo(
-    () => [...new Set([...(tasks.data ?? []), ...(facts.data ?? []), ...(sources.data ?? [])].map((x) => x.area).filter(Boolean))],
-    [tasks.data, facts.data, sources.data],
+    () => [
+      ...new Set([...(providers.data ?? []).flatMap((p) => p.areas), ...[...(tasks.data ?? []), ...(facts.data ?? [])].map((x) => x.area)].filter(Boolean)),
+    ],
+    [tasks.data, facts.data, providers.data],
   )
 }
 

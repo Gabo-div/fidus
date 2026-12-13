@@ -97,7 +97,16 @@ describe('MemoryPage merges', () => {
 })
 
 describe('ModesPage', () => {
-  const claude: Provider = { id: 1, name: 'Claude', kind: 'claude_code', base_url: 'http://claude:8080', model: 'haiku', has_api_key: false, ...stamp }
+  const claude: Provider = {
+    id: 1,
+    name: 'Claude',
+    kind: 'claude_code',
+    base_url: 'http://claude:8080',
+    model: 'haiku',
+    has_api_key: false,
+    areas: [],
+    ...stamp,
+  }
   const support: Mode = { id: 1, name: 'Support rotation', instructions: 'HPC tickets come first.', active: false, provider_id: 1, ...stamp }
 
   it('switches a mode on', async () => {

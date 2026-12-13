@@ -8,6 +8,7 @@ import { PageHeader } from '@/components/layout/PageHeader'
 import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import { Empty, Skeleton } from '@/components/ui/Empty'
+import { AreaTag } from '@/components/ui/Tag'
 import { useToast } from '@/components/ui/toast-context'
 import { AGENT_PRESETS, agentBrand, type AgentPreset } from '@/lib/agents'
 
@@ -52,7 +53,7 @@ function CheckButton({ id }: { id: number }) {
 function NewAgentDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (p: Provider) => void }) {
   const create = useCreateProvider()
   const toast = useToast()
-  const [values, setValues] = useState<AgentValues>({ preset: 'openai', name: '', model: '', baseURL: AGENT_PRESETS.openai.baseURL, key: '' })
+  const [values, setValues] = useState<AgentValues>({ preset: 'openai', name: '', model: '', baseURL: AGENT_PRESETS.openai.baseURL, key: '', areas: [] })
 
   function pick(preset: AgentPreset) {
     setValues((v) => ({
@@ -71,6 +72,7 @@ function NewAgentDialog({ onClose, onCreated }: { onClose: () => void; onCreated
         kind: AGENT_PRESETS[values.preset].kind,
         base_url: values.baseURL.trim(),
         model: values.model.trim(),
+        ...(values.areas.length > 0 && { areas: values.areas }),
         ...(values.key && { api_key: values.key }),
       },
       {
@@ -121,7 +123,14 @@ function AgentSheet({ agent, onClose }: { agent: Provider; onClose: () => void }
   const remove = useDeleteProvider()
   const sources = useSources()
   const toast = useToast()
-  const [values, setValues] = useState<AgentValues>({ preset: presetOf(agent), name: agent.name, model: agent.model, baseURL: agent.base_url, key: '' })
+  const [values, setValues] = useState<AgentValues>({
+    preset: presetOf(agent),
+    name: agent.name,
+    model: agent.model,
+    baseURL: agent.base_url,
+    key: '',
+    areas: agent.areas,
+  })
   const reading = (sources.data ?? []).filter((s) => s.provider_id === agent.id)
 
   function submit(e: FormEvent) {
@@ -129,7 +138,13 @@ function AgentSheet({ agent, onClose }: { agent: Provider; onClose: () => void }
     update.mutate(
       {
         id: agent.id,
-        body: { name: values.name.trim(), model: values.model.trim(), base_url: values.baseURL.trim(), ...(values.key && { api_key: values.key }) },
+        body: {
+          name: values.name.trim(),
+          model: values.model.trim(),
+          base_url: values.baseURL.trim(),
+          areas: values.areas,
+          ...(values.key && { api_key: values.key }),
+        },
       },
       {
         onSuccess: () => {
@@ -255,11 +270,17 @@ export default function AgentsPage() {
                   <dd className="font-mono text-[12.5px] text-ink-2">{p.model}</dd>
                   <dt className="text-muted">Address</dt>
                   <dd className="font-mono text-[12.5px] break-all text-ink-2">{p.base_url}</dd>
+                  <dt className="text-muted">Areas</dt>
+                  <dd className="flex flex-wrap gap-1">
+                    {p.areas.length ? (
+                      p.areas.map((a) => <AreaTag key={a} area={a} />)
+                    ) : (
+                      <span className="text-muted">None, so it sees nothing you add by hand</span>
+                    )}
+                  </dd>
                   <dt className="text-muted">Key</dt>
                   <dd className="flex items-center gap-1.5 text-ink-2">
-                    {p.kind === 'claude_code' ? (
-                      <span className="text-muted">Not needed</span>
-                    ) : p.has_api_key ? (
+                    {p.has_api_key ? (
                       <>
                         <Lock aria-hidden className="size-3" />
                         <span className="font-mono tracking-widest">••••••••</span> encrypted

@@ -174,3 +174,32 @@ test('GET /models lists the models Claude Code accepts, with the default', async
     assert.ok(body.data.every((m) => m.name))
   })
 })
+
+test('POST /run and GET /health hand Claude Code the token of the request, for that run only', async () => {
+  const { bin } = fakeClaude(`
+const token = process.env.CLAUDE_CODE_OAUTH_TOKEN || '';
+if (process.argv[2] === 'auth') {
+  console.log(JSON.stringify({ loggedIn: token === 'sk-ant-oat-good' }));
+} else {
+  process.stdin.resume();
+  process.stdin.on('end', () => console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, structured_output: { token } })));
+}`)
+  const previous = process.env.CLAUDE_CODE_OAUTH_TOKEN
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = 'sk-ant-oat-from-env'
+  try {
+    await withServer({ bin }, async (url) => {
+      const withToken = await fetch(url + '/run', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer sk-ant-oat-good' },
+        body: JSON.stringify({ system: 's', prompt: 'x' }),
+      })
+      assert.deepEqual((await withToken.json()).output, { token: 'sk-ant-oat-good' })
+      const health = (token) => fetch(url + '/health', { headers: { authorization: `Bearer ${token}` } })
+      assert.equal((await health('sk-ant-oat-good')).status, 200)
+      assert.equal((await health('sk-ant-oat-bad')).status, 503)
+    })
+  } finally {
+    if (previous === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN
+    else process.env.CLAUDE_CODE_OAUTH_TOKEN = previous
+  }
+})

@@ -14,10 +14,32 @@ export const STATUS_LABELS: Record<Status, string> = {
   done: 'Done',
 }
 
-export function groupByStatus(tasks: Task[]): Record<Status, Task[]> {
+export type Sort = 'manual' | 'due' | 'priority' | 'newest'
+
+const PRIORITY_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 }
+const time = (iso?: string | null) => (iso ? new Date(iso).getTime() : Infinity)
+
+// compare orders a column: by hand (position), by the nearest due date, by priority, or newest first; ties keep the manual order.
+function compare(sort: Sort) {
+  return (a: Task, b: Task) => {
+    const manual = a.position - b.position
+    switch (sort) {
+      case 'due':
+        return time(a.due) - time(b.due) || manual
+      case 'priority':
+        return (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3) || manual
+      case 'newest':
+        return time(b.created_at) - time(a.created_at) || manual
+      default:
+        return manual
+    }
+  }
+}
+
+export function groupByStatus(tasks: Task[], sort: Sort = 'manual'): Record<Status, Task[]> {
   const grouped = Object.fromEntries(STATUSES.map((s) => [s, [] as Task[]])) as Record<Status, Task[]>
   for (const task of tasks) grouped[task.status].push(task)
-  for (const column of Object.values(grouped)) column.sort((a, b) => a.position - b.position)
+  for (const column of Object.values(grouped)) column.sort(compare(sort))
   return grouped
 }
 
@@ -25,6 +47,18 @@ export function afterId(ids: number[], id: number): number | null {
   const index = ids.indexOf(id)
   if (index === -1) throw new Error(`task ${id} is not in the column`)
   return index === 0 ? null : ids[index - 1]
+}
+
+// dropPosition mirrors the server: right after `after` in the whole column, counting the tasks a filter hides.
+export function dropPosition(tasks: Task[], status: Status, id: number, after: number | null): number {
+  const positions = tasks
+    .filter((t) => t.status === status && t.id !== id)
+    .map((t) => t.position)
+    .sort((a, b) => a - b)
+  if (after === null) return positions.length ? positions[0] - 1 : 1
+  const prev = tasks.find((t) => t.id === after)!.position
+  const next = positions.find((p) => p > prev)
+  return next === undefined ? prev + 1 : (prev + next) / 2
 }
 
 // Column colors follow Notion: a tinted column, a darker card and a colored label per status.

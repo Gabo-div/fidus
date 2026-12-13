@@ -47,7 +47,7 @@ func (h *handlers) createProvider(c *gin.Context) {
 		return
 	}
 	p, err := h.d.Providers.Create(c.Request.Context(), providers.New{
-		Name: req.Name, Kind: req.Kind, BaseURL: req.BaseURL, Model: req.Model, APIKey: req.APIKey,
+		Name: req.Name, Kind: req.Kind, BaseURL: req.BaseURL, Model: req.Model, APIKey: req.APIKey, Areas: req.Areas,
 	})
 	if err != nil {
 		internal(c, err)
@@ -67,7 +67,7 @@ func (h *handlers) updateProvider(c *gin.Context) {
 		return
 	}
 	p, err := h.d.Providers.Update(c.Request.Context(), id, providers.Patch{
-		Name: req.Name, BaseURL: req.BaseURL, Model: req.Model, APIKey: req.APIKey, ClearAPIKey: req.ClearAPIKey,
+		Name: req.Name, BaseURL: req.BaseURL, Model: req.Model, APIKey: req.APIKey, ClearAPIKey: req.ClearAPIKey, Areas: req.Areas,
 	})
 	if err != nil {
 		providerFailed(c, err)
@@ -121,7 +121,7 @@ func (h *handlers) createSource(c *gin.Context) {
 		return
 	}
 	s, err := h.d.Sources.Create(c.Request.Context(), sources.New{
-		Name: req.Name, Kind: req.Kind, Enabled: req.Enabled, ProviderID: req.ProviderID, Area: req.Area, SyncMinutes: req.SyncMinutes, Instructions: req.Instructions,
+		Name: req.Name, Kind: req.Kind, Enabled: req.Enabled, ProviderID: req.ProviderID, SyncMinutes: req.SyncMinutes, Instructions: req.Instructions,
 	})
 	if err != nil {
 		sourceFailed(c, err)
@@ -141,7 +141,7 @@ func (h *handlers) updateSource(c *gin.Context) {
 		return
 	}
 	s, err := h.d.Sources.Update(c.Request.Context(), id, sources.Patch{
-		Name: req.Name, Enabled: req.Enabled, ProviderID: req.ProviderID, ClearProvider: req.ClearProvider, Area: req.Area,
+		Name: req.Name, Enabled: req.Enabled, ProviderID: req.ProviderID, ClearProvider: req.ClearProvider,
 		SyncMinutes: req.SyncMinutes, ClearSyncMinutes: req.ClearSyncMinutes, Instructions: req.Instructions,
 	})
 	if err != nil {

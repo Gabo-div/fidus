@@ -1,7 +1,9 @@
 package db
 
 import (
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -92,5 +94,61 @@ func TestRebuildingTablesKeepsTheRowsThatReferenceThem(t *testing.T) {
 	conn.QueryRow(`SELECT COUNT(*) FROM task_context`).Scan(&contexts)
 	if contexts != 0 {
 		t.Fatal("the rebuilt tasks table lost its cascade")
+	}
+}
+
+func TestSourceAreasMoveToTheirAgents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	conn, err := openAt(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO ai_providers (id, name, kind, base_url, model, created_at, updated_at) VALUES (1, 'Claude', 'claude_code', 'http://claude:8080', 'haiku', 0, 0)`,
+		`INSERT INTO ai_providers (id, name, kind, base_url, model, created_at, updated_at) VALUES (2, 'DeepSeek', 'openai', 'https://x/v1', 'm', 0, 0)`,
+		`INSERT INTO sources (name, kind, enabled, provider_id, area, created_at, updated_at) VALUES ('Hyros', 'gmail', 1, 1, 'Work', 0, 0)`,
+		`INSERT INTO sources (name, kind, enabled, provider_id, area, created_at, updated_at) VALUES ('Ensolvers', 'gmail', 1, 1, 'Work', 0, 0)`,
+		`INSERT INTO sources (name, kind, enabled, provider_id, area, created_at, updated_at) VALUES ('WhatsApp', 'whatsapp', 1, 2, '', 0, 0)`,
+		`INSERT INTO sources (name, kind, enabled, provider_id, area, created_at, updated_at) VALUES ('Spare', 'gmail', 0, NULL, 'Spare', 0, 0)`,
+	} {
+		if _, err := conn.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn.Close()
+
+	conn, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	rows, err := conn.Query(`SELECT provider_id, area FROM agent_areas ORDER BY provider_id, area`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var id int
+		var area string
+		rows.Scan(&id, &area)
+		got = append(got, fmt.Sprintf("%d:%s", id, area))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "1:Work" {
+		t.Fatalf("agent areas %v", got)
+	}
+	if _, err := conn.Exec(`SELECT area FROM sources`); err == nil {
+		t.Fatal("sources still have an area")
+	}
+	if _, err := conn.Exec(`DELETE FROM sources; DELETE FROM ai_providers WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	conn.QueryRow(`SELECT COUNT(*) FROM agent_areas`).Scan(&left)
+	if left != 0 {
+		t.Fatal("deleting an agent kept its areas")
 	}
 }

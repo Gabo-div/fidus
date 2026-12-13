@@ -229,7 +229,7 @@ func newClients() ingest.ClientFor {
 	client := &http.Client{Timeout: 10 * time.Minute}
 	return func(prov providers.Provider, key string) agents.Client {
 		if prov.Kind == providers.KindClaudeCode {
-			return agents.ClaudeCode{BaseURL: prov.BaseURL, Model: prov.Model, HTTP: client}
+			return agents.ClaudeCode{BaseURL: prov.BaseURL, Model: prov.Model, Key: key, HTTP: client}
 		}
 		return agents.OpenAI{BaseURL: prov.BaseURL, Model: prov.Model, Key: key, HTTP: client}
 	}
@@ -296,10 +296,10 @@ func newOutputs(cfg config.Config, s *outputs.Store, box *secretbox.Box, t *task
 	})
 }
 
-func newHealth(cfg config.Config, s *sources.Store, p *providers.Store, checker *providers.Checker, out *outputs.Service, now func() time.Time) *health.Checker {
+func newHealth(cfg config.Config, conn *sql.DB, s *sources.Store, p *providers.Store, checker *providers.Checker, out *outputs.Service, now func() time.Time) *health.Checker {
 	return &health.Checker{
 		Config: cfg, Sources: s, Providers: p, Outputs: out.List, Reach: checker.Check,
-		Ping: health.PingHTTP(&http.Client{}), Now: now,
+		Ping: health.PingHTTP(&http.Client{}), Areas: health.HandMadeAreas(conn), Now: now,
 	}
 }
 

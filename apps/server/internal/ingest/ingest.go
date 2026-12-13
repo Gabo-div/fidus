@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
@@ -131,7 +133,7 @@ func (p *Pipeline) Ingest(ctx context.Context, sourceID int64, msgs []Message) (
 	client := p.client(provider, key)
 	for start := 0; start < len(fresh); start += BatchSize {
 		batch := fresh[start:min(start+BatchSize, len(fresh))]
-		made, err := p.process(ctx, src, client, batch)
+		made, err := p.process(ctx, src, provider, client, batch)
 		res.Tasks += made.Tasks
 		res.Updates += made.Updates
 		res.Facts += made.Facts
@@ -197,27 +199,17 @@ func (p *Pipeline) unread(ctx context.Context, src sources.Source, msgs []Messag
 	return out, nil
 }
 
-// lane decides which existing tasks and facts an agent may see: items from sources routed to the same agent,
-// and items the owner made by hand unless their area belongs only to sources of other agents.
-func (p *Pipeline) lane(ctx context.Context, src sources.Source) (func(sourceID *int64, area string) bool, error) {
+// lane decides which existing tasks and facts an agent may see: items from sources routed to it, and items the
+// owner made by hand in one of its areas or with no area. A hand-made item in an area no agent owns reaches no agent.
+func (p *Pipeline) lane(ctx context.Context, src sources.Source, areas []string) (func(sourceID *int64, area string) bool, error) {
 	list, err := p.sources.List(ctx)
 	if err != nil {
 		return nil, err
 	}
 	agentOf := map[int64]int64{}
-	mine, others := map[string]bool{}, map[string]bool{}
 	for _, s := range list {
-		if s.ProviderID == nil {
-			continue
-		}
-		agentOf[s.ID] = *s.ProviderID
-		if s.Area == "" {
-			continue
-		}
-		if *s.ProviderID == *src.ProviderID {
-			mine[s.Area] = true
-		} else {
-			others[s.Area] = true
+		if s.ProviderID != nil {
+			agentOf[s.ID] = *s.ProviderID
 		}
 	}
 	return func(sourceID *int64, area string) bool {
@@ -225,12 +217,44 @@ func (p *Pipeline) lane(ctx context.Context, src sources.Source) (func(sourceID 
 			agent, ok := agentOf[*sourceID]
 			return ok && agent == *src.ProviderID
 		}
-		return mine[area] || !others[area]
+		area = strings.TrimSpace(area)
+		return area == "" || slices.ContainsFunc(areas, func(a string) bool { return strings.EqualFold(a, area) })
 	}, nil
 }
 
-func (p *Pipeline) context(ctx context.Context, src sources.Source) (open []agents.OpenTask, known map[string]bool, confirmed []string, err error) {
-	visible, err := p.lane(ctx, src)
+// pickArea maps the area an agent wrote to one of its own: the same name in any case, the only one it abbreviates
+// (at least 3 letters), or the only one it starts with as a whole word. An agent with a single area always uses it;
+// otherwise an unknown area is left empty.
+func pickArea(written string, areas []string) string {
+	written = strings.TrimSpace(written)
+	var close []string
+	for _, a := range areas {
+		if strings.EqualFold(a, written) {
+			return a
+		}
+		w, l := strings.ToLower(written), strings.ToLower(a)
+		abbreviates := utf8.RuneCountInString(w) >= 3 && strings.HasPrefix(l, w)
+		rest, startsWith := strings.CutPrefix(w, l)
+		if abbreviates || (startsWith && !unicode.IsLetter(firstRune(rest)) && !unicode.IsDigit(firstRune(rest))) {
+			close = append(close, a)
+		}
+	}
+	switch {
+	case len(close) == 1:
+		return close[0]
+	case len(areas) == 1:
+		return areas[0]
+	}
+	return ""
+}
+
+func firstRune(s string) rune {
+	r, _ := utf8.DecodeRuneInString(s)
+	return r
+}
+
+func (p *Pipeline) context(ctx context.Context, src sources.Source, areas []string) (open []agents.OpenTask, known map[string]bool, confirmed []string, err error) {
+	visible, err := p.lane(ctx, src, areas)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -314,13 +338,13 @@ func (p *Pipeline) read(ctx context.Context, client agents.Client, batch []Messa
 	return out
 }
 
-func (p *Pipeline) process(ctx context.Context, src sources.Source, client agents.Client, batch []Message) (Result, error) {
+func (p *Pipeline) process(ctx context.Context, src sources.Source, agent providers.Provider, client agents.Client, batch []Message) (Result, error) {
 	batch = p.read(ctx, client, batch)
-	open, known, confirmed, err := p.context(ctx, src)
+	open, known, confirmed, err := p.context(ctx, src, agent.Areas)
 	if err != nil {
 		return Result{}, err
 	}
-	req := agents.Request{Today: p.now(), Instructions: src.Instructions, Source: src.Name, Area: src.Area, Facts: confirmed, OpenTasks: open}
+	req := agents.Request{Today: p.now(), Instructions: src.Instructions, Source: src.Name, Areas: agent.Areas, Facts: confirmed, OpenTasks: open}
 	if p.modes != nil {
 		if req.Modes, err = p.modes.Active(ctx, *src.ProviderID); err != nil {
 			return Result{}, err
@@ -345,7 +369,7 @@ func (p *Pipeline) process(ctx context.Context, src sources.Source, client agent
 		if res.Tasks == MaxTasks {
 			break
 		}
-		n, ok := guardTask(t, src, batch, titles)
+		n, ok := guardTask(t, src, agent.Areas, batch, titles)
 		if !ok {
 			continue
 		}
@@ -380,11 +404,7 @@ func (p *Pipeline) process(ctx context.Context, src sources.Source, client agent
 		if text == "" || utf8.RuneCountInString(text) > 500 || known[strings.ToLower(text)] || len(evidence(f.Evidence, len(batch))) == 0 {
 			continue
 		}
-		area := clip(f.Area, 100)
-		if area == "" {
-			area = src.Area
-		}
-		if _, err := p.memory.Create(ctx, memory.New{Text: text, Area: area, Status: memory.StatusProposed, Source: src.Name, SourceID: &src.ID}); err != nil {
+		if _, err := p.memory.Create(ctx, memory.New{Text: text, Area: pickArea(f.Area, agent.Areas), Status: memory.StatusProposed, Source: src.Name, SourceID: &src.ID}); err != nil {
 			return res, err
 		}
 		known[strings.ToLower(text)] = true
@@ -419,7 +439,7 @@ func parseDue(s string) *time.Time {
 }
 
 // guardTask keeps a suggestion only if it is a new, well-formed task backed by messages from this batch.
-func guardTask(t agents.Task, src sources.Source, batch []Message, titles map[string]bool) (tasks.New, bool) {
+func guardTask(t agents.Task, src sources.Source, areas []string, batch []Message, titles map[string]bool) (tasks.New, bool) {
 	title := strings.TrimSpace(t.Title)
 	ev := evidence(t.Evidence, len(batch))
 	if title == "" || utf8.RuneCountInString(title) > 200 || titles[strings.ToLower(title)] || len(ev) == 0 {
@@ -429,11 +449,7 @@ func guardTask(t agents.Task, src sources.Source, batch []Message, titles map[st
 	if priority != "low" && priority != "medium" && priority != "high" {
 		priority = ""
 	}
-	area := clip(t.Area, 100)
-	if area == "" {
-		area = src.Area
-	}
-	n := tasks.New{Title: title, Notes: clip(keepLinks(t.Notes, batch), 2000), Status: tasks.StatusReview, Area: area, Priority: priority, Due: parseDue(t.Due), SourceID: &src.ID}
+	n := tasks.New{Title: title, Notes: clip(keepLinks(t.Notes, batch), 2000), Status: tasks.StatusReview, Area: pickArea(t.Area, areas), Priority: priority, Due: parseDue(t.Due), SourceID: &src.ID}
 	n.Context = contextOf(batch, ev)
 	return n, true
 }

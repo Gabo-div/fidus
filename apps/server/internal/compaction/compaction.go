@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -43,14 +44,14 @@ func New(db *sql.DB, s *sources.Store, m *memory.Store, p *providers.Store, clie
 }
 
 // owners maps each fact to the agent that may compact it: the agent of its source, or for a fact the owner
-// wrote, the agent whose sources use its area (the first agent when no source uses it).
+// wrote, the first agent that owns its area, or the first agent at all when it has no area. A hand-made fact in an
+// area no agent owns is compacted by none (0).
 func (c *Compactor) owners(ctx context.Context) (func(memory.Fact) int64, []int64, error) {
 	list, err := c.sources.List(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	agentOf := map[int64]int64{}
-	areaOf := map[string]int64{}
 	var order []int64
 	for _, s := range list {
 		if s.ProviderID == nil {
@@ -58,38 +59,39 @@ func (c *Compactor) owners(ctx context.Context) (func(memory.Fact) int64, []int6
 		}
 		p := *s.ProviderID
 		agentOf[s.ID] = p
-		if _, ok := areaOf[s.Area]; !ok && s.Area != "" {
-			areaOf[s.Area] = p
-		}
-		if !contains(order, p) {
+		if !slices.Contains(order, p) {
 			order = append(order, p)
 		}
 	}
 	if len(order) == 0 {
 		return nil, nil, nil
 	}
-	first := order[0]
-	for _, p := range order {
-		first = min(first, p)
+	all, err := c.providers.List(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	areaOf := map[string]int64{}
+	for _, p := range all {
+		if !slices.Contains(order, p.ID) {
+			continue
+		}
+		for _, a := range p.Areas {
+			key := strings.ToLower(a)
+			if owner, ok := areaOf[key]; !ok || p.ID < owner {
+				areaOf[key] = p.ID
+			}
+		}
 	}
 	return func(f memory.Fact) int64 {
 		if f.SourceID != nil {
 			return agentOf[*f.SourceID]
 		}
-		if p, ok := areaOf[f.Area]; ok {
-			return p
+		area := strings.ToLower(strings.TrimSpace(f.Area))
+		if area == "" {
+			return slices.Min(order)
 		}
-		return first
+		return areaOf[area]
 	}, order, nil
-}
-
-func contains(list []int64, v int64) bool {
-	for _, x := range list {
-		if x == v {
-			return true
-		}
-	}
-	return false
 }
 
 func (c *Compactor) Run(ctx context.Context) error {

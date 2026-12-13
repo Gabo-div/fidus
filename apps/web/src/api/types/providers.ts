@@ -27,6 +27,10 @@ export interface Provider {
   base_url: string
   model: string
   has_api_key: boolean
+  /**
+   * Areas are the ones this agent picks from, and the hand-made tasks and facts it is shown.
+   */
+  areas: string[]
   created_at: string
   updated_at: string
 }

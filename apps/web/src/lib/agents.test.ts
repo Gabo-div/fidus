@@ -9,6 +9,7 @@ const p = (over: Partial<Provider>): Provider => ({
   base_url: 'https://api.example.com/v1',
   model: 'm',
   has_api_key: false,
+  areas: [],
   created_at: '',
   updated_at: '',
   ...over,
