@@ -1,8 +1,53 @@
-# Fidus
+<p align="center">
+  <img src="docs/cover.svg" alt="Fidus: reads your messages, suggests what to do, never sends a thing" width="100%">
+</p>
 
-A self-hosted personal assistant that reads your WhatsApp, Telegram and Gmail, turns what matters into tasks and memory facts for you to review, and reports to you through your own Telegram bot. It only reads: it never sends, deletes or marks anything as read in your accounts.
+<p align="center">
+  <b>A self-hosted personal assistant</b> that reads your chats, email and work tools, turns what matters into tasks and memory facts, and waits for you to review them.<br>
+  It only reads: it never sends, deletes or marks anything as read in your accounts.
+</p>
+
+<p align="center">
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#sources">Sources</a> ·
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#running-it-with-docker-compose">Run it</a> ·
+  <a href="#developing-fidus">Develop</a>
+</p>
 
 Everything runs in Docker on your own machine: one Go service with its web app, a local `whisper` service for voice notes, and a runner for Claude Code. The only data that leaves it goes to the model providers you configure as agents (for example OpenRouter for personal sources and Claude for work ones).
+
+## How it works
+
+```mermaid
+flowchart LR
+    S["Sources<br/>chats, email, work tools, any API"] -->|read only| I["Ingest<br/>filters chats, drops repeats,<br/>reads pictures, voice and PDFs"]
+    I -->|"fenced as untrusted"| A["Agents<br/>each source routed to its own"]
+    A -->|suggestions| G{"Guards"}
+    G -->|pass| R["To review<br/>tasks, updates, facts"]
+    G -->|drop| X["Discarded"]
+    R --> Y(("You"))
+    Y -->|accept| B["Board and memory"]
+    B --> O["Your Telegram bot<br/>summaries and reminders"]
+```
+
+Nothing an agent writes is trusted: every suggestion passes the guards and stays *To review* or *proposed* until you act. Another person can never close, postpone, rename or reassign a task.
+
+## Sources
+
+| Source | What it reads | How it connects |
+|---|---|---|
+| **WhatsApp** | Your chats and groups | Linked device, QR code |
+| **Telegram** | Your chats, groups and channels | Your account: phone and code, or a QR code, then the 2FA password |
+| **Gmail** | Inbox without Promotions and Social, plus Sent | Google sign-in, `gmail.readonly` only |
+| **GitHub** | Notifications: issues, pull requests, reviews | Classic token |
+| **Jira** | Issues you are assigned, report or watch | API token |
+| **Bitbucket** | Pull requests you wrote or review | Scoped API token |
+| **Slack** | Your DMs, groups and channels | User token of an app made from the manifest Fidus shows |
+| **Discord** | The channels your own bot can see | Bot token |
+| **API or feed** | RSS, Atom, JSON Feed, or any request you write | Any method, headers and body; a JavaScript transform runs isolated; a Test button shows the answer and its time |
+
+Each source has its own agent, read interval, chat filter and instructions. Areas belong to agents: each agent files suggestions under its own areas and only sees the hand-made tasks and facts in them or with no area.
 
 ## What it does
 
@@ -14,11 +59,12 @@ Everything runs in Docker on your own machine: one Go service with its web app, 
   - a strict Content-Security-Policy;
   - secrets at rest are encrypted with `ASSISTANT_SECRET_KEY`;
   - the container is distroless, read-only, non-root and has no capabilities.
-- **Sources and agents:** Gmail (inbox without Promotions and Social, plus Sent), WhatsApp (linked device, QR), Telegram (your account, channels included; sign in with the phone and the code, or with a QR code scanned from a signed-in Telegram app when the code does not arrive), GitHub (notifications, with a classic token), Jira (issues that involve you, with an API token), Bitbucket (pull requests you wrote or review, with a scoped API token), Slack (your conversations, with the user token of an app made from the manifest Fidus shows), Discord (the channels your own bot can see) and any API or feed (a request you write in full, with any method, headers and body; RSS, Atom and JSON Feed are read as they are, anything else through a JavaScript script that runs isolated, and a Test button shows the answer, its time and what would be read) are set up in the app, each with its own agent, read interval, chat filter and instructions. Areas belong to agents: each agent files suggestions under its own areas and only sees the hand-made tasks and facts in them or with no area.
+- **Agents and their prompts:** any OpenAI-compatible API (OpenRouter, Ollama…) or Claude Code through the `claude` service. Each agent can carry its own instructions, or its own system prompt and context template built from placeholders.
 - **What the agents read:** replies come with the message they answer. Pictures are described by the source's own agent, voice notes are transcribed by the local `whisper` service, and PDFs (from chats and Gmail attachments) are read as text. All of it is as untrusted as the messages.
 - **Updates and Probably done:** news about an open task is added to it as a note with the messages behind it. When the messages show a task was finished (you said so, or a real notification such as a merged pull request), it moves to *Probably done*; only you move it to Done, or back with *Not yet*. Agents never change a task's title, date or status otherwise.
 - **Modes:** situations you switch on and off (a support rotation, exam week, a trip). While one is on, its text goes to every agent, or only to the agent you chose. Switch them in the app or with `/modes` in your bot.
 - **Memory compaction:** once a day, when an agent's confirmed facts pass 6,000 characters, it proposes merging facts that repeat each other. A merge must keep every number and quoted name; confirming it replaces the originals.
+- **Alerts:** with the app open, new proposals show a notice and, if you turn them on, a desktop notification; the tab title counts what waits for you.
 - **Outputs:** your own Telegram bot gets the scheduled summary, alerts when a source breaks, reminders two hours before a deadline and each new proposal with Accept/Discard buttons. It answers `/status`, `/run`, `/allow`, `/modes` and `/help`, and asks Done/Not yet for tasks that are probably done.
 
 ## Running it with Docker Compose
