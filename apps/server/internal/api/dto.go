@@ -83,6 +83,10 @@ type CreateProviderRequest struct {
 	Model   string         `json:"model" binding:"required,max=200"`
 	APIKey  string         `json:"api_key,omitempty" binding:"max=4096"`
 	Areas   []string       `json:"areas,omitempty" binding:"omitempty,max=50,dive,max=100"`
+
+	Instructions    string `json:"instructions,omitempty" binding:"max=4000"`
+	SystemPrompt    string `json:"system_prompt,omitempty" binding:"max=20000"`
+	ContextTemplate string `json:"context_template,omitempty" binding:"max=20000"`
 }
 
 // ModelsRequest lists the models of an agent being set up; ProviderID lets an unchanged agent reuse its saved key.
@@ -100,6 +104,24 @@ type UpdateProviderRequest struct {
 	APIKey      *string   `json:"api_key,omitempty" binding:"omitempty,max=4096"`
 	ClearAPIKey bool      `json:"clear_api_key,omitempty"`
 	Areas       *[]string `json:"areas,omitempty" binding:"omitempty,max=50,dive,max=100"`
+
+	// An empty system_prompt or context_template restores the default.
+	Instructions    *string `json:"instructions,omitempty" binding:"omitempty,max=4000"`
+	SystemPrompt    *string `json:"system_prompt,omitempty" binding:"omitempty,max=20000"`
+	ContextTemplate *string `json:"context_template,omitempty" binding:"omitempty,max=20000"`
+}
+
+// PromptDefaults are what an agent's prompts start from, and the placeholders its templates may use.
+type PromptDefaults struct {
+	System       string              `json:"system"`
+	Context      string              `json:"context"`
+	AnswerFormat string              `json:"answer_format"`
+	Placeholders []PromptPlaceholder `json:"placeholders"`
+}
+
+type PromptPlaceholder struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
 type SourceList struct {

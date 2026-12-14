@@ -1,6 +1,7 @@
 import { Check, CircleAlert, Lock, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { ApiError, type CheckResult, type Provider } from '@/api/client'
+import { PromptsDialog } from '@/components/agents/PromptsDialog'
 import { useCheckProvider, useCreateProvider, useDeleteProvider, useProviders, useSources, useUpdateProvider } from '@/api/queries'
 import { AgentFields, PresetPicker, type AgentValues } from '@/components/agents/AgentForm'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
@@ -118,7 +119,7 @@ function NewAgentDialog({ onClose, onCreated }: { onClose: () => void; onCreated
   )
 }
 
-function AgentSheet({ agent, onClose }: { agent: Provider; onClose: () => void }) {
+function AgentSheet({ agent, onClose, onPrompts }: { agent: Provider; onClose: () => void; onPrompts: () => void }) {
   const update = useUpdateProvider()
   const remove = useDeleteProvider()
   const sources = useSources()
@@ -181,6 +182,17 @@ function AgentSheet({ agent, onClose }: { agent: Provider; onClose: () => void }
       }
     >
       <CheckButton id={agent.id} />
+      <section className="flex items-center justify-between gap-3 rounded-xl bg-surface px-3.5 py-3">
+        <span className="flex flex-col gap-0.5">
+          <span className="text-sm font-medium">Prompts</span>
+          <span className="text-[12.5px] text-muted">
+            {agent.system_prompt || agent.context_template ? 'Custom prompt' : agent.instructions ? 'Default prompt with your instructions' : 'Default prompt'}
+          </span>
+        </span>
+        <Button size="sm" onClick={onPrompts}>
+          Edit prompts
+        </Button>
+      </section>
       <form id="agent-sheet" onSubmit={submit} className="flex flex-col gap-[18px]">
         <AgentFields values={values} onChange={setValues} hasKey={agent.has_api_key} saved={{ id: agent.id, baseURL: agent.base_url }} />
       </form>
@@ -230,8 +242,10 @@ export default function AgentsPage() {
   const sources = useSources()
   const [adding, setAdding] = useState(false)
   const [open, setOpen] = useState<number | null>(null)
+  const [prompts, setPrompts] = useState<number | null>(null)
   const list = providers.data ?? []
   const current = list.find((p) => p.id === open)
+  const prompting = list.find((p) => p.id === prompts)
 
   return (
     <div className="flex flex-col gap-4 p-4 md:p-7">
@@ -324,7 +338,18 @@ export default function AgentsPage() {
           }}
         />
       )}
-      {current && <AgentSheet key={current.id} agent={current} onClose={() => setOpen(null)} />}
+      {current && (
+        <AgentSheet
+          key={current.id}
+          agent={current}
+          onClose={() => setOpen(null)}
+          onPrompts={() => {
+            setOpen(null)
+            setPrompts(current.id)
+          }}
+        />
+      )}
+      {prompting && <PromptsDialog key={prompting.id} agent={prompting} onClose={() => setPrompts(null)} />}
     </div>
   )
 }

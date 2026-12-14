@@ -31,6 +31,13 @@ export interface Provider {
    * Areas are the ones this agent picks from, and the hand-made tasks and facts it is shown.
    */
   areas: string[]
+  /**
+   * Instructions are added to every prompt of this agent. SystemPrompt and ContextTemplate replace the default
+   * templates when set; empty means the default.
+   */
+  instructions?: string
+  system_prompt?: string
+  context_template?: string
   created_at: string
   updated_at: string
 }

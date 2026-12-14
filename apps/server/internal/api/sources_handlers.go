@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/skip2/go-qrcode"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
@@ -52,8 +53,13 @@ func (h *handlers) createProvider(c *gin.Context) {
 		bindFailed(c, err)
 		return
 	}
+	if err := agents.CheckTemplates(req.SystemPrompt, req.ContextTemplate); err != nil {
+		fail(c, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 	p, err := h.d.Providers.Create(c.Request.Context(), providers.New{
 		Name: req.Name, Kind: req.Kind, BaseURL: req.BaseURL, Model: req.Model, APIKey: req.APIKey, Areas: req.Areas,
+		Instructions: req.Instructions, SystemPrompt: req.SystemPrompt, ContextTemplate: req.ContextTemplate,
 	})
 	if err != nil {
 		internal(c, err)
@@ -72,14 +78,41 @@ func (h *handlers) updateProvider(c *gin.Context) {
 		bindFailed(c, err)
 		return
 	}
+	if req.SystemPrompt != nil || req.ContextTemplate != nil {
+		current, err := h.d.Providers.Get(c.Request.Context(), id)
+		if err != nil {
+			providerFailed(c, err)
+			return
+		}
+		system, context := current.SystemPrompt, current.ContextTemplate
+		if req.SystemPrompt != nil {
+			system = *req.SystemPrompt
+		}
+		if req.ContextTemplate != nil {
+			context = *req.ContextTemplate
+		}
+		if err := agents.CheckTemplates(system, context); err != nil {
+			fail(c, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+	}
 	p, err := h.d.Providers.Update(c.Request.Context(), id, providers.Patch{
 		Name: req.Name, BaseURL: req.BaseURL, Model: req.Model, APIKey: req.APIKey, ClearAPIKey: req.ClearAPIKey, Areas: req.Areas,
+		Instructions: req.Instructions, SystemPrompt: req.SystemPrompt, ContextTemplate: req.ContextTemplate,
 	})
 	if err != nil {
 		providerFailed(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, p)
+}
+
+func (h *handlers) promptDefaults(c *gin.Context) {
+	res := PromptDefaults{System: agents.DefaultSystem, Context: agents.DefaultContext, AnswerFormat: agents.AnswerFormat}
+	for _, p := range agents.Placeholders {
+		res.Placeholders = append(res.Placeholders, PromptPlaceholder{Name: p.Name, Description: p.Description})
+	}
+	c.JSON(http.StatusOK, res)
 }
 
 func (h *handlers) deleteProvider(c *gin.Context) {

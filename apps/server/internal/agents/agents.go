@@ -54,6 +54,11 @@ type Request struct {
 	Facts     []string
 	OpenTasks []OpenTask
 	Messages  []Message
+	// AgentInstructions, SystemTemplate and ContextTemplate are the agent's own, set by the owner; empty templates
+	// mean the defaults.
+	AgentInstructions string
+	SystemTemplate    string
+	ContextTemplate   string
 }
 
 type Task struct {
@@ -129,7 +134,10 @@ Rules:
 - priority is one of "", "low", "medium", "high". due is an ISO 8601 date or date-time only when a deadline is stated or clearly implied, otherwise "".
 - area is one of the listed areas, the one the suggestion is about, whatever chat it came from; "" when none fits.
 - evidence lists the index of every message a suggestion comes from.
-- Answer with JSON only: {"tasks": [{"title", "notes", "area", "priority", "due", "evidence"}], "updates": [{"task", "note", "done", "evidence"}], "facts": [{"text", "area", "evidence"}]}.`
+` + AnswerFormat
+
+// AnswerFormat ends every system prompt, the owner's too, so the answer can always be read.
+const AnswerFormat = `- Answer with JSON only: {"tasks": [{"title", "notes", "area", "priority", "due", "evidence"}], "updates": [{"task", "note", "done", "evidence"}], "facts": [{"text", "area", "evidence"}]}.`
 
 func object(props map[string]any, required ...string) map[string]any {
 	return map[string]any{"type": "object", "properties": props, "required": required}
@@ -181,35 +189,57 @@ func openTasks(tasks []OpenTask) []string {
 	return out
 }
 
-// Prompt lays out the context and the fenced messages; a message cannot close or forge a fence.
+// Prompt lays out the context and the fenced messages through the agent's context template; a message cannot close
+// or forge a fence.
 func Prompt(r Request) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Today is %s. Source: %s.\n", r.Today.Format("Monday 2006-01-02 15:04 MST"), fence.Replace(r.Source))
+	tmpl := r.ContextTemplate
+	if tmpl == "" {
+		tmpl = DefaultContext
+	}
+	return render(tmpl, r)
+}
+
+// SystemFor is the agent's system prompt with the answer format the reader needs at its end.
+func SystemFor(r Request) string {
+	if r.SystemTemplate == "" {
+		return System
+	}
+	return strings.TrimRight(render(r.SystemTemplate, r), "\n") + "\n" + AnswerFormat
+}
+
+func (r Request) areas() string {
 	if len(r.Areas) == 0 {
-		b.WriteString("There are no areas: leave area empty.\n")
-	} else {
-		quoted := make([]string, len(r.Areas))
-		for i, a := range r.Areas {
-			quoted[i] = strconv.Quote(fence.Replace(a))
-		}
-		fmt.Fprintf(&b, "Areas to choose from: %s.\n", strings.Join(quoted, ", "))
+		return "There are no areas: leave area empty.\n"
 	}
-	if r.Instructions != "" {
-		fmt.Fprintf(&b, "\nInstructions from the person for this source:\n%s\n", fence.Replace(r.Instructions))
+	quoted := make([]string, len(r.Areas))
+	for i, a := range r.Areas {
+		quoted[i] = strconv.Quote(fence.Replace(a))
 	}
-	if len(r.Modes) > 0 {
-		b.WriteString("\nWhat the person says about their current situation:\n")
-		for _, m := range r.Modes {
-			fmt.Fprintf(&b, "- %s\n", fence.Replace(m))
-		}
+	return fmt.Sprintf("Areas to choose from: %s.\n", strings.Join(quoted, ", "))
+}
+
+func (r Request) modes() string {
+	if len(r.Modes) == 0 {
+		return ""
 	}
+	var b strings.Builder
+	b.WriteString("\nWhat the person says about their current situation:\n")
+	for _, m := range r.Modes {
+		fmt.Fprintf(&b, "- %s\n", fence.Replace(m))
+	}
+	return b.String()
+}
+
+func (r Request) facts() string {
 	facts := make([]string, len(r.Facts))
 	for i, f := range r.Facts {
 		facts[i] = fence.Replace(f)
 	}
-	b.WriteString(list("Known facts", facts))
-	b.WriteString(list("Open tasks", openTasks(r.OpenTasks)))
-	b.WriteString("\nMessages:\n")
+	return list("Known facts", facts)
+}
+
+func (r Request) messages() string {
+	var b strings.Builder
 	for i, m := range r.Messages {
 		fmt.Fprintf(&b, "<message index=\"%d\" owner=\"%t\" from=%q chat=%q subject=%q sent=%q>\n",
 			i, m.Owner, fence.Replace(m.Author), fence.Replace(m.Chat), fence.Replace(m.Subject), m.SentAt.Format(time.RFC3339))
@@ -266,7 +296,7 @@ type completer interface {
 }
 
 func propose(ctx context.Context, c completer, r Request) (Proposal, error) {
-	out, err := c.complete(ctx, call{system: System, prompt: Prompt(r), schema: Schema})
+	out, err := c.complete(ctx, call{system: SystemFor(r), prompt: Prompt(r), schema: Schema})
 	if err != nil {
 		return Proposal{}, err
 	}

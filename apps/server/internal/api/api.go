@@ -136,6 +136,7 @@ func NewHandler(d Deps) http.Handler {
 	private.DELETE("/modes/:id", h.deleteMode)
 
 	private.GET("/providers", h.listProviders)
+	private.GET("/providers/prompts", h.promptDefaults)
 	private.POST("/providers", h.createProvider)
 	private.PATCH("/providers/:id", h.updateProvider)
 	private.DELETE("/providers/:id", h.deleteProvider)

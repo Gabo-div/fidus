@@ -24,6 +24,10 @@ type New struct {
 	Model   string
 	APIKey  string
 	Areas   []string
+
+	Instructions    string
+	SystemPrompt    string
+	ContextTemplate string
 }
 
 type Patch struct {
@@ -33,6 +37,10 @@ type Patch struct {
 	APIKey      *string
 	ClearAPIKey bool
 	Areas       *[]string
+
+	Instructions    *string
+	SystemPrompt    *string
+	ContextTemplate *string
 }
 
 type Store struct {
@@ -45,14 +53,14 @@ func NewStore(db *sql.DB, box *secretbox.Box, now func() time.Time) *Store {
 	return &Store{db: db, box: box, now: now}
 }
 
-const columns = `id, name, kind, base_url, model, api_key IS NOT NULL, created_at, updated_at`
+const columns = `id, name, kind, base_url, model, api_key IS NOT NULL, instructions, system_prompt, context_template, created_at, updated_at`
 
 type scanner interface{ Scan(...any) error }
 
 func scan(row scanner, extra ...any) (Provider, error) {
 	var p Provider
 	var created, updated int64
-	err := row.Scan(append([]any{&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.Model, &p.HasAPIKey, &created, &updated}, extra...)...)
+	err := row.Scan(append([]any{&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.Model, &p.HasAPIKey, &p.Instructions, &p.SystemPrompt, &p.ContextTemplate, &created, &updated}, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Provider{}, ErrNotFound
 	}
@@ -168,8 +176,9 @@ func (s *Store) Create(ctx context.Context, n New) (Provider, error) {
 	now := s.now().Unix()
 	var id int64
 	if err := tx.QueryRowContext(ctx, `
-		INSERT INTO ai_providers (name, kind, base_url, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-		RETURNING id`, n.Name, n.Kind, n.BaseURL, n.Model, now, now).Scan(&id); err != nil {
+		INSERT INTO ai_providers (name, kind, base_url, model, instructions, system_prompt, context_template, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`, n.Name, n.Kind, n.BaseURL, n.Model, n.Instructions, n.SystemPrompt, n.ContextTemplate, now, now).Scan(&id); err != nil {
 		return Provider{}, err
 	}
 	sealed, err := s.seal(id, n.APIKey)
@@ -209,8 +218,13 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Provider, error)
 	if p.Model != nil {
 		current.Model = *p.Model
 	}
-	q := `UPDATE ai_providers SET name = ?, base_url = ?, model = ?, updated_at = ?`
-	args := []any{current.Name, current.BaseURL, current.Model, s.now().Unix()}
+	for _, f := range []struct{ to, from *string }{{&current.Instructions, p.Instructions}, {&current.SystemPrompt, p.SystemPrompt}, {&current.ContextTemplate, p.ContextTemplate}} {
+		if f.from != nil {
+			*f.to = *f.from
+		}
+	}
+	q := `UPDATE ai_providers SET name = ?, base_url = ?, model = ?, instructions = ?, system_prompt = ?, context_template = ?, updated_at = ?`
+	args := []any{current.Name, current.BaseURL, current.Model, current.Instructions, current.SystemPrompt, current.ContextTemplate, s.now().Unix()}
 	switch {
 	case p.ClearAPIKey:
 		q += `, api_key = NULL`

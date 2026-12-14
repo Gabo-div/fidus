@@ -371,7 +371,10 @@ func (p *Pipeline) process(ctx context.Context, src sources.Source, agent provid
 	if err != nil {
 		return Result{}, err
 	}
-	req := agents.Request{Today: p.now(), Instructions: src.Instructions, Source: src.Name, Areas: agent.Areas, Facts: confirmed, OpenTasks: open}
+	req := agents.Request{
+		Today: p.now(), Instructions: src.Instructions, Source: src.Name, Areas: agent.Areas, Facts: confirmed, OpenTasks: open,
+		AgentInstructions: agent.Instructions, SystemTemplate: agent.SystemPrompt, ContextTemplate: agent.ContextTemplate,
+	}
 	if p.modes != nil {
 		if req.Modes, err = p.modes.Active(ctx, *src.ProviderID); err != nil {
 			return Result{}, err

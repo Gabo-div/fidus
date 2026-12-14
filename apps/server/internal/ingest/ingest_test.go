@@ -206,3 +206,21 @@ func TestLongBacklogsAreSentInBatches(t *testing.T) {
 		t.Fatalf("batches %d", len(w.agent.requests))
 	}
 }
+
+func TestTheAgentGetsItsOwnInstructionsAndTemplates(t *testing.T) {
+	w := setup(t, sources.KindWhatsApp)
+	ctx := context.Background()
+	prov := providers.NewStore(w.db, nil, w.clock.Now)
+	if _, err := prov.Update(ctx, *w.src.ProviderID, providers.Patch{Instructions: ptrTo("Titles in English"), SystemPrompt: ptrTo("You track invoices."), ContextTemplate: ptrTo("{{messages}}")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.p.Ingest(ctx, w.src.ID, []Message{msg("a", "laura", "hola")}); err != nil {
+		t.Fatal(err)
+	}
+	r := w.agent.requests[0]
+	if r.AgentInstructions != "Titles in English" || r.SystemTemplate != "You track invoices." || r.ContextTemplate != "{{messages}}" {
+		t.Fatalf("request %+v", r)
+	}
+}
+
+func ptrTo[T any](v T) *T { return &v }

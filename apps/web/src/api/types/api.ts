@@ -71,6 +71,9 @@ export interface CreateProviderRequest {
   model: string
   api_key?: string
   areas?: string[]
+  instructions?: string
+  system_prompt?: string
+  context_template?: string
 }
 /**
  * ModelsRequest lists the models of an agent being set up; ProviderID lets an unchanged agent reuse its saved key.
@@ -88,6 +91,25 @@ export interface UpdateProviderRequest {
   api_key?: string
   clear_api_key?: boolean
   areas?: string[]
+  /**
+   * An empty system_prompt or context_template restores the default.
+   */
+  instructions?: string
+  system_prompt?: string
+  context_template?: string
+}
+/**
+ * PromptDefaults are what an agent's prompts start from, and the placeholders its templates may use.
+ */
+export interface PromptDefaults {
+  system: string
+  context: string
+  answer_format: string
+  placeholders: PromptPlaceholder[]
+}
+export interface PromptPlaceholder {
+  name: string
+  description: string
 }
 export interface SourceList {
   sources: sources.Source[]

@@ -440,3 +440,8 @@ export function useOutputLink(id: number) {
     refetchInterval: (q) => (q.state.data?.status === 'pending' ? 2000 : false),
   })
 }
+
+// usePromptDefaults are the prompts every agent starts from; they only change with a new version of Fidus.
+export function usePromptDefaults() {
+  return useQuery({ queryKey: ['prompt-defaults'], queryFn: ({ signal }) => api.promptDefaults(signal), staleTime: Infinity })
+}

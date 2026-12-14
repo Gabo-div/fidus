@@ -75,6 +75,7 @@ export const api = {
   updateProvider: (id: number, body: T.UpdateProviderRequest) => request<Provider>('PATCH', `/api/providers/${id}`, body),
   deleteProvider: (id: number) => request('DELETE', `/api/providers/${id}`),
   checkProvider: (id: number) => request<CheckResult>('POST', `/api/providers/${id}/check`),
+  promptDefaults: (signal?: AbortSignal) => request<T.PromptDefaults>('GET', '/api/providers/prompts', undefined, signal),
   listModels: (body: T.ModelsRequest, signal?: AbortSignal) => request<ModelList>('POST', '/api/providers/models', body, signal),
 
   listSources: (signal?: AbortSignal) => request<T.SourceList>('GET', '/api/sources', undefined, signal),
