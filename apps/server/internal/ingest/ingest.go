@@ -199,9 +199,10 @@ func (p *Pipeline) unread(ctx context.Context, src sources.Source, msgs []Messag
 	return out, nil
 }
 
-// lane decides which existing tasks and facts an agent may see: items from sources routed to it, and items the
-// owner made by hand in one of its areas or with no area. A hand-made item in an area no agent owns reaches no agent.
-func (p *Pipeline) lane(ctx context.Context, src sources.Source, areas []string) (func(sourceID *int64, area string) bool, error) {
+// lane decides which existing tasks and facts an agent may see: items from sources routed to it (also once the
+// source is deleted), and items the owner made by hand in one of its areas or with no area. A hand-made item in an
+// area no agent owns reaches no agent.
+func (p *Pipeline) lane(ctx context.Context, src sources.Source, areas []string) (func(sourceID, agentID *int64, area string) bool, error) {
 	list, err := p.sources.List(ctx)
 	if err != nil {
 		return nil, err
@@ -212,10 +213,13 @@ func (p *Pipeline) lane(ctx context.Context, src sources.Source, areas []string)
 			agentOf[s.ID] = *s.ProviderID
 		}
 	}
-	return func(sourceID *int64, area string) bool {
+	return func(sourceID, agentID *int64, area string) bool {
 		if sourceID != nil {
 			agent, ok := agentOf[*sourceID]
 			return ok && agent == *src.ProviderID
+		}
+		if agentID != nil {
+			return *agentID == *src.ProviderID
 		}
 		area = strings.TrimSpace(area)
 		return area == "" || slices.ContainsFunc(areas, func(a string) bool { return strings.EqualFold(a, area) })
@@ -263,7 +267,7 @@ func (p *Pipeline) context(ctx context.Context, src sources.Source, areas []stri
 		return nil, nil, nil, err
 	}
 	for _, t := range all {
-		if t.Status != tasks.StatusDone && len(open) < 200 && visible(t.SourceID, t.Area) {
+		if t.Status != tasks.StatusDone && len(open) < 200 && visible(t.SourceID, t.AgentID, t.Area) {
 			open = append(open, agents.OpenTask{ID: t.ID, Title: t.Title, Status: string(t.Status), Due: t.Due})
 		}
 	}
@@ -273,7 +277,7 @@ func (p *Pipeline) context(ctx context.Context, src sources.Source, areas []stri
 	}
 	known = map[string]bool{}
 	for _, f := range facts {
-		if !visible(f.SourceID, f.Area) {
+		if !visible(f.SourceID, f.AgentID, f.Area) {
 			continue
 		}
 		known[strings.ToLower(strings.TrimSpace(f.Text))] = true
@@ -319,6 +323,10 @@ func (p *Pipeline) read(ctx context.Context, client agents.Client, batch []Messa
 	d, _ := client.(agents.Describer)
 	out := make([]Message, len(batch))
 	for i, m := range batch {
+		if extra := len(m.Media) - media.MaxPerMessage; extra > 0 {
+			m.Media = m.Media[:media.MaxPerMessage]
+			m.Body = strings.TrimSpace(m.Body + "\n" + media.NotRead(extra))
+		}
 		for _, f := range m.Media {
 			var text string
 			if p.media != nil {

@@ -177,3 +177,23 @@ func TestAHandMadeFactWithoutAnAreaIsCompactedByTheFirstAgent(t *testing.T) {
 		t.Fatalf("openrouter %d, claude %d", len(w.agents["openrouter"].seen), len(w.agents["claude"].seen))
 	}
 }
+
+func TestAMergeNeverMixesAreasOrLanes(t *testing.T) {
+	one, two := int64(1), int64(2)
+	merge := agents.Merge{IDs: []int64{1, 2}, Text: "Group A of Software is mine", Area: ""}
+	for name, pair := range map[string][2]memory.Fact{
+		"areas":   {{ID: 1, Text: "I am in group A", Area: "uni"}, {ID: 2, Text: "Group A of Software"}},
+		"sources": {{ID: 1, Text: "I am in group A", SourceID: &one}, {ID: 2, Text: "Group A of Software", SourceID: &two}},
+		"agents":  {{ID: 1, Text: "I am in group A", AgentID: &one}, {ID: 2, Text: "Group A of Software"}},
+	} {
+		byID := map[int64]memory.Fact{1: pair[0], 2: pair[1]}
+		if _, ok := guard(merge, byID, map[int64]bool{}); ok {
+			t.Errorf("a merge across %s was accepted", name)
+		}
+	}
+	byID := map[int64]memory.Fact{1: {ID: 1, Text: "I am in group A", Area: "uni", AgentID: &two}, 2: {ID: 2, Text: "Group A of Software", Area: "uni", AgentID: &two}}
+	got, ok := guard(merge, byID, map[int64]bool{})
+	if !ok || got.Area != "uni" || got.AgentID == nil || *got.AgentID != 2 {
+		t.Fatalf("a merge in one lane keeps it: %+v %v", got, ok)
+	}
+}

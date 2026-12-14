@@ -308,6 +308,7 @@ func (c Client) Fetch(ctx context.Context, account string, since time.Time) ([]i
 	}
 	newest := since
 	out := []ingest.Message{}
+	budget := int64(media.MaxFetchBytes)
 	for _, id := range ids {
 		var m message
 		if err := c.get(ctx, "/messages/"+url.PathEscape(id), url.Values{"format": {"full"}}, &m); err != nil {
@@ -336,13 +337,24 @@ func (c Client) Fetch(ctx context.Context, account string, since time.Time) ([]i
 			msg.FromOwner, msg.Author = true, "Me"
 		}
 		// One attachment that cannot be fetched must not hold back the rest of the mail.
-		for _, p := range attachments(m.Payload) {
+		parts, skipped := attachments(m.Payload), 0
+		if len(parts) > media.MaxPerMessage {
+			parts, skipped = parts[:media.MaxPerMessage], len(parts)-media.MaxPerMessage
+		}
+		for i, p := range parts {
+			if budget -= int64(p.Body.Size); budget < 0 {
+				skipped += len(parts) - i
+				break
+			}
 			f, err := c.attachment(ctx, m.ID, p)
 			if err != nil {
 				slog.Warn("gmail: attachment not read", "err", err)
 				continue
 			}
 			msg.Media = append(msg.Media, f)
+		}
+		if skipped > 0 {
+			msg.Body = strings.TrimSpace(msg.Body + "\n" + media.NotRead(skipped))
 		}
 		out = append(out, msg)
 		if at.After(newest) {

@@ -180,15 +180,29 @@ func validInterval(m *int) bool {
 	return m == nil || (*m >= 1 && *m <= 1440)
 }
 
+// Delete removes a source. Its tasks and facts stay, marked with its agent so they do not pass for hand-made.
 func (s *Store) Delete(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`UPDATE tasks SET agent_id = COALESCE((SELECT provider_id FROM sources WHERE id = ?), 0) WHERE source_id = ?`,
+		`UPDATE memory_facts SET agent_id = COALESCE((SELECT provider_id FROM sources WHERE id = ?), 0) WHERE source_id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id, id); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) Chats(ctx context.Context, id int64) ([]Chat, error) {

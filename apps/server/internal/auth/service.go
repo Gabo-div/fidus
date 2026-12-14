@@ -145,7 +145,36 @@ func (s *Service) SaveOwner(ctx context.Context, username, password string, e En
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
 		return err
 	}
+	// A chat linked under the old owner must not keep receiving summaries or pressing buttons: each output waits
+	// for Start with a new code.
+	outputs, err := outputIDs(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, id := range outputs {
+		if _, err := tx.ExecContext(ctx, `UPDATE outputs SET enabled = 0, status = 'pending', link_code = ?, updated_at = ? WHERE id = ?`,
+			strings.ToLower(rand.Text()), s.now().Unix(), id); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func outputIDs(ctx context.Context, tx *sql.Tx) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM outputs`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (s *Service) Login(ctx context.Context, username, password, code string) (string, error) {

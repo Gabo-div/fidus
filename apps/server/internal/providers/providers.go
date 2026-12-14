@@ -256,12 +256,23 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 	if used {
 		return ErrInUse
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM ai_providers WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// The items of its deleted sources must not reach an agent that later gets the same id.
+	for _, q := range []string{`UPDATE tasks SET agent_id = 0 WHERE agent_id = ?`, `UPDATE memory_facts SET agent_id = 0 WHERE agent_id = ?`} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM ai_providers WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }

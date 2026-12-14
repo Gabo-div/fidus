@@ -76,3 +76,19 @@ func TestOwnerReportsWhetherTheAccountExists(t *testing.T) {
 		t.Fatalf("after setting it: %q %v %v", name, ok, err)
 	}
 }
+
+func TestReplacingTheOwnerUnlinksEveryOutput(t *testing.T) {
+	svc, conn := newService(t)
+	ctx := context.Background()
+	if _, err := conn.Exec(`INSERT INTO outputs (name, kind, enabled, times, days, status, account, credentials, created_at, updated_at)
+		VALUES ('Phone', 'telegram', 1, '["07:00"]', '[1]', 'connected', '@bot', x'00', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	svc.SetOwner(ctx, "gabo", "correct horse battery")
+	var enabled int
+	var status, code string
+	conn.QueryRow(`SELECT enabled, status, link_code FROM outputs`).Scan(&enabled, &status, &code)
+	if enabled != 0 || status != "pending" || len(code) < 16 {
+		t.Fatalf("enabled %d status %q code %q", enabled, status, code)
+	}
+}

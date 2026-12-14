@@ -15,17 +15,19 @@ const (
 )
 
 type Task struct {
-	ID        int64      `json:"id"`
-	Title     string     `json:"title"`
-	Notes     string     `json:"notes"`
-	Status    Status     `json:"status"`
-	Area      string     `json:"area"`
-	Priority  string     `json:"priority"`
-	Due       *time.Time `json:"due,omitempty"`
-	Position  float64    `json:"position"`
-	SourceID  *int64     `json:"source_id" tstype:"number | null"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	ID       int64      `json:"id"`
+	Title    string     `json:"title"`
+	Notes    string     `json:"notes"`
+	Status   Status     `json:"status"`
+	Area     string     `json:"area"`
+	Priority string     `json:"priority"`
+	Due      *time.Time `json:"due,omitempty"`
+	Position float64    `json:"position"`
+	SourceID *int64     `json:"source_id" tstype:"number | null"`
+	// AgentID is the agent of the deleted source that made the task, which keeps it in that agent's lane.
+	AgentID   *int64    `json:"agent_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type ContextKind string

@@ -14,6 +14,10 @@ export interface Fact {
   source: string
   source_id?: number | null
   /**
+   * AgentID is the agent of the deleted source that made the fact, which keeps it in that agent's lane.
+   */
+  agent_id?: number /* int64 */
+  /**
    * Replaces lists the confirmed facts a proposed merge deletes once the owner confirms it.
    */
   replaces: number /* int64 */[]

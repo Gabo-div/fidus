@@ -27,6 +27,11 @@ describe('agentsThatSee', () => {
     expect(agentsThatSee({ source_id: null, area: 'Dolita' }, sources, agents)).toEqual([])
   })
 
+  it('keeps a fact of a deleted source with the agent of that source, and with nobody once that agent is gone', () => {
+    expect(agentsThatSee({ source_id: null, agent_id: 20, area: '' }, sources, agents)).toEqual([20])
+    expect(agentsThatSee({ source_id: null, agent_id: 0, area: 'Hyros' }, sources, agents)).toEqual([])
+  })
+
   it('gives a hand-made fact with no area to every agent that reads a source', () => {
     expect(agentsThatSee({ source_id: null, area: ' ' }, sources, agents)).toEqual([10, 20])
   })

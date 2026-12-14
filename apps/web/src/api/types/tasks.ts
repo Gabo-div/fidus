@@ -23,6 +23,10 @@ export interface Task {
   due?: string
   position: number /* float64 */
   source_id?: number | null
+  /**
+   * AgentID is the agent of the deleted source that made the task, which keeps it in that agent's lane.
+   */
+  agent_id?: number /* int64 */
   created_at: string
   updated_at: string
 }

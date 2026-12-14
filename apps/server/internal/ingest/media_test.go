@@ -63,3 +63,29 @@ func TestPicturesAreNotReadWhenTheAgentCannotSee(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+type countingAgent struct {
+	*fakeAgent
+	calls *int
+}
+
+func (c countingAgent) Describe(context.Context, []byte, string) (string, error) {
+	*c.calls++
+	return "a picture", nil
+}
+
+func TestOnlySomePicturesOfOneMessageAreDescribed(t *testing.T) {
+	w := setup(t, sources.KindWhatsApp)
+	calls := 0
+	w.p.client = func(_ providers.Provider, _ string) agents.Client { return countingAgent{w.agent, &calls} }
+	w.p.WithMedia(media.Reader{})
+	m := msg("a", "laura", "fotos")
+	for i := 0; i < media.MaxPerMessage+3; i++ {
+		m.Media = append(m.Media, media.File{Kind: media.Image, MIME: "image/jpeg", Data: []byte("jpg")})
+	}
+	w.p.Ingest(context.Background(), w.src.ID, []Message{m})
+	body := w.agent.requests[0].Messages[0].Body
+	if calls != media.MaxPerMessage || !strings.Contains(body, "[3 attachments not read]") {
+		t.Fatalf("calls %d body %q", calls, body)
+	}
+}

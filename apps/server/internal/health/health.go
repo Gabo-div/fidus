@@ -186,8 +186,8 @@ func (c *Checker) areas(ctx context.Context, r *report, agents []providers.Provi
 func HandMadeAreas(db *sql.DB) func(context.Context) ([]string, error) {
 	return func(ctx context.Context) ([]string, error) {
 		rows, err := db.QueryContext(ctx, `
-			SELECT area FROM tasks WHERE source_id IS NULL AND area != '' AND status != 'done'
-			UNION SELECT area FROM memory_facts WHERE source_id IS NULL AND area != ''`)
+			SELECT area FROM tasks WHERE source_id IS NULL AND agent_id IS NULL AND area != '' AND status != 'done'
+			UNION SELECT area FROM memory_facts WHERE source_id IS NULL AND agent_id IS NULL AND area != ''`)
 		if err != nil {
 			return nil, err
 		}

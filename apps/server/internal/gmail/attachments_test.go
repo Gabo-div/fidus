@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
 	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 )
 
@@ -58,5 +60,47 @@ func TestPicturesAndPDFsAttachedToMailAreFetched(t *testing.T) {
 	}
 	if strings.Join(fetched, ",") != "a1,a2" {
 		t.Fatalf("fetched %v", fetched)
+	}
+}
+
+func TestAttachmentsStopAtTheLimitPerMessageAndPerRun(t *testing.T) {
+	const mails = 4
+	images := func() []any {
+		parts := []any{map[string]any{"mimeType": "text/plain", "body": map[string]any{"data": b64("photos")}}}
+		for i := 0; i < media.MaxPerMessage+2; i++ {
+			parts = append(parts, map[string]any{"mimeType": "image/png", "filename": "p.png", "body": map[string]any{"attachmentId": "a", "size": media.MaxImageBytes}})
+		}
+		return parts
+	}
+	fetched := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/messages", func(w http.ResponseWriter, r *http.Request) {
+		var list []any
+		for i := 0; i < mails; i++ {
+			list = append(list, map[string]any{"id": "m" + string(rune('1'+i))})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"messages": list})
+	})
+	mux.HandleFunc("/messages/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/attachments/") {
+			fetched++
+			json.NewEncoder(w).Encode(map[string]any{"data": b64("x")})
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/messages/")
+		json.NewEncoder(w).Encode(map[string]any{"id": id, "internalDate": "1797000000000", "payload": map[string]any{"mimeType": "multipart/mixed", "parts": images()}})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	msgs, _, err := Client{HTTP: srv.Client(), Base: srv.URL}.Fetch(context.Background(), "0", time.Unix(1796000000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := msgs[slices.IndexFunc(msgs, func(m ingest.Message) bool { return m.ExternalID == "m1" })]
+	if len(first.Media) != media.MaxPerMessage || !strings.Contains(first.Body, "[2 attachments not read]") {
+		t.Fatalf("first mail: %d media, body %q", len(first.Media), first.Body)
+	}
+	if want := media.MaxFetchBytes / media.MaxImageBytes; fetched != want {
+		t.Fatalf("fetched %d attachments in one run, want %d", fetched, want)
 	}
 }

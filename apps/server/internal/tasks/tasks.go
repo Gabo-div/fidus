@@ -52,15 +52,15 @@ func NewStore(db *sql.DB, now func() time.Time) *Store {
 	return &Store{db: db, now: now}
 }
 
-const columns = `id, title, notes, status, area, priority, due_at, position, source_id, created_at, updated_at`
+const columns = `id, title, notes, status, area, priority, due_at, position, source_id, agent_id, created_at, updated_at`
 
 type scanner interface{ Scan(...any) error }
 
 func scan(row scanner) (Task, error) {
 	var t Task
-	var due, source sql.NullInt64
+	var due, source, agent sql.NullInt64
 	var created, updated int64
-	err := row.Scan(&t.ID, &t.Title, &t.Notes, &t.Status, &t.Area, &t.Priority, &due, &t.Position, &source, &created, &updated)
+	err := row.Scan(&t.ID, &t.Title, &t.Notes, &t.Status, &t.Area, &t.Priority, &due, &t.Position, &source, &agent, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, ErrNotFound
 	}
@@ -73,6 +73,9 @@ func scan(row scanner) (Task, error) {
 	}
 	if source.Valid {
 		t.SourceID = &source.Int64
+	}
+	if agent.Valid {
+		t.AgentID = &agent.Int64
 	}
 	t.CreatedAt = time.Unix(created, 0).UTC()
 	t.UpdatedAt = time.Unix(updated, 0).UTC()

@@ -86,6 +86,9 @@ func (c *Compactor) owners(ctx context.Context) (func(memory.Fact) int64, []int6
 		if f.SourceID != nil {
 			return agentOf[*f.SourceID]
 		}
+		if f.AgentID != nil {
+			return *f.AgentID
+		}
 		area := strings.ToLower(strings.TrimSpace(f.Area))
 		if area == "" {
 			return slices.Min(order)
@@ -225,22 +228,23 @@ func guard(m agents.Merge, byID map[int64]memory.Fact, used map[int64]bool) (mem
 		return memory.New{}, false
 	}
 	merged := fold(text)
-	area := originals[0].Area
-	var source *int64
+	first := originals[0]
 	var ids []int64
 	for _, f := range originals {
+		// A merge stays in one area and one lane, so it never shows a fact to an agent that could not see it.
+		if !strings.EqualFold(strings.TrimSpace(f.Area), strings.TrimSpace(first.Area)) || !sameID(f.SourceID, first.SourceID) || !sameID(f.AgentID, first.AgentID) {
+			return memory.New{}, false
+		}
 		for _, a := range anchors(f.Text) {
 			if !strings.Contains(merged, fold(a)) {
 				return memory.New{}, false
 			}
 		}
-		if f.Area == m.Area {
-			area = m.Area
-		}
-		if source == nil {
-			source = f.SourceID
-		}
 		ids = append(ids, f.ID)
 	}
-	return memory.New{Text: text, Area: area, Status: memory.StatusProposed, Source: fmt.Sprintf("Merged from %d facts", len(ids)), SourceID: source, Replaces: ids}, true
+	return memory.New{Text: text, Area: first.Area, Status: memory.StatusProposed, Source: fmt.Sprintf("Merged from %d facts", len(ids)), SourceID: first.SourceID, AgentID: first.AgentID, Replaces: ids}, true
+}
+
+func sameID(a, b *int64) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }

@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -36,6 +37,18 @@ const (
 	MaxText          = 3000
 	maxPages         = 20
 )
+
+// A message has at most MaxPerMessage attachments read, and one Gmail run downloads at most MaxFetchBytes, so a
+// mail full of pictures costs neither memory nor paid agent calls without bound.
+const (
+	MaxPerMessage = 5
+	MaxFetchBytes = 64 << 20
+)
+
+// NotRead is the line that stands for the attachments of a message that were left out.
+func NotRead(n int) string {
+	return "[" + strconv.Itoa(n) + " attachments not read]"
+}
 
 type File struct {
 	Kind Kind

@@ -155,3 +155,26 @@ func TestAnAgentOwnsAListOfAreas(t *testing.T) {
 		t.Fatal("areas outlived their agent")
 	}
 }
+
+func TestTheItemsOfADeletedAgentReachNoOtherAgent(t *testing.T) {
+	s, conn := newStore(t)
+	ctx := context.Background()
+	p, _ := s.Create(ctx, New{Name: "old", Kind: KindOpenAI, BaseURL: "https://x/v1", Model: "m"})
+	for _, q := range []string{
+		`INSERT INTO tasks (title, status, area, position, created_at, updated_at, agent_id) VALUES ('t', 'todo', '', 1, 0, 0, ?)`,
+		`INSERT INTO memory_facts (text, area, status, created_at, updated_at, agent_id) VALUES ('f', '', 'confirmed', 0, 0, ?)`,
+	} {
+		if _, err := conn.Exec(q, p.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Delete(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	var tasks, facts int64
+	conn.QueryRow(`SELECT agent_id FROM tasks`).Scan(&tasks)
+	conn.QueryRow(`SELECT agent_id FROM memory_facts`).Scan(&facts)
+	if tasks != 0 || facts != 0 {
+		t.Fatalf("agent ids %d %d", tasks, facts)
+	}
+}

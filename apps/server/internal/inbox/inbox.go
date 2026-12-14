@@ -14,15 +14,20 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
 )
 
-const Limit = 500
+// A poll hands out at most Limit messages and stops once they add up to MaxBytes, since each can carry media.
+const (
+	Limit    = 500
+	MaxBytes = 64 << 20
+)
 
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
+	db       *sql.DB
+	now      func() time.Time
+	maxBytes int
 }
 
 func NewStore(db *sql.DB, now func() time.Time) *Store {
-	return &Store{db: db, now: now}
+	return &Store{db: db, now: now, maxBytes: MaxBytes}
 }
 
 func (s *Store) Add(ctx context.Context, sourceID int64, m ingest.Message) error {
@@ -53,11 +58,15 @@ func (s *Store) Poll(ctx context.Context, src sources.Source, _ []byte, cursor s
 	}
 	defer rows.Close()
 	batch := syncer.Batch{Cursor: cursor, Buffered: true}
+	size := 0
 	for rows.Next() {
 		var id int64
 		var payload string
 		if err := rows.Scan(&id, &payload); err != nil {
 			return syncer.Batch{}, err
+		}
+		if size += len(payload); size > s.maxBytes && len(batch.Messages) > 0 {
+			break
 		}
 		var m ingest.Message
 		if err := json.Unmarshal([]byte(payload), &m); err != nil {

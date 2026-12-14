@@ -294,3 +294,14 @@ func TestOnlyOpenHandMadeItemsAndAgentsThatReadCountForAreas(t *testing.T) {
 		t.Fatalf("areas %v", got)
 	}
 }
+
+func TestItemsOfADeletedSourceAreNotHandMade(t *testing.T) {
+	conn := testutil.DB(t)
+	if _, err := conn.Exec(`INSERT INTO tasks (title, status, area, position, created_at, updated_at, agent_id) VALUES ('t', 'todo', 'Orphan', 1, 0, 0, 3)`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := HandMadeAreas(conn)(context.Background())
+	if err != nil || len(got) != 0 {
+		t.Fatalf("areas %v err %v", got, err)
+	}
+}

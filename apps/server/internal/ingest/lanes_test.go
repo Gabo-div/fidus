@@ -154,3 +154,28 @@ func TestAShortAreaIsNotTheStartOfAnotherWord(t *testing.T) {
 		}
 	}
 }
+
+func TestItemsOfADeletedSourceStayInItsAgentsLane(t *testing.T) {
+	w := setup(t, sources.KindWhatsApp)
+	ctx := context.Background()
+	prov := providers.NewStore(w.db, nil, w.clock.Now)
+	claude, _ := prov.Create(ctx, providers.New{Name: "claude", Kind: providers.KindClaudeCode, BaseURL: "http://claude:8080", Model: "haiku", Areas: []string{"work"}})
+	work, _ := w.sources.Create(ctx, sources.New{Name: "Work mail", Kind: sources.KindGmail, Enabled: true, ProviderID: &claude.ID})
+	w.tasks.Create(ctx, tasks.New{Title: "Ship the release", Status: tasks.StatusTodo, SourceID: &work.ID})
+	w.memory.Create(ctx, memory.New{Text: "The deploy key rotates on Fridays", Status: memory.StatusConfirmed, SourceID: &work.ID})
+	if err := w.sources.Delete(ctx, work.ID); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := w.sources.Create(ctx, sources.New{Name: "Work chat", Kind: sources.KindGmail, Enabled: true, ProviderID: &claude.ID})
+
+	w.p.Ingest(ctx, w.src.ID, []Message{msg("a", "laura", "hola")})
+	w.p.Ingest(ctx, again.ID, []Message{{ExternalID: "m1", Body: "x", Kind: tasks.ContextEmail, SentAt: msg("", "", "").SentAt}})
+	personal := strings.Join(append(titlesOf(w.agent.requests[0].OpenTasks), w.agent.requests[0].Facts...), "|")
+	if strings.Contains(personal, "Ship the release") || strings.Contains(personal, "deploy key") {
+		t.Fatalf("the work items leaked to the personal agent: %s", personal)
+	}
+	mine := strings.Join(append(titlesOf(w.agent.requests[1].OpenTasks), w.agent.requests[1].Facts...), "|")
+	if !strings.Contains(mine, "Ship the release") || !strings.Contains(mine, "deploy key") {
+		t.Fatalf("the work agent keeps seeing them: %s", mine)
+	}
+}

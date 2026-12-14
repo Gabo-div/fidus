@@ -2,6 +2,8 @@ package inbox
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,4 +110,26 @@ func (s *Store) count(ctx context.Context, sourceID int64) int {
 	var n int
 	s.db.QueryRowContext(ctx, `SELECT count(*) FROM inbox WHERE source_id = ?`, sourceID).Scan(&n)
 	return n
+}
+
+func TestPollStopsAtTheSizeLimit(t *testing.T) {
+	s, a, _ := setup(t)
+	ctx := context.Background()
+	m := msg("x")
+	m.Body = strings.Repeat("a", 400)
+	payload, _ := json.Marshal(m)
+	s.maxBytes = 2*len(payload) + 10
+	for i := 0; i < 5; i++ {
+		s.Add(ctx, a.ID, m)
+	}
+	first, _ := s.Poll(ctx, a, nil, "")
+	rest, _ := s.Poll(ctx, a, nil, first.Cursor)
+	if len(first.Messages) != 2 || len(rest.Messages) != 2 {
+		t.Fatalf("got %d then %d", len(first.Messages), len(rest.Messages))
+	}
+	s.maxBytes = 10
+	one, _ := s.Poll(ctx, a, nil, rest.Cursor)
+	if len(one.Messages) != 1 {
+		t.Fatalf("a message larger than the limit still goes alone: %d", len(one.Messages))
+	}
 }

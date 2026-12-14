@@ -133,5 +133,5 @@ func (b Bot) answer(ctx context.Context, token, callbackID, text string) error {
 
 // edit replaces a message's text, which also removes its buttons.
 func (b Bot) edit(ctx context.Context, token string, chatID, messageID int64, text string) error {
-	return b.call(ctx, token, "editMessageText", map[string]any{"chat_id": chatID, "message_id": messageID, "text": text, "parse_mode": "HTML"}, nil)
+	return b.call(ctx, token, "editMessageText", map[string]any{"chat_id": chatID, "message_id": messageID, "text": text, "parse_mode": "HTML", "link_preview_options": map[string]bool{"is_disabled": true}}, nil)
 }

@@ -21,6 +21,7 @@ type New struct {
 	Status   Status
 	Source   string
 	SourceID *int64
+	AgentID  *int64
 	Replaces []int64
 }
 
@@ -43,15 +44,15 @@ func NewStore(db *sql.DB, now func() time.Time) *Store {
 	return &Store{db: db, now: now}
 }
 
-const columns = `id, text, area, status, source, source_id, created_at, updated_at`
+const columns = `id, text, area, status, source, source_id, agent_id, created_at, updated_at`
 
 type scanner interface{ Scan(...any) error }
 
 func scan(row scanner) (Fact, error) {
 	var f Fact
 	var created, updated int64
-	var source sql.NullInt64
-	err := row.Scan(&f.ID, &f.Text, &f.Area, &f.Status, &f.Source, &source, &created, &updated)
+	var source, agent sql.NullInt64
+	err := row.Scan(&f.ID, &f.Text, &f.Area, &f.Status, &f.Source, &source, &agent, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Fact{}, ErrNotFound
 	}
@@ -60,6 +61,9 @@ func scan(row scanner) (Fact, error) {
 	}
 	if source.Valid {
 		f.SourceID = &source.Int64
+	}
+	if agent.Valid {
+		f.AgentID = &agent.Int64
 	}
 	f.CreatedAt = time.Unix(created, 0).UTC()
 	f.UpdatedAt = time.Unix(updated, 0).UTC()
@@ -155,8 +159,8 @@ func (s *Store) Create(ctx context.Context, n New) (Fact, error) {
 	now := s.now()
 	var id int64
 	if err := tx.QueryRowContext(ctx, `
-		INSERT INTO memory_facts (text, area, status, source, source_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`, n.Text, n.Area, n.Status, n.Source, n.SourceID, now.Unix(), now.Unix()).Scan(&id); err != nil {
+		INSERT INTO memory_facts (text, area, status, source, source_id, agent_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`, n.Text, n.Area, n.Status, n.Source, n.SourceID, n.AgentID, now.Unix(), now.Unix()).Scan(&id); err != nil {
 		return Fact{}, err
 	}
 	for _, r := range n.Replaces {
