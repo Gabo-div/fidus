@@ -31,6 +31,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
 	"github.com/Gabo-div/n8n-assistant/server/internal/pictures"
+	"github.com/Gabo-div/n8n-assistant/server/internal/private"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
@@ -102,7 +103,7 @@ func Logger() fx.Option {
 }
 
 func openDB(lc fx.Lifecycle, cfg config.Config) (*sql.DB, error) {
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+	if err := private.Dir(cfg.DataDir); err != nil {
 		return nil, err
 	}
 	conn, err := db.Open(filepath.Join(cfg.DataDir, "assistant.db"))
@@ -199,11 +200,11 @@ func runServer(lc fx.Lifecycle, sd fx.Shutdowner, ln net.Listener, handler http.
 }
 
 // newGoogle returns nil when Google sign-in is not configured, which turns Gmail connections off.
-func newGoogle(cfg config.Config, now func() time.Time) *gmail.OAuth {
+func newGoogle(cfg config.Config, now func() time.Time, a *auth.Service) *gmail.OAuth {
 	if !cfg.GoogleEnabled() {
 		return nil
 	}
-	return gmail.NewOAuth(cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.PublicURL+"/api/oauth/google/callback", now)
+	return gmail.NewOAuth(cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.PublicURL+"/api/oauth/google/callback", now, a.Active)
 }
 
 type googleAdapter struct{ oauth *gmail.OAuth }
@@ -215,7 +216,7 @@ func googleAuth(o *gmail.OAuth) api.GoogleAuth {
 	return googleAdapter{o}
 }
 
-func (g googleAdapter) Begin(id int64) string { return g.oauth.Begin(id) }
+func (g googleAdapter) Begin(id int64, session string) string { return g.oauth.Begin(id, session) }
 
 func (g googleAdapter) Finish(ctx context.Context, state, code string) (int64, []byte, string, error) {
 	id, tok, err := g.oauth.Finish(ctx, state, code)

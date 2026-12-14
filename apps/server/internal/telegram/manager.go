@@ -22,6 +22,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/inbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
+	"github.com/Gabo-div/n8n-assistant/server/internal/private"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
@@ -118,7 +119,7 @@ func (m *Manager) statePath(id int64) string {
 }
 
 func (m *Manager) Start(ctx context.Context) {
-	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+	if err := private.Dir(m.dir); err != nil {
 		slog.Error("telegram: state dir", "err", err)
 		return
 	}
@@ -346,7 +347,7 @@ func (m *Manager) link(ctx context.Context, id int64, client *telegram.Client, s
 	if err != nil {
 		return err
 	}
-	if _, err := m.sources.Connect(ctx, id, account, sealed); errors.Is(err, sources.ErrAccountInUse) {
+	if _, err := m.sources.ConnectIdentity(ctx, id, strconv.FormatInt(self.ID, 10), account, sealed); errors.Is(err, sources.ErrAccountInUse) {
 		return errors.New("This Telegram account is already linked to another source") //nolint:staticcheck // shown to the owner
 	} else if err != nil {
 		return errors.New("Linking failed; try again") //nolint:staticcheck // shown to the owner
@@ -364,11 +365,15 @@ func (m *Manager) receive(ctx context.Context, id int64, api *tg.Client, e tg.En
 	if !ok {
 		return nil
 	}
-	if api != nil {
+	on, err := m.sources.Enabled(ctx, id)
+	if err != nil {
+		slog.Warn("telegram: read source state", "source", id, "err", err)
+	}
+	if api != nil && on {
 		out.ReplyTo = m.replied(ctx, api, e, msg)
 		out = m.attach(ctx, id, api, msg, out)
 	}
-	if err := m.inbox.Add(ctx, id, out); err != nil {
+	if _, err := m.inbox.AddIfEnabled(ctx, id, out); err != nil {
 		slog.Error("telegram: buffer message", "source", id, "err", err)
 		return err
 	}

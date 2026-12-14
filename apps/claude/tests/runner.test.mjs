@@ -307,3 +307,56 @@ test('a request with no token uses the service token, and the server says so onc
   createServer({ model: 'opus', timeoutMs: 1000, serviceToken: '', log: (line) => quiet.push(line) })
   assert.deepEqual(quiet, [])
 })
+
+function slowAuth(delayMs) {
+  const { bin, dir } = fakeClaude(`
+const fs = require('fs');
+const log = process.env.FAKE_AUTH_LOG;
+fs.appendFileSync(log, 'start\\n');
+setTimeout(() => {
+  fs.appendFileSync(log, 'end\\n');
+  console.log(JSON.stringify({ loggedIn: (process.env.CLAUDE_CODE_OAUTH_TOKEN || '').startsWith('sk-ant-oat-') }));
+}, ${delayMs});`)
+  const log = path.join(dir, 'auth')
+  process.env.FAKE_AUTH_LOG = log
+  const events = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [])
+  const peak = () => {
+    let running = 0
+    let max = 0
+    for (const event of events()) {
+      running += event === 'start' ? 1 : -1
+      max = Math.max(max, running)
+    }
+    return max
+  }
+  return { bin, started: () => events().filter((event) => event === 'start').length, peak }
+}
+
+const healthOf = (url, token) => fetch(url + '/health', { headers: { authorization: `Bearer ${token}` } })
+
+test('GET /health with many distinct tokens runs at most two checks at a time', async () => {
+  const { bin, peak } = slowAuth(100)
+  await withServer({ bin, healthWaitMs: 2000 }, async (url) => {
+    const tokens = [1, 2, 3, 4, 5, 6].map((i) => `sk-ant-oat-${i}`)
+    const statuses = await Promise.all(tokens.map((token) => healthOf(url, token).then((response) => response.status)))
+    assert.deepEqual(statuses, [200, 200, 200, 200, 200, 200])
+  })
+  assert.equal(peak(), 2)
+})
+
+test('GET /health that cannot get a check slot in time answers 503 without starting one', async () => {
+  const { bin, started } = slowAuth(500)
+  await withServer({ bin, healthWaitMs: 50 }, async (url) => {
+    const tokens = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => `fake-${i}`)
+    const responses = await Promise.all(tokens.map((token) => healthOf(url, token)))
+    assert.deepEqual(
+      responses.map((response) => response.status),
+      tokens.map(() => 503),
+    )
+    for (const response of responses) assert.deepEqual(await response.json(), { ok: false, logged_in: false })
+    assert.equal(started(), 2)
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    assert.equal((await healthOf(url, 'sk-ant-oat-later')).status, 200)
+    assert.equal(started(), 3)
+  })
+})

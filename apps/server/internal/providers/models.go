@@ -130,14 +130,12 @@ func claudeModels(ctx context.Context, client *http.Client, baseURL, token strin
 // address that agent already has, so a changed address never receives the saved key.
 func (c *Checker) Models(ctx context.Context, kind Kind, baseURL, key string, providerID *int64) (ModelList, error) {
 	if key == "" && providerID != nil {
-		p, err := c.store.Get(ctx, *providerID)
+		p, saved, err := c.store.WithKey(ctx, *providerID)
 		if err != nil {
 			return ModelList{}, err
 		}
 		if strings.TrimRight(p.BaseURL, "/") == strings.TrimRight(baseURL, "/") {
-			if key, err = c.store.APIKey(ctx, p.ID); err != nil {
-				return ModelList{}, err
-			}
+			key = saved
 		}
 	}
 	return ListModels(ctx, c.client, kind, baseURL, key), nil

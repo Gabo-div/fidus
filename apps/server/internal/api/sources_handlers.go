@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/skip2/go-qrcode"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
@@ -253,7 +254,8 @@ func (h *handlers) connectSource(c *gin.Context) {
 			fail(c, http.StatusServiceUnavailable, "google sign-in is not configured: set ASSISTANT_PUBLIC_URL, GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET")
 			return
 		}
-		c.JSON(http.StatusOK, ConnectResponse{AuthURL: h.d.Google.Begin(id)})
+		token, _ := c.Cookie(h.cookie)
+		c.JSON(http.StatusOK, ConnectResponse{AuthURL: h.d.Google.Begin(id, auth.SessionKey(token))})
 	case sources.KindWhatsApp:
 		if h.d.WhatsApp == nil {
 			fail(c, http.StatusServiceUnavailable, "whatsapp is not available on this server")

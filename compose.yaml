@@ -133,6 +133,9 @@ services:
       - TELEGRAM_APP_HASH=${TELEGRAM_APP_HASH:-}
       - ASSISTANT_WHISPER_URL=${ASSISTANT_WHISPER_URL:-http://whisper:8080}
       - TZ=${GENERIC_TIMEZONE}
+    # SQLite needs a writable temp directory for large writes, and the root filesystem is read-only.
+    tmpfs:
+      - /tmp:size=64m,mode=1777
     volumes:
       - assistant-data:/data
 

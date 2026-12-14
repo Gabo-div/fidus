@@ -49,10 +49,10 @@ const columns = `id, name, kind, base_url, model, api_key IS NOT NULL, created_a
 
 type scanner interface{ Scan(...any) error }
 
-func scan(row scanner) (Provider, error) {
+func scan(row scanner, extra ...any) (Provider, error) {
 	var p Provider
 	var created, updated int64
-	err := row.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.Model, &p.HasAPIKey, &created, &updated)
+	err := row.Scan(append([]any{&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.Model, &p.HasAPIKey, &created, &updated}, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Provider{}, ErrNotFound
 	}
@@ -256,6 +256,28 @@ func (s *Store) APIKey(ctx context.Context, id int64) (string, error) {
 	}
 	key, err := s.box.Open(sealed, keyContext(id))
 	return string(key), err
+}
+
+// WithKey returns the provider and its decrypted key from the same row, so a concurrent update never pairs the
+// key with an address it was not given for.
+func (s *Store) WithKey(ctx context.Context, id int64) (Provider, string, error) {
+	var sealed []byte
+	p, err := scan(s.db.QueryRowContext(ctx, `SELECT `+columns+`, api_key FROM ai_providers WHERE id = ?`, id), &sealed)
+	if err != nil {
+		return Provider{}, "", err
+	}
+	list := []Provider{p}
+	if err := s.withAreas(ctx, list); err != nil {
+		return Provider{}, "", err
+	}
+	if sealed == nil {
+		return list[0], "", nil
+	}
+	key, err := s.box.Open(sealed, keyContext(id))
+	if err != nil {
+		return Provider{}, "", err
+	}
+	return list[0], string(key), nil
 }
 
 func (s *Store) Delete(ctx context.Context, id int64) error {

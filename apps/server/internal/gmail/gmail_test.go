@@ -30,7 +30,8 @@ func fakeGoogle(t *testing.T) (*httptest.Server, *url.Values) {
 }
 
 func newOAuth(srv *httptest.Server, now func() time.Time) *OAuth {
-	o := NewOAuth("client-id", "client-secret", "https://fidus.example/api/oauth/google/callback", now)
+	o := NewOAuth("client-id", "client-secret", "https://fidus.example/api/oauth/google/callback", now,
+		func(context.Context, string) bool { return true })
 	o.conf.Endpoint = oauth2.Endpoint{AuthURL: srv.URL + "/auth", TokenURL: srv.URL + "/token"}
 	return o
 }
@@ -38,7 +39,7 @@ func newOAuth(srv *httptest.Server, now func() time.Time) *OAuth {
 func TestBeginAsksForOfflineReadOnlyAccessWithPKCE(t *testing.T) {
 	srv, _ := fakeGoogle(t)
 	o := newOAuth(srv, time.Now)
-	raw := o.Begin(7)
+	raw := o.Begin(7, "session")
 	u, _ := url.Parse(raw)
 	q := u.Query()
 	if q.Get("scope") != "https://www.googleapis.com/auth/gmail.readonly" || q.Get("access_type") != "offline" || q.Get("prompt") != "consent" {
@@ -56,7 +57,7 @@ func TestFinishExchangesOnceAndChecksTheState(t *testing.T) {
 	srv, form := fakeGoogle(t)
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	o := newOAuth(srv, func() time.Time { return now })
-	state := mustState(t, o.Begin(7))
+	state := mustState(t, o.Begin(7, "session"))
 
 	id, tok, err := o.Finish(context.Background(), state, "the-code")
 	if err != nil || id != 7 || tok.RefreshToken != "rt" {
@@ -71,7 +72,7 @@ func TestFinishExchangesOnceAndChecksTheState(t *testing.T) {
 	if _, _, err := o.Finish(context.Background(), "forged", "x"); !errors.Is(err, ErrBadState) {
 		t.Fatalf("unknown state: %v", err)
 	}
-	late := mustState(t, o.Begin(8))
+	late := mustState(t, o.Begin(8, "session"))
 	now = now.Add(11 * time.Minute)
 	if _, _, err := o.Finish(context.Background(), late, "x"); !errors.Is(err, ErrBadState) {
 		t.Fatalf("expired state: %v", err)

@@ -196,3 +196,56 @@ func TestLimiterBlocksBurstsAndRefills(t *testing.T) {
 		t.Fatal("did not refill")
 	}
 }
+
+func TestASessionKeyIsActiveOnlyWhileItsSessionIs(t *testing.T) {
+	svc, clock, secret := setup(t)
+	ctx := context.Background()
+
+	token, _ := svc.Login(ctx, "owner", password, code(t, secret, clock.Now()))
+	key := SessionKey(token)
+	if key == "" || strings.Contains(key, token) || !svc.Active(ctx, key) {
+		t.Fatalf("key %q for a live session", key)
+	}
+	if svc.Active(ctx, SessionKey("another")) || svc.Active(ctx, "") {
+		t.Fatal("an unknown key is not active")
+	}
+	svc.Logout(ctx, token)
+	if svc.Active(ctx, key) {
+		t.Fatal("active after logout")
+	}
+
+	clock.Advance(30 * time.Second)
+	token, _ = svc.Login(ctx, "owner", password, code(t, secret, clock.Now()))
+	key = SessionKey(token)
+	clock.Advance(SessionIdle + time.Minute)
+	if svc.Active(ctx, key) {
+		t.Fatal("active after it went idle")
+	}
+
+	token, _ = svc.Login(ctx, "owner", password, code(t, secret, clock.Now()))
+	key = SessionKey(token)
+	svc.SetOwner(ctx, "owner", "another long password")
+	if svc.Active(ctx, key) {
+		t.Fatal("active after the owner was replaced")
+	}
+}
+
+func TestASignInCheckedAgainstAReplacedOwnerOpensNoSession(t *testing.T) {
+	svc, clock, secret := setup(t)
+	ctx := context.Background()
+	generation, err := svc.check(ctx, "owner", password, code(t, secret, clock.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetOwner(ctx, "owner", "another long password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.createSession(ctx, generation); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("a session for the replaced owner: %v", err)
+	}
+	var n int
+	svc.db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("%d sessions", n)
+	}
+}

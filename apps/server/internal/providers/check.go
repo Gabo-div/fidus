@@ -27,11 +27,7 @@ func NewChecker(store *Store, client *http.Client) *Checker {
 }
 
 func (c *Checker) Check(ctx context.Context, id int64) (CheckResult, error) {
-	p, err := c.store.Get(ctx, id)
-	if err != nil {
-		return CheckResult{}, err
-	}
-	key, err := c.store.APIKey(ctx, id)
+	p, key, err := c.store.WithKey(ctx, id)
 	if err != nil {
 		return CheckResult{}, err
 	}

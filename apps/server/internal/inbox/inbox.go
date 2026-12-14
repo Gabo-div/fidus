@@ -40,6 +40,22 @@ func (s *Store) Add(ctx context.Context, sourceID int64, m ingest.Message) error
 	return err
 }
 
+// AddIfEnabled buffers a message only while its source is on; the check and the insert are one statement,
+// so a message never lands after disabling cleared the buffer.
+func (s *Store) AddIfEnabled(ctx context.Context, sourceID int64, m ingest.Message) (bool, error) {
+	payload, err := json.Marshal(m)
+	if err != nil {
+		return false, err
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO inbox (source_id, payload, received_at)
+		SELECT id, ?, ? FROM sources WHERE id = ? AND enabled = 1`, string(payload), s.now().Unix(), sourceID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 func (s *Store) Clear(ctx context.Context, sourceID int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM inbox WHERE source_id = ?`, sourceID)
 	return err

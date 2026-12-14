@@ -28,9 +28,10 @@ import (
 
 const maxBodyBytes = 1 << 20
 
-// GoogleAuth starts and finishes the Google sign-in for a Gmail source.
+// GoogleAuth starts and finishes the Google sign-in for a Gmail source. A sign-in belongs to the session that
+// started it (auth.SessionKey) and cannot be finished once that session ends.
 type GoogleAuth interface {
-	Begin(sourceID int64) string
+	Begin(sourceID int64, session string) string
 	Finish(ctx context.Context, state, code string) (sourceID int64, credentials []byte, account string, err error)
 }
 
@@ -102,7 +103,8 @@ func NewHandler(d Deps) http.Handler {
 	api := engine.Group("/api")
 	api.GET("/health", h.health)
 	api.POST("/auth/login", rateLimit(d.Limiter), h.login)
-	// Google redirects here without the SameSite=Strict session cookie; the single-use state authenticates it.
+	// Google redirects here without the SameSite=Strict session cookie; the single-use state authenticates it, and
+	// it is only valid while the session that started the sign-in is.
 	api.GET("/oauth/google/callback", rateLimit(d.OAuthLimiter), h.googleCallback)
 
 	private := api.Group("", h.requireSession)

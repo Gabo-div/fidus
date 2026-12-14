@@ -36,12 +36,14 @@ const (
 	maxPages         = 20
 )
 
-// A message has at most MaxPerMessage attachments read, a source at most MaxPerDay a day, and one Gmail run
+// A message has at most MaxPerMessage attachments read, a source at most MaxPerDay a day and one sender at most
+// MaxPerSenderPerDay of those, and one Gmail run
 // downloads at most MaxFetchBytes, so a mail full of pictures costs neither memory nor paid agent calls without bound.
 const (
-	MaxPerMessage = 5
-	MaxPerDay     = 100
-	MaxFetchBytes = 64 << 20
+	MaxPerMessage      = 5
+	MaxPerDay          = 100
+	MaxPerSenderPerDay = 20
+	MaxFetchBytes      = 64 << 20
 )
 
 // NotRead is the line that stands for the attachments of a message that were left out.

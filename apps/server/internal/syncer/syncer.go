@@ -18,6 +18,7 @@ var (
 	ErrBusy         = errors.New("syncer: this source is already syncing")
 	ErrNotConnected = errors.New("syncer: source is not connected")
 	ErrUnsupported  = errors.New("syncer: no connector for this kind of source")
+	ErrStale        = errors.New("syncer: the source was disconnected or reconnected during the sync")
 )
 
 // Batch is what a connector returns: new messages, where to resume, and credentials if it refreshed them.
@@ -114,21 +115,25 @@ func (s *Syncer) SyncSource(ctx context.Context, id int64) (ingest.Result, error
 	if err != nil {
 		return ingest.Result{}, s.fail(ctx, id, err.Error())
 	}
+	fresh := sealed
 	if batch.Credentials != nil {
-		fresh, err := Seal(s.box, id, batch.Credentials)
-		if err != nil {
+		if fresh, err = Seal(s.box, id, batch.Credentials); err != nil {
 			return ingest.Result{}, err
 		}
-		if err := s.sources.SetCredentials(ctx, id, fresh); err != nil {
-			return ingest.Result{}, err
-		}
+	}
+	if current, err := s.sources.SwapCredentials(ctx, id, sealed, fresh); err != nil {
+		return ingest.Result{}, err
+	} else if !current {
+		return ingest.Result{}, ErrStale
 	}
 	res, err := s.pipeline.Ingest(ctx, id, batch.Messages)
 	if err != nil {
 		return res, s.fail(ctx, id, err.Error())
 	}
-	if err := s.sources.SetCursor(ctx, id, batch.Cursor); err != nil {
+	if current, err := s.sources.AdvanceCursor(ctx, id, fresh, batch.Cursor); err != nil {
 		return res, err
+	} else if !current {
+		return res, ErrStale
 	}
 	s.mu.Lock()
 	broke := s.broke[id]

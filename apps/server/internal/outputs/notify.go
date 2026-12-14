@@ -2,7 +2,10 @@ package outputs
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"html"
@@ -170,21 +173,18 @@ func (s *Service) proposals(ctx context.Context, to []target) {
 		switch {
 		case it.kind == "task_updated":
 			if t, err := s.tasks.Get(ctx, it.task); err == nil && t.Status == tasks.StatusLikelyDone {
-				id := strconv.FormatInt(t.ID, 10)
 				text = "✅ Probably done:\n<b>" + html.EscapeString(t.Title) + "</b>\n" + html.EscapeString(it.detail)
-				rows = [][]button{{{Text: "Done", Data: "l:d:" + id}, {Text: "Not yet", Data: "l:r:" + id}}}
+				rows = [][]button{{taskButton("Done", "l:d", t), taskButton("Not yet", "l:r", t)}}
 			}
 		case it.task != 0:
 			if t, err := s.tasks.Get(ctx, it.task); err == nil && t.Status == tasks.StatusReview {
-				id := strconv.FormatInt(t.ID, 10)
 				text = "📝 New task to review:\n<b>" + html.EscapeString(t.Title) + "</b>"
-				rows = [][]button{{{Text: "Accept", Data: "t:a:" + id}, {Text: "Discard", Data: "t:d:" + id}}}
+				rows = [][]button{{taskButton("Accept", "t:a", t), taskButton("Discard", "t:d", t)}}
 			}
 		case it.fact != 0:
 			if f, err := s.memory.Get(ctx, it.fact); err == nil && f.Status == memory.StatusProposed {
-				id := strconv.FormatInt(f.ID, 10)
 				text = s.factText(ctx, f)
-				rows = [][]button{{{Text: "Confirm", Data: "f:c:" + id}, {Text: "Reject", Data: "f:r:" + id}}}
+				rows = [][]button{{factButton("Confirm", "f:c", f), factButton("Reject", "f:r", f)}}
 			}
 		}
 		// Undelivered proposals keep the bookmark where it is, so they go out on the next call.
@@ -280,7 +280,11 @@ func (s *Service) handle(ctx context.Context, c credentials, u update) {
 	if cb == nil || cb.From.ID != c.ChatID || cb.Message == nil || cb.Message.Chat.ID != c.ChatID {
 		return
 	}
-	result := s.press(ctx, cb.Data)
+	var sent time.Time
+	if cb.Message.Date > 0 {
+		sent = time.Unix(cb.Message.Date, 0)
+	}
+	result := s.press(ctx, cb.Data, sent)
 	if err := s.bot.answer(ctx, c.Token, cb.ID, result); err != nil {
 		slog.Warn("outputs: answer a button", "err", err)
 	}
@@ -289,14 +293,61 @@ func (s *Service) handle(ctx context.Context, c credentials, u update) {
 	}
 }
 
-func (s *Service) press(ctx context.Context, data string) string {
+// itemCheck binds a button to the exact task or fact it was sent for: SQLite can give a deleted row's id to a new one.
+func itemCheck(kind string, id int64, created time.Time, text string) string {
+	sum := sha256.Sum256([]byte(kind + "\x00" + strconv.FormatInt(id, 10) + "\x00" + strconv.FormatInt(created.Unix(), 10) + "\x00" + text))
+	return base64.RawURLEncoding.EncodeToString(sum[:8])
+}
+
+func taskButton(text, action string, t tasks.Task) button {
+	return button{Text: text, Data: action + ":" + strconv.FormatInt(t.ID, 10) + ":" + itemCheck("task", t.ID, t.CreatedAt, t.Title)}
+}
+
+func factButton(text, action string, f memory.Fact) button {
+	return button{Text: text, Data: action + ":" + strconv.FormatInt(f.ID, 10) + ":" + itemCheck("fact", f.ID, f.CreatedAt, f.Text)}
+}
+
+// sameItem reports whether a button still points at the item it was sent for. A button without a check predates
+// checks; it is trusted only for an item no newer than its message. A missing item is left to the action to report.
+func (s *Service) sameItem(ctx context.Context, kind string, id int64, check string, checked bool, sent time.Time) bool {
+	var name, text string
+	var created time.Time
+	switch kind {
+	case "t", "l":
+		t, err := s.tasks.Get(ctx, id)
+		if err != nil {
+			return true
+		}
+		name, text, created = "task", t.Title, t.CreatedAt
+	case "f":
+		f, err := s.memory.Get(ctx, id)
+		if err != nil {
+			return true
+		}
+		name, text, created = "fact", f.Text, f.CreatedAt
+	default:
+		return true
+	}
+	if checked {
+		return subtle.ConstantTimeCompare([]byte(check), []byte(itemCheck(name, id, created, text))) == 1
+	}
+	return sent.IsZero() || !created.After(sent)
+}
+
+const goneAnswer = "This suggestion is no longer there"
+
+func (s *Service) press(ctx context.Context, data string, sent time.Time) string {
 	parts := strings.SplitN(data, ":", 3)
 	if len(parts) != 3 {
 		return "Unknown action"
 	}
-	id, err := strconv.ParseInt(parts[2], 10, 64)
+	raw, check, checked := strings.Cut(parts[2], ":")
+	id, err := strconv.ParseInt(raw, 10, 64)
 	if parts[0] != "c" && err != nil {
 		return "Unknown action"
+	}
+	if parts[0] != "c" && !s.sameItem(ctx, parts[0], id, check, checked, sent) {
+		return goneAnswer
 	}
 	switch parts[0] + ":" + parts[1] {
 	case "t:a":

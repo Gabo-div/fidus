@@ -1,7 +1,6 @@
 package sources
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -168,12 +167,36 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Source, error) {
 	if !validInterval(current.SyncMinutes) {
 		return Source{}, ErrBadInterval
 	}
-	if _, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Source{}, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE sources SET name = ?, enabled = ?, provider_id = ?, sync_minutes = ?, instructions = ?, updated_at = ? WHERE id = ?`,
 		current.Name, current.Enabled, current.ProviderID, current.SyncMinutes, current.Instructions, s.now().Unix(), id); err != nil {
 		return Source{}, err
 	}
+	// Nothing drains the buffer of a source that is off, so what live connections kept for it goes.
+	if !current.Enabled {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM inbox WHERE source_id = ?`, id); err != nil {
+			return Source{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Source{}, err
+	}
 	return s.Get(ctx, id)
+}
+
+// Enabled reports whether the source is on, so live connections skip buffering and downloads for one that is off.
+func (s *Store) Enabled(ctx context.Context, id int64) (bool, error) {
+	var on bool
+	err := s.db.QueryRowContext(ctx, `SELECT enabled FROM sources WHERE id = ?`, id).Scan(&on)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return on, err
 }
 
 func validInterval(m *int) bool {
@@ -295,38 +318,56 @@ func (s *Store) MarkRead(ctx context.Context, id int64, at time.Time) error {
 
 // Connect stores the connected account and its sealed credentials; one account can back only one source of a kind.
 func (s *Store) Connect(ctx context.Context, id int64, account string, sealed []byte) (Source, error) {
+	return s.ConnectIdentity(ctx, id, "", account, sealed)
+}
+
+// ConnectIdentity is Connect for a connector that knows a stable id for the account besides its display name,
+// so a renamed account keeps its chats and the owner's choices.
+func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account string, sealed []byte) (Source, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Source{}, err
 	}
 	defer tx.Rollback()
 	var kind Kind
-	if err := tx.QueryRowContext(ctx, `SELECT kind FROM sources WHERE id = ?`, id).Scan(&kind); errors.Is(err, sql.ErrNoRows) {
+	var current, currentID, previous, previousID string
+	if err := tx.QueryRowContext(ctx, `SELECT kind, account, account_id, previous_account, previous_account_id FROM sources WHERE id = ?`, id).
+		Scan(&kind, &current, &currentID, &previous, &previousID); errors.Is(err, sql.ErrNoRows) {
 		return Source{}, ErrNotFound
 	} else if err != nil {
 		return Source{}, err
 	}
 	var taken bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources WHERE kind = ? AND id != ? AND lower(account) = lower(?) AND account != '')`,
-		kind, id, account).Scan(&taken); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources WHERE kind = ? AND id != ?
+		AND ((lower(account) = lower(?) AND account != '') OR (account_id = ? AND account_id != '' AND account != '')))`,
+		kind, id, account, identity).Scan(&taken); err != nil {
 		return Source{}, err
 	}
 	if taken {
 		return Source{}, ErrAccountInUse
 	}
-	// Chats and the owner's choices belong to the account that listed them; another account starts clean.
-	var current, previous string
-	if err := tx.QueryRowContext(ctx, `SELECT account, previous_account FROM sources WHERE id = ?`, id).Scan(&current, &previous); err != nil {
-		return Source{}, err
+	known, knownID := current, currentID
+	if known == "" {
+		known, knownID = previous, previousID
 	}
-	if known := cmp.Or(current, previous); known != "" && !strings.EqualFold(known, account) {
+	same := strings.EqualFold(known, account)
+	if knownID != "" && identity != "" {
+		same = knownID == identity
+	}
+	// Chats and the owner's choices belong to the account that listed them; another account starts clean.
+	// An empty block list would read every chat, so it reads none until the owner picks them again.
+	if known != "" && !same {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM source_chats WHERE source_id = ?`, id); err != nil {
+			return Source{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sources SET filter_mode = ? WHERE id = ? AND filter_mode = ?`, FilterAllow, id, FilterBlock); err != nil {
 			return Source{}, err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE sources SET status = ?, account = ?, previous_account = '', credentials = ?, last_error = '', updated_at = ? WHERE id = ?`,
-		StatusConnected, account, sealed, s.now().Unix(), id); err != nil {
+		UPDATE sources SET status = ?, account = ?, account_id = ?, previous_account = '', previous_account_id = '', credentials = ?,
+			last_error = '', updated_at = ? WHERE id = ?`,
+		StatusConnected, account, identity, sealed, s.now().Unix(), id); err != nil {
 		return Source{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -338,7 +379,8 @@ func (s *Store) Connect(ctx context.Context, id int64, account string, sealed []
 func (s *Store) Disconnect(ctx context.Context, id int64) (Source, error) {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE sources SET status = ?, previous_account = CASE WHEN account != '' THEN account ELSE previous_account END,
-			account = '', credentials = NULL, cursor = '', last_error = '', updated_at = ? WHERE id = ?`,
+			previous_account_id = CASE WHEN account != '' THEN account_id ELSE previous_account_id END,
+			account = '', account_id = '', credentials = NULL, cursor = '', last_error = '', updated_at = ? WHERE id = ?`,
 		StatusDisconnected, s.now().Unix(), id)
 	if err != nil {
 		return Source{}, err
@@ -353,6 +395,28 @@ func (s *Store) Disconnect(ctx context.Context, id int64) (Source, error) {
 func (s *Store) SetCredentials(ctx context.Context, id int64, sealed []byte) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sources SET credentials = ? WHERE id = ?`, sealed, id)
 	return err
+}
+
+// SwapCredentials replaces the sealed credentials only while they are still old, so a disconnect or a reconnect
+// that happened during a sync wins over the token that sync refreshed.
+func (s *Store) SwapCredentials(ctx context.Context, id int64, old, fresh []byte) (bool, error) {
+	return s.ifCurrent(ctx, `UPDATE sources SET credentials = ? WHERE id = ? AND status != ? AND credentials IS ?`,
+		fresh, id, StatusDisconnected, old)
+}
+
+// AdvanceCursor moves the cursor only while the credentials are still the ones the sync read with.
+func (s *Store) AdvanceCursor(ctx context.Context, id int64, current []byte, cursor string) (bool, error) {
+	return s.ifCurrent(ctx, `UPDATE sources SET cursor = ? WHERE id = ? AND status != ? AND credentials IS ?`,
+		cursor, id, StatusDisconnected, current)
+}
+
+func (s *Store) ifCurrent(ctx context.Context, query string, args ...any) (bool, error) {
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 func (s *Store) Credentials(ctx context.Context, id int64) ([]byte, error) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/pquerna/otp/totp"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/testutil"
 )
@@ -90,5 +91,24 @@ func TestReplacingTheOwnerUnlinksEveryOutput(t *testing.T) {
 	conn.QueryRow(`SELECT enabled, status, link_code FROM outputs`).Scan(&enabled, &status, &code)
 	if enabled != 0 || status != "pending" || len(code) < 16 {
 		t.Fatalf("enabled %d status %q code %q", enabled, status, code)
+	}
+}
+
+func TestReplacingTheOwnerSealsTheNewStartCode(t *testing.T) {
+	svc, conn := newService(t)
+	ctx := context.Background()
+	var id int64
+	if err := conn.QueryRow(`INSERT INTO outputs (name, kind, enabled, times, days, status, account, credentials, created_at, updated_at)
+		VALUES ('Phone', 'telegram', 1, '["07:00"]', '[1]', 'connected', '@bot', x'00', 0, 0) RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetOwner(ctx, "gabo", "correct horse battery"); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	conn.QueryRow(`SELECT link_code FROM outputs WHERE id = ?`, id).Scan(&stored)
+	code, err := outputs.OpenStartCode(svc.box, id, stored)
+	if err != nil || len(code) < 16 || strings.Contains(stored, code) {
+		t.Fatalf("code %q stored %q err %v", code, stored, err)
 	}
 }

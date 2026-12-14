@@ -9,7 +9,8 @@ import (
 )
 
 func TestAGroupMessageIsSignedByTheSendersNumberNotOnlyTheNameTheyChose(t *testing.T) {
-	m, _, _, src := managerFor(t)
+	m, _, conn, src := managerFor(t)
+	enableSource(t, conn, src.ID)
 	cli := whatsmeow.NewClient(m.container.NewDevice(), m.log)
 	group := types.NewJID("120363000000000000", types.GroupServer)
 	m.groups[group] = "Family"

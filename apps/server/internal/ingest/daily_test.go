@@ -19,7 +19,7 @@ func TestEachSourceHasAttachmentsReadOnlyUpToADailyCap(t *testing.T) {
 	w.p.client = func(_ providers.Provider, _ string) agents.Client { return countingAgent{w.agent, &calls} }
 	w.p.WithMedia(media.Reader{})
 	pictures := func(id string, n int) Message {
-		m := msg(id, "laura", "fotos")
+		m := msg(id, "sender-"+id, "fotos")
 		for i := 0; i < n; i++ {
 			m.Media = append(m.Media, media.File{Kind: media.Image, MIME: "image/jpeg", Data: []byte("jpg")})
 		}
@@ -65,5 +65,35 @@ func TestEachSourceHasAttachmentsReadOnlyUpToADailyCap(t *testing.T) {
 	}
 	if body := lastBody(); calls != media.MaxPerDay+2 || body != "fotos\n[image: a picture]" {
 		t.Fatalf("the cap starts again the next day: calls %d body %q", calls, body)
+	}
+}
+
+func TestOneSenderGetsOnlyPartOfTheDailyCap(t *testing.T) {
+	w := setup(t, sources.KindGmail)
+	ctx := context.Background()
+	calls := 0
+	w.p.client = func(_ providers.Provider, _ string) agents.Client { return countingAgent{w.agent, &calls} }
+	w.p.WithMedia(media.Reader{})
+	var batch []Message
+	for i := 0; i < media.MaxPerDay/media.MaxPerMessage; i++ {
+		m := msg("same"+strconv.Itoa(i), "spammer", "fotos")
+		for j := 0; j < media.MaxPerMessage; j++ {
+			m.Media = append(m.Media, media.File{Kind: media.Image, MIME: "image/jpeg", Data: []byte("jpg")})
+		}
+		batch = append(batch, m)
+	}
+	if _, err := w.p.Ingest(ctx, w.src.ID, batch); err != nil {
+		t.Fatal(err)
+	}
+	if calls != media.MaxPerSenderPerDay {
+		t.Fatalf("one sender had %d attachments read", calls)
+	}
+	friend := msg("friend", "ana", "foto")
+	friend.Media = []media.File{{Kind: media.Image, MIME: "image/jpeg", Data: []byte("jpg")}}
+	if _, err := w.p.Ingest(ctx, w.src.ID, []Message{friend}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != media.MaxPerSenderPerDay+1 {
+		t.Fatalf("another sender still gets read: calls %d", calls)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"sort"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/Gabo-div/n8n-assistant/server/internal/private"
 )
 
 //go:embed migrations/*.sql
@@ -20,6 +22,9 @@ func Open(path string) (*sql.DB, error) {
 
 // openAt migrates up to version limit; a negative limit applies every migration.
 func openAt(path string, limit int) (*sql.DB, error) {
+	if err := private.File(path); err != nil {
+		return nil, err
+	}
 	q := url.Values{}
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "journal_mode(WAL)")

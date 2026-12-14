@@ -23,6 +23,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/inbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
 	"github.com/Gabo-div/n8n-assistant/server/internal/media"
+	"github.com/Gabo-div/n8n-assistant/server/internal/private"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
@@ -60,9 +61,14 @@ type Manager struct {
 	following map[*whatsmeow.Client]bool
 	// syncs follows the chat list arriving after each link.
 	syncs map[int64]*chatSync
+	// download fetches a message's media; tests swap it so nothing reaches WhatsApp.
+	download func(context.Context, *whatsmeow.Client, whatsmeow.DownloadableMessage) ([]byte, error)
 }
 
 func NewManager(path string, s *sources.Store, box *secretbox.Box, in *inbox.Store) (*Manager, error) {
+	if err := private.File(path); err != nil {
+		return nil, err
+	}
 	q := url.Values{}
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "journal_mode(WAL)")
@@ -83,6 +89,9 @@ func NewManager(path string, s *sources.Store, box *secretbox.Box, in *inbox.Sto
 		db: conn, container: container, sources: s, box: box, inbox: in, log: log, base: base, stop: stop,
 		clients: map[int64]*whatsmeow.Client{}, pairing: map[int64]*pairSession{}, groups: map[types.JID]string{},
 		following: map[*whatsmeow.Client]bool{}, syncs: map[int64]*chatSync{},
+		download: func(ctx context.Context, cli *whatsmeow.Client, file whatsmeow.DownloadableMessage) ([]byte, error) {
+			return cli.Download(ctx, file)
+		},
 	}, nil
 }
 
@@ -356,8 +365,12 @@ func (m *Manager) handler(id int64, cli *whatsmeow.Client) whatsmeow.EventHandle
 				}
 			}
 			msg.ReplyTo = quote(evt.Message, own(cli), func(j types.JID) string { return personName(ctx, cli, j, "") })
-			msg = m.attach(id, cli, evt, msg)
-			if err := m.inbox.Add(ctx, id, msg); err != nil {
+			if on, err := m.sources.Enabled(ctx, id); err != nil {
+				slog.Warn("whatsapp: read source state", "source", id, "err", err)
+			} else if on {
+				msg = m.attach(id, cli, evt, msg)
+			}
+			if _, err := m.inbox.AddIfEnabled(ctx, id, msg); err != nil {
 				slog.Error("whatsapp: buffer message", "source", id, "err", err)
 				return false
 			}
@@ -482,7 +495,7 @@ func (m *Manager) attach(id int64, cli *whatsmeow.Client, evt *events.Message, m
 	if reads, err := m.sources.Reads(ctx, id, msg.ChatRef); err != nil || !reads {
 		return msg
 	}
-	data, err := cli.Download(ctx, file)
+	data, err := m.download(ctx, cli, file)
 	if err != nil {
 		slog.Warn("whatsapp: media not downloaded", "source", id, "err", err)
 		return msg

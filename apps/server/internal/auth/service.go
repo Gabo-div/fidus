@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 )
 
@@ -147,7 +149,7 @@ func (s *Service) SaveOwner(ctx context.Context, username, password string, e En
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO owner (id, username, password_hash, totp_secret, last_totp_step) VALUES (1, ?, ?, ?, 0)
 		ON CONFLICT (id) DO UPDATE SET username = excluded.username, password_hash = excluded.password_hash,
-			totp_secret = excluded.totp_secret, last_totp_step = 0`, username, hash, sealed); err != nil {
+			totp_secret = excluded.totp_secret, last_totp_step = 0, generation = owner.generation + 1`, username, hash, sealed); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
@@ -155,13 +157,17 @@ func (s *Service) SaveOwner(ctx context.Context, username, password string, e En
 	}
 	// A chat linked under the old owner must not keep receiving summaries or pressing buttons: each output waits
 	// for Start with a new code.
-	outputs, err := outputIDs(ctx, tx)
+	ids, err := outputIDs(ctx, tx)
 	if err != nil {
 		return err
 	}
-	for _, id := range outputs {
+	for _, id := range ids {
+		code, err := outputs.SealStartCode(s.box, id)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE outputs SET enabled = 0, status = 'pending', link_code = ?, updated_at = ? WHERE id = ?`,
-			strings.ToLower(rand.Text()), s.now().Unix(), id); err != nil {
+			code, s.now().Unix(), id); err != nil {
 			return err
 		}
 	}
@@ -186,46 +192,56 @@ func outputIDs(ctx context.Context, tx *sql.Tx) ([]int64, error) {
 }
 
 func (s *Service) Login(ctx context.Context, username, password, code string) (string, error) {
-	var storedUser, hash string
-	var sealed []byte
-	var lastStep int64
-	err := s.db.QueryRowContext(ctx, `SELECT username, password_hash, totp_secret, last_totp_step FROM owner WHERE id = 1`).
-		Scan(&storedUser, &hash, &sealed, &lastStep)
-	if errors.Is(err, sql.ErrNoRows) {
-		if _, err := s.verify(ctx, password, s.dummy()); errors.Is(err, ErrThrottled) {
-			return "", err
-		}
-		return "", ErrInvalidCredentials
-	}
+	generation, err := s.check(ctx, username, password, code)
 	if err != nil {
 		return "", err
+	}
+	return s.createSession(ctx, generation)
+}
+
+// check verifies the credentials and spends the code. It returns the owner generation they were checked against.
+func (s *Service) check(ctx context.Context, username, password, code string) (int64, error) {
+	var storedUser, hash string
+	var sealed []byte
+	var lastStep, generation int64
+	err := s.db.QueryRowContext(ctx, `SELECT username, password_hash, totp_secret, last_totp_step, generation FROM owner WHERE id = 1`).
+		Scan(&storedUser, &hash, &sealed, &lastStep, &generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err := s.verify(ctx, password, s.dummy()); errors.Is(err, ErrThrottled) {
+			return 0, err
+		}
+		return 0, ErrInvalidCredentials
+	}
+	if err != nil {
+		return 0, err
 	}
 
 	passwordOK, err := s.verify(ctx, password, hash)
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 	userOK := subtle.ConstantTimeCompare([]byte(username), []byte(storedUser)) == 1
 	if !passwordOK || !userOK {
-		return "", ErrInvalidCredentials
+		return 0, ErrInvalidCredentials
 	}
 
 	secret, err := s.box.Open(sealed, totpContext)
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 	step, ok := matchStep(string(secret), code, s.now())
 	if !ok || step <= lastStep {
-		return "", ErrInvalidCredentials
+		return 0, ErrInvalidCredentials
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE owner SET last_totp_step = ? WHERE id = 1 AND last_totp_step < ?`, step, step)
+	res, err := s.db.ExecContext(ctx, `UPDATE owner SET last_totp_step = ? WHERE id = 1 AND last_totp_step < ? AND generation = ?`,
+		step, step, generation)
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return "", ErrInvalidCredentials
+		return 0, ErrInvalidCredentials
 	}
-	return s.createSession(ctx)
+	return generation, nil
 }
 
 func (s *Service) verify(ctx context.Context, password, hash string) (bool, error) {
@@ -261,16 +277,22 @@ func matchStep(secret, code string, now time.Time) (int64, bool) {
 	return 0, false
 }
 
-func (s *Service) createSession(ctx context.Context) (string, error) {
+// createSession opens a session only while the owner is still the one the credentials were checked against.
+func (s *Service) createSession(ctx context.Context, generation int64) (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	now := s.now().Unix()
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO sessions (token_hash, created_at, last_seen_at) VALUES (?, ?, ?)`,
-		hashToken(token), now, now); err != nil {
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO sessions (token_hash, created_at, last_seen_at) SELECT ?, ?, ? FROM owner WHERE id = 1 AND generation = ?`,
+		hashToken(token), now, now, generation)
+	if err != nil {
 		return "", err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return "", ErrInvalidCredentials
 	}
 	return token, nil
 }
@@ -293,7 +315,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Session, erro
 	}
 
 	now := s.now()
-	if now.Sub(time.Unix(created, 0)) > SessionMax || now.Sub(time.Unix(lastSeen, 0)) > SessionIdle {
+	if expired(now, created, lastSeen) {
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, key); err != nil {
 			slog.Warn("auth: drop expired session", "err", err)
 		}
@@ -305,6 +327,29 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Session, erro
 		}
 	}
 	return Session{Username: username}, nil
+}
+
+// SessionKey names a session without revealing its token, so other parts can bind state to it.
+func SessionKey(token string) string {
+	return hex.EncodeToString(hashToken(token))
+}
+
+// Active reports whether the session named by key is still signed in.
+func (s *Service) Active(ctx context.Context, key string) bool {
+	raw, err := hex.DecodeString(key)
+	if err != nil || len(raw) != sha256.Size {
+		return false
+	}
+	var created, lastSeen int64
+	if err := s.db.QueryRowContext(ctx, `SELECT created_at, last_seen_at FROM sessions WHERE token_hash = ?`, raw).
+		Scan(&created, &lastSeen); err != nil {
+		return false
+	}
+	return !expired(s.now(), created, lastSeen)
+}
+
+func expired(now time.Time, created, lastSeen int64) bool {
+	return now.Sub(time.Unix(created, 0)) > SessionMax || now.Sub(time.Unix(lastSeen, 0)) > SessionIdle
 }
 
 func (s *Service) Logout(ctx context.Context, token string) error {

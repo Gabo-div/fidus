@@ -132,20 +132,63 @@ function readJson(request, maxBytes) {
   })
 }
 
+// At most `max` holders at once; a caller that waits longer than `waitMs` gets false and no slot.
+function slots(max, waitMs) {
+  let free = max
+  const waiting = []
+  const release = () => {
+    const next = waiting.shift()
+    if (next) next()
+    else free++
+  }
+  const acquire = () => {
+    if (free > 0) {
+      free--
+      return Promise.resolve(true)
+    }
+    return new Promise((resolve) => {
+      const grant = () => {
+        clearTimeout(timer)
+        resolve(true)
+      }
+      const timer = setTimeout(() => {
+        waiting.splice(waiting.indexOf(grant), 1)
+        resolve(false)
+      }, waitMs)
+      waiting.push(grant)
+    })
+  }
+  return { acquire, release }
+}
+
 // Concurrent checks for one token share a single `claude auth status`, and the answer is kept briefly.
-function healthChecker({ bin, cacheMs }) {
+// Distinct tokens share a few process slots, so a flood of made-up tokens cannot start a process each.
+function healthChecker({ bin, cacheMs, maxChecks, waitMs }) {
   const cache = new Map()
+  const limit = slots(maxChecks, waitMs)
+  const check = async (token) => {
+    if (!(await limit.acquire())) return { loggedIn: false, checked: false }
+    try {
+      return { loggedIn: await authStatus(bin, token), checked: true }
+    } finally {
+      limit.release()
+    }
+  }
   return (token) => {
     const now = Date.now()
     for (const [key, entry] of cache) if (entry.expires <= now) cache.delete(key)
     const key = createHash('sha256').update(token).digest('hex')
     let entry = cache.get(key)
     if (!entry) {
-      entry = { expires: Infinity, result: authStatus(bin, token) }
-      entry.result.then(() => (entry.expires = Date.now() + cacheMs))
-      cache.set(key, entry)
+      const current = { expires: Infinity, result: check(token) }
+      current.result.then(({ checked }) => {
+        if (checked) current.expires = Date.now() + cacheMs
+        else if (cache.get(key) === current) cache.delete(key)
+      })
+      cache.set(key, current)
+      entry = current
     }
-    return entry.result
+    return entry.result.then(({ loggedIn }) => loggedIn)
   }
 }
 
@@ -171,12 +214,14 @@ export function createServer({
   maxBodyBytes = 16 * 1024 * 1024,
   maxQueue = 20,
   healthCacheMs = 30000,
+  maxHealthChecks = 2,
+  healthWaitMs = 5000,
   log = console.warn,
 }) {
   // The service's own token is only for the legacy n8n workflow, which sends none.
   if (serviceToken) log('CLAUDE_CODE_OAUTH_TOKEN is set: requests without a token run on the service subscription')
   const tokenOf = (request) => bearer(request) || serviceToken || undefined
-  const health = healthChecker({ bin, cacheMs: healthCacheMs })
+  const health = healthChecker({ bin, cacheMs: healthCacheMs, maxChecks: maxHealthChecks, waitMs: healthWaitMs })
   let queue = Promise.resolve()
   let pending = 0
   const send = (response, status, body, headers = {}) => {

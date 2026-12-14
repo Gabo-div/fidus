@@ -42,14 +42,16 @@ type harness struct {
 }
 
 type fakeGoogle struct {
-	began   []int64
-	source  int64
-	account string
-	err     error
+	began    []int64
+	sessions []string
+	source   int64
+	account  string
+	err      error
 }
 
-func (g *fakeGoogle) Begin(id int64) string {
+func (g *fakeGoogle) Begin(id int64, session string) string {
 	g.began = append(g.began, id)
+	g.sessions = append(g.sessions, session)
 	return "https://accounts.example/auth?state=s"
 }
 

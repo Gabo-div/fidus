@@ -35,23 +35,30 @@ var ErrBadState = errors.New("gmail: unknown or expired sign-in attempt")
 
 type pending struct {
 	source   int64
+	session  string
 	verifier string
 	expires  time.Time
 }
 
+// SessionCheck reports whether the session that started a sign-in is still signed in.
+type SessionCheck func(ctx context.Context, session string) bool
+
 // OAuth runs Google's authorization code flow with PKCE. The state is random, single use and expires after
 // ten minutes; it is what protects the callback, since the session cookie is not sent on the way back from Google.
+// Each state belongs to the session that started it and dies with it.
 type OAuth struct {
 	conf    *oauth2.Config
 	now     func() time.Time
+	active  SessionCheck
 	mu      sync.Mutex
 	pending map[string]pending
 }
 
-func NewOAuth(clientID, clientSecret, redirectURL string, now func() time.Time) *OAuth {
+func NewOAuth(clientID, clientSecret, redirectURL string, now func() time.Time, active SessionCheck) *OAuth {
 	return &OAuth{
 		conf:    &oauth2.Config{ClientID: clientID, ClientSecret: clientSecret, RedirectURL: redirectURL, Scopes: []string{Scope}, Endpoint: google.Endpoint},
 		now:     now,
+		active:  active,
 		pending: map[string]pending{},
 	}
 }
@@ -62,7 +69,7 @@ func randomState() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func (o *OAuth) Begin(sourceID int64) string {
+func (o *OAuth) Begin(sourceID int64, session string) string {
 	state, verifier := randomState(), oauth2.GenerateVerifier()
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -71,7 +78,7 @@ func (o *OAuth) Begin(sourceID int64) string {
 			delete(o.pending, k)
 		}
 	}
-	o.pending[state] = pending{source: sourceID, verifier: verifier, expires: o.now().Add(10 * time.Minute)}
+	o.pending[state] = pending{source: sourceID, session: session, verifier: verifier, expires: o.now().Add(10 * time.Minute)}
 	return o.conf.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.ApprovalForce, oauth2.S256ChallengeOption(verifier))
 }
 
@@ -80,7 +87,7 @@ func (o *OAuth) Finish(ctx context.Context, state, code string) (int64, *oauth2.
 	p, ok := o.pending[state]
 	delete(o.pending, state)
 	o.mu.Unlock()
-	if !ok || o.now().After(p.expires) {
+	if !ok || o.now().After(p.expires) || o.active == nil || !o.active(ctx, p.session) {
 		return 0, nil, ErrBadState
 	}
 	tok, err := o.conf.Exchange(ctx, code, oauth2.VerifierOption(p.verifier))

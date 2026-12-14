@@ -8,8 +8,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
+	"github.com/Gabo-div/n8n-assistant/server/internal/links"
 	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
@@ -81,10 +82,12 @@ type Pipeline struct {
 	media     *media.Reader
 	now       func() time.Time
 
-	// readToday counts the attachments each source had read on day; it lives in memory, so a restart resets it.
+	// readToday and bySender count the attachments each source and each of its senders had read on day; they live in
+	// memory, so a restart resets them.
 	readMu    sync.Mutex
 	day       string
 	readToday map[int64]int
+	bySender  map[string]int
 }
 
 func New(db *sql.DB, s *sources.Store, t *tasks.Store, m *memory.Store, p *providers.Store, client ClientFor, now func() time.Time) *Pipeline {
@@ -128,11 +131,7 @@ func (p *Pipeline) Ingest(ctx context.Context, sourceID int64, msgs []Message) (
 	if len(fresh) == 0 {
 		return res, p.sources.MarkRead(ctx, src.ID, p.now())
 	}
-	provider, err := p.providers.Get(ctx, *src.ProviderID)
-	if err != nil {
-		return res, err
-	}
-	key, err := p.providers.APIKey(ctx, provider.ID)
+	provider, key, err := p.providers.WithKey(ctx, *src.ProviderID)
 	if err != nil {
 		return res, err
 	}
@@ -310,53 +309,27 @@ func toAgent(m Message) agents.Message {
 	return out
 }
 
-var urlPattern = regexp.MustCompile(`(?i)https?://[^\s<>"')\]]+|\b(?:[a-z0-9-]+\.)+([a-z]{2,})\b(?::\d+)?(?:/[^\s<>"')\]]*)?`)
-
-// countryDomains are the two-letter top-level domains in use. Any other two-letter ending ("EE.UU.", "p.ej.",
-// "Node.js") is ordinary text, while every longer one counts as a domain so that new ones are never missed.
-var countryDomains = func() map[string]bool {
-	set := map[string]bool{}
-	for _, d := range strings.Fields(`ac ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bm bn bo br bs bt bw by bz
-		ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg er es et eu fi fj fk fm fo fr
-		ga gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp
-		ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mg mh mk ml mm mn mo mp mq mr ms mt
-		mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru
-		rw sa sb sc sd se sg sh si sk sl sm sn so sr ss st su sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz
-		ua ug uk us uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw`) {
-		set[d] = true
-	}
-	return set
-}()
-
 // keepLinks removes links the agent wrote, with or without a scheme, that do not appear in the messages it was given.
 func keepLinks(text string, batch []Message) string {
-	var seen []string
+	seen := make([]string, 0, 3*len(batch))
 	for _, m := range batch {
-		seen = append(seen, strings.ToLower(m.Body), strings.ToLower(m.Subject), strings.ToLower(m.Link))
+		seen = append(seen, m.Body, m.Subject, m.Link)
 	}
-	return urlPattern.ReplaceAllStringFunc(text, func(match string) string {
-		link := strings.TrimRight(match, ".,;:!?")
-		if parts := urlPattern.FindStringSubmatch(link); parts != nil && len(parts[1]) == 2 && !countryDomains[strings.ToLower(parts[1])] {
-			return match
-		}
-		for _, s := range seen {
-			if strings.Contains(s, strings.ToLower(link)) {
-				return match
-			}
-		}
-		return "[link removed]" + match[len(link):]
-	})
+	return links.Keep(text, seen)
 }
 
-// allow grants up to want attachment reads to a source within its daily cap and returns how many it may read.
-func (p *Pipeline) allow(sourceID int64, want int) int {
+// allow grants up to want attachment reads to a sender of a source within the daily caps of both and returns how
+// many it may read.
+func (p *Pipeline) allow(sourceID int64, sender string, want int) int {
 	p.readMu.Lock()
 	defer p.readMu.Unlock()
 	if day := p.now().Format(time.DateOnly); day != p.day || p.readToday == nil {
-		p.day, p.readToday = day, map[int64]int{}
+		p.day, p.readToday, p.bySender = day, map[int64]int{}, map[string]int{}
 	}
-	n := min(want, max(media.MaxPerDay-p.readToday[sourceID], 0))
+	key := strconv.FormatInt(sourceID, 10) + "\x00" + sender
+	n := min(want, max(media.MaxPerDay-p.readToday[sourceID], 0), max(media.MaxPerSenderPerDay-p.bySender[key], 0))
 	p.readToday[sourceID] += n
+	p.bySender[key] += n
 	return n
 }
 
@@ -367,7 +340,7 @@ func (p *Pipeline) read(ctx context.Context, sourceID int64, client agents.Clien
 	for i, m := range batch {
 		keep := min(len(m.Media), media.MaxPerMessage)
 		if len(m.Media) > 0 {
-			keep = p.allow(sourceID, keep)
+			keep = p.allow(sourceID, m.ChatRef+"\x00"+m.Author, keep)
 		}
 		if extra := len(m.Media) - keep; extra > 0 {
 			m.Media = m.Media[:keep]
@@ -512,7 +485,7 @@ func contextOf(batch []Message, ev []int) []tasks.Context {
 	out := make([]tasks.Context, 0, len(ev))
 	for _, i := range ev {
 		m := batch[i]
-		out = append(out, tasks.Context{Kind: m.Kind, Author: clip(m.Author, 200), Subject: clip(m.Subject, 300), Body: clip(m.Body, maxBody), Link: m.Link, SentAt: m.SentAt})
+		out = append(out, tasks.Context{Kind: m.Kind, Author: clip(author(m.Author, m.FromOwner), 200), Subject: clip(m.Subject, 300), Body: clip(m.Body, maxBody), Link: m.Link, SentAt: m.SentAt})
 	}
 	return out
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
+	"github.com/Gabo-div/n8n-assistant/server/internal/links"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
@@ -138,11 +139,7 @@ func (c *Compactor) due(ctx context.Context, provider int64) bool {
 }
 
 func (c *Compactor) compact(ctx context.Context, providerID int64, facts []memory.Fact) error {
-	prov, err := c.providers.Get(ctx, providerID)
-	if err != nil {
-		return err
-	}
-	key, err := c.providers.APIKey(ctx, prov.ID)
+	prov, key, err := c.providers.WithKey(ctx, providerID)
 	if err != nil {
 		return err
 	}
@@ -227,6 +224,11 @@ func guard(m agents.Merge, byID map[int64]memory.Fact, used map[int64]bool) (mem
 	if len(originals) < 2 {
 		return memory.New{}, false
 	}
+	facts := make([]string, len(originals))
+	for i, f := range originals {
+		facts[i] = f.Text
+	}
+	text = links.Keep(text, facts)
 	merged := fold(text)
 	first := originals[0]
 	var ids []int64

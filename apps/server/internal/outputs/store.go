@@ -89,15 +89,21 @@ func (s *Store) accountTaken(ctx context.Context, account string) (bool, error) 
 	return taken, err
 }
 
-func (s *Store) create(ctx context.Context, name string, times []string, days []int, account, code string) (int64, error) {
+func (s *Store) create(ctx context.Context, name string, times []string, days []int, account string) (int64, error) {
 	t, _ := json.Marshal(times)
 	d, _ := json.Marshal(days)
 	now := s.now().Unix()
 	var id int64
 	err := s.db.QueryRowContext(ctx, `
-		INSERT INTO outputs (name, kind, times, days, account, link_code, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`, name, KindTelegram, string(t), string(d), account, code, now, now).Scan(&id)
+		INSERT INTO outputs (name, kind, times, days, account, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`, name, KindTelegram, string(t), string(d), account, now, now).Scan(&id)
 	return id, err
+}
+
+// setStartCode stores a code sealed by SealStartCode.
+func (s *Store) setStartCode(ctx context.Context, id int64, sealed string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE outputs SET link_code = ? WHERE id = ?`, sealed, id)
+	return err
 }
 
 func (s *Store) Update(ctx context.Context, id int64, p Patch) (Output, error) {

@@ -44,7 +44,7 @@ func TestPollerRefreshesAnExpiredTokenAndResumesFromTheCursor(t *testing.T) {
 }
 
 func TestPollerRejectsBrokenCredentials(t *testing.T) {
-	p := Poller{OAuth: NewOAuth("a", "b", "c", time.Now), API: "http://127.0.0.1:1", Now: time.Now}
+	p := Poller{OAuth: NewOAuth("a", "b", "c", time.Now, nil), API: "http://127.0.0.1:1", Now: time.Now}
 	if _, err := p.Poll(context.Background(), sources.Source{}, []byte("not json"), ""); err == nil {
 		t.Fatal("broken credentials are an error")
 	}

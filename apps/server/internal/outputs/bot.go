@@ -84,6 +84,8 @@ type botMessage struct {
 	MessageID int64  `json:"message_id"`
 	Text      string `json:"text"`
 	Chat      chat   `json:"chat"`
+	// Date is when the message was sent, in Unix seconds; 0 when Telegram no longer shows the message.
+	Date int64 `json:"date"`
 }
 
 type update struct {

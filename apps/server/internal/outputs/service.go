@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base32"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"html"
@@ -83,6 +84,32 @@ func startCode() string {
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
 }
 
+func startCodeContext(id int64) string {
+	return "output:" + strconv.FormatInt(id, 10) + ":start_code"
+}
+
+// SealStartCode mints a new one-time start code for output id, sealed for the link_code column.
+func SealStartCode(box *secretbox.Box, id int64) (string, error) {
+	sealed, err := box.Seal([]byte(startCode()), startCodeContext(id))
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+// OpenStartCode reads a code stored by SealStartCode for the same output.
+func OpenStartCode(box *secretbox.Box, id int64, stored string) (string, error) {
+	sealed, err := base64.StdEncoding.DecodeString(stored)
+	if err != nil {
+		return "", secretbox.ErrOpen
+	}
+	code, err := box.Open(sealed, startCodeContext(id))
+	if err != nil {
+		return "", err
+	}
+	return string(code), nil
+}
+
 func (s *Service) Create(ctx context.Context, c Create) (Output, error) {
 	if err := validSchedule(c.Times, c.Days); err != nil {
 		return Output{}, err
@@ -96,7 +123,7 @@ func (s *Service) Create(ctx context.Context, c Create) (Output, error) {
 	} else if taken {
 		return Output{}, ErrBotInUse
 	}
-	id, err := s.store.create(ctx, c.Name, c.Times, c.Days, "@"+username, startCode())
+	id, err := s.store.create(ctx, c.Name, c.Times, c.Days, "@"+username)
 	if err != nil {
 		return Output{}, err
 	}
@@ -107,7 +134,30 @@ func (s *Service) Create(ctx context.Context, c Create) (Output, error) {
 	if err := s.store.setCredentials(ctx, id, sealed); err != nil {
 		return Output{}, err
 	}
+	if _, err := s.newStartCode(ctx, id); err != nil {
+		return Output{}, err
+	}
 	return s.store.Get(ctx, id)
+}
+
+func (s *Service) newStartCode(ctx context.Context, id int64) (string, error) {
+	stored, err := SealStartCode(s.box, id)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.setStartCode(ctx, id, stored); err != nil {
+		return "", err
+	}
+	return OpenStartCode(s.box, id, stored)
+}
+
+// pendingCode returns the pending output's code; a missing or unreadable one, such as a code stored in clear before
+// codes were sealed, is replaced.
+func (s *Service) pendingCode(ctx context.Context, id int64, stored string) (string, error) {
+	if code, err := OpenStartCode(s.box, id, stored); err == nil {
+		return code, nil
+	}
+	return s.newStartCode(ctx, id)
 }
 
 // Link reads the bot's new messages and links the private chat that sent /start with this output's code.
@@ -119,7 +169,11 @@ func (s *Service) Link(ctx context.Context, id int64) (LinkStatus, error) {
 	if out.Status != StatusPending {
 		return LinkStatus{Status: out.Status}, nil
 	}
-	code, offset, err := s.store.pairing(ctx, id)
+	stored, offset, err := s.store.pairing(ctx, id)
+	if err != nil {
+		return LinkStatus{}, err
+	}
+	code, err := s.pendingCode(ctx, id, stored)
 	if err != nil {
 		return LinkStatus{}, err
 	}
