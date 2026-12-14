@@ -33,6 +33,7 @@ func (f *fakeWhatsApp) Disconnect(_ context.Context, id int64) error {
 type fakeTelegram struct {
 	began        []int64
 	submitted    []string
+	qr           int
 	login        telegram.Login
 	err          error
 	disconnected []int64
@@ -45,6 +46,11 @@ func (f *fakeTelegram) Begin(id int64) (telegram.Login, error) {
 
 func (f *fakeTelegram) Submit(_ context.Context, _ int64, value string) (telegram.Login, error) {
 	f.submitted = append(f.submitted, value)
+	return f.login, f.err
+}
+
+func (f *fakeTelegram) QR(context.Context, int64) (telegram.Login, error) {
+	f.qr++
 	return f.login, f.err
 }
 
@@ -160,5 +166,36 @@ func TestTelegramInputErrorsCarryTheStep(t *testing.T) {
 	got := decode[LinkError](t, rec)
 	if rec.Code != http.StatusUnprocessableEntity || got.Error != "The code expired; start again" || got.Step != "phone" {
 		t.Fatalf("%d %+v", rec.Code, got)
+	}
+}
+
+func TestTelegramSignsInWithAQRCode(t *testing.T) {
+	tgm := &fakeTelegram{}
+	h := newHarnessWith(t, func(d *Deps) { d.Telegram = tgm })
+	h.login()
+	src := decode[sources.Source](t, h.do("POST", "/api/sources", map[string]any{"name": "Telegram", "kind": "telegram"}))
+	path := "/api/sources/" + itoa(src.ID)
+	h.do("POST", path+"/connect", nil)
+
+	tgm.login = telegram.Login{Step: telegram.StepQR, QR: "tg://login?token=abc"}
+	got := decode[LinkStatus](t, h.do("POST", path+"/link/qr", nil))
+	if got.Step != "qr" || !strings.HasPrefix(got.QR, "data:image/png;base64,") || tgm.qr != 1 {
+		t.Fatalf("qr %+v asked %d", got, tgm.qr)
+	}
+	if poll := decode[LinkStatus](t, h.do("GET", path+"/link", nil)); poll.QR != got.QR {
+		t.Fatalf("the status must carry the code: %+v", poll)
+	}
+	tgm.login = telegram.Login{Step: telegram.StepQR}
+	if poll := decode[LinkStatus](t, h.do("GET", path+"/link", nil)); poll.Step != "qr" || poll.QR != "" {
+		t.Fatalf("no code yet: %+v", poll)
+	}
+
+	tgm.err = telegram.ErrNoLogin
+	if rec := h.do("POST", path+"/link/qr", nil); rec.Code != http.StatusConflict {
+		t.Fatalf("no sign-in: %d", rec.Code)
+	}
+	wa := decode[sources.Source](t, h.do("POST", "/api/sources", map[string]any{"name": "Phone", "kind": "whatsapp"}))
+	if rec := h.do("POST", "/api/sources/"+itoa(wa.ID)+"/link/qr", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("whatsapp: %d", rec.Code)
 	}
 }

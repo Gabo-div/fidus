@@ -374,19 +374,39 @@ func pairingStatus(p whatsapp.Pairing) LinkStatus {
 		if p.Code == "" {
 			return LinkStatus{Step: "qr"}
 		}
-		png, err := qrcode.Encode(p.Code, qrcode.Medium, 320)
+		img, err := qrImage(p.Code)
 		if err != nil {
 			return LinkStatus{Step: "failed", Message: "could not draw the QR code"}
 		}
-		return LinkStatus{Step: "qr", QR: "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}
+		return LinkStatus{Step: "qr", QR: img}
 	case whatsapp.StatusIdle:
 		return LinkStatus{Step: "idle"}
 	}
 	return LinkStatus{Step: string(p.Status), Message: p.Error}
 }
 
+// qrImage draws a QR code as a PNG data URL for an <img>.
+func qrImage(code string) (string, error) {
+	png, err := qrcode.Encode(code, qrcode.Medium, 320)
+	if err != nil {
+		return "", err
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(png), nil
+}
+
 func loginStatus(l telegram.Login) LinkStatus {
-	return LinkStatus{Step: string(l.Step), Hint: l.Hint, Message: l.Error}
+	status := LinkStatus{Step: string(l.Step), Hint: l.Hint, Message: l.Error}
+	if l.Step == telegram.StepQR {
+		if l.QR == "" {
+			return status
+		}
+		img, err := qrImage(l.QR)
+		if err != nil {
+			return LinkStatus{Step: "failed", Message: "could not draw the QR code"}
+		}
+		status.QR = img
+	}
+	return status
 }
 
 func (h *handlers) linkStatus(c *gin.Context) {
@@ -431,6 +451,31 @@ func (h *handlers) submitLink(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
 	defer cancel()
 	login, err := h.d.Telegram.Submit(ctx, id, strings.TrimSpace(req.Value))
+	answerLogin(c, login, err)
+}
+
+// linkWithQR switches a Telegram sign-in to a QR code; GET /link then keeps the code fresh until it is scanned.
+func (h *handlers) linkWithQR(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	src, err := h.d.Sources.Get(c.Request.Context(), id)
+	if err != nil {
+		sourceFailed(c, err)
+		return
+	}
+	if src.Kind != sources.KindTelegram || h.d.Telegram == nil {
+		fail(c, http.StatusBadRequest, "only Telegram sources sign in with a QR code this way")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
+	defer cancel()
+	login, err := h.d.Telegram.QR(ctx, id)
+	answerLogin(c, login, err)
+}
+
+func answerLogin(c *gin.Context, login telegram.Login, err error) {
 	var input *telegram.InputError
 	switch {
 	case errors.As(err, &input):

@@ -332,7 +332,7 @@ export function useConnectWithFields() {
   })
 }
 
-// useLinkStatus polls while a WhatsApp QR code is waiting to be scanned; codes rotate every 20 seconds or so.
+// useLinkStatus polls while a WhatsApp or Telegram QR code is waiting to be scanned; codes rotate every 20 to 30 seconds.
 export function useLinkStatus(id: number, enabled: boolean) {
   return useQuery({
     queryKey: keys.link(id),
@@ -346,6 +346,10 @@ export function useLinkStatus(id: number, enabled: boolean) {
 
 export function useSubmitLink() {
   return useMutation({ mutationFn: ({ id, value }: { id: number; value: string }) => api.submitLink(id, { value }) })
+}
+
+export function useLinkWithQR() {
+  return useMutation({ mutationFn: (id: number) => api.linkWithQR(id) })
 }
 
 export function useDisconnectSource() {
