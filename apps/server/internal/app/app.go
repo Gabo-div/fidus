@@ -15,6 +15,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/bitbucket"
 	"github.com/Gabo-div/n8n-assistant/server/internal/connect"
 	"github.com/Gabo-div/n8n-assistant/server/internal/discord"
+	"github.com/Gabo-div/n8n-assistant/server/internal/feed"
 	"github.com/Gabo-div/n8n-assistant/server/internal/github"
 	"github.com/Gabo-div/n8n-assistant/server/internal/jira"
 	"github.com/Gabo-div/n8n-assistant/server/internal/slack"
@@ -154,6 +155,7 @@ func newConnectors(now func() time.Time) map[sources.Kind]connect.Connector {
 		sources.KindBitbucket: bitbucket.New(client, now),
 		sources.KindSlack:     slack.New(client, now),
 		sources.KindDiscord:   discord.New(client, now),
+		sources.KindFeed:      feed.New(client, now),
 	}
 }
 

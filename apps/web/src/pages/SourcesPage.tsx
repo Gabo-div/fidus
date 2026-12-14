@@ -10,6 +10,7 @@ import { EditSourceDialog } from '@/components/sources/EditSourceDialog'
 import { LinkDialog } from '@/components/sources/LinkDialog'
 import { TokenDialog } from '@/components/sources/TokenDialog'
 import { isTokenKind } from '@/lib/tokenSources'
+import { FeedDialog } from '@/components/sources/FeedDialog'
 import { NewSourceDialog } from '@/components/sources/NewSourceDialog'
 import { SOURCE_KINDS, sourceItems } from '@/components/tasks/sourceMeta'
 import { Button } from '@/components/ui/Button'
@@ -275,7 +276,9 @@ export default function SourcesPage() {
       )}
       {chats && <ChatsDialog source={chats} onClose={() => setChats(null)} />}
       {linking &&
-        (isTokenKind(linking.kind) ? (
+        (linking.kind === 'feed' ? (
+          <FeedDialog source={linking} onClose={() => setLinking(null)} />
+        ) : isTokenKind(linking.kind) ? (
           <TokenDialog source={{ ...linking, kind: linking.kind }} onClose={() => setLinking(null)} />
         ) : (
           <LinkDialog source={linking} onClose={() => setLinking(null)} />

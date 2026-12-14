@@ -332,6 +332,11 @@ export function useConnectWithFields() {
   })
 }
 
+// useTestSource sends a source's request once without keeping it; nothing changes, so no cache is refreshed.
+export function useTestSource() {
+  return useMutation({ mutationFn: ({ id, fields }: { id: number; fields: Record<string, string> }) => api.testSource(id, { fields }) })
+}
+
 // useLinkStatus polls while a WhatsApp or Telegram QR code is waiting to be scanned; codes rotate every 20 to 30 seconds.
 export function useLinkStatus(id: number, enabled: boolean) {
   return useQuery({

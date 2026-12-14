@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/connect"
@@ -185,6 +186,7 @@ func (h *handlers) sourceChats(c *gin.Context) {
 		sourceFailed(c, err)
 		return
 	}
+	h.listChats(ctx, src)
 	chats, err := h.d.Sources.Chats(ctx, id)
 	if err != nil {
 		sourceFailed(c, err)
@@ -195,6 +197,68 @@ func (h *handlers) sourceChats(c *gin.Context) {
 		out.Syncing, out.Progress = s.ChatSync(id)
 	}
 	c.JSON(http.StatusOK, out)
+}
+
+// listEvery is how often opening the chat list asks the service again; the dialog polls every couple of seconds.
+const listEvery = 5 * time.Minute
+
+// listings remembers when each source last asked its service for what it can read.
+type listings struct {
+	mu   sync.Mutex
+	last map[int64]time.Time
+}
+
+func (l *listings) due(id int64, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if at, ok := l.last[id]; ok && now.Sub(at) < listEvery {
+		return false
+	}
+	if l.last == nil {
+		l.last = map[int64]time.Time{}
+	}
+	l.last[id] = now
+	return true
+}
+
+// listChats starts recording what a connected token source can read, so the owner can choose before any message
+// arrives. The service is asked in the background, since the dialog polls the chats already stored.
+// A failure only leaves the chats already known, and waits for the next turn too, so a service that is down is not asked every poll.
+func (h *handlers) listChats(ctx context.Context, src sources.Source) {
+	lister, ok := h.d.Connectors[src.Kind].(connect.Lister)
+	if !ok || src.Status != sources.StatusConnected || !h.listed.due(src.ID, time.Now()) {
+		return
+	}
+	failed := func(err error) {
+		slog.Warn("could not list what a source reads", "source", src.ID, "err", err)
+	}
+	sealed, err := h.d.Sources.Credentials(ctx, src.ID)
+	if err != nil {
+		failed(err)
+		return
+	}
+	raw, err := syncer.Open(h.d.Box, src.ID, sealed)
+	if err != nil {
+		failed(err)
+		return
+	}
+	fields, err := connect.Decode(raw)
+	if err != nil {
+		failed(err)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		chats, err := lister.Chats(ctx, fields)
+		if err != nil {
+			failed(err)
+			return
+		}
+		if err := h.d.Sources.UpsertChats(ctx, src.ID, chats); err != nil {
+			failed(err)
+		}
+	}()
 }
 
 func (h *handlers) setSourceFilter(c *gin.Context) {
@@ -313,6 +377,50 @@ func (h *handlers) sourceManifest(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, ManifestResponse{Manifest: m.Manifest()})
+}
+
+// testSource sends a source's request once with what the owner wrote, so they see the answer before connecting.
+func (h *handlers) testSource(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	src, err := h.d.Sources.Get(c.Request.Context(), id)
+	if err != nil {
+		sourceFailed(c, err)
+		return
+	}
+	tester, ok := h.d.Connectors[src.Kind].(connect.Tester)
+	if !ok {
+		fail(c, http.StatusNotFound, "this kind of source sends a fixed request")
+		return
+	}
+	var req TestRequest
+	if err := c.ShouldBindJSON(&req); errors.Is(err, io.EOF) {
+		fail(c, http.StatusUnprocessableEntity, "write the request to test")
+		return
+	} else if err != nil {
+		bindFailed(c, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	p, err := tester.Test(ctx, connect.Fields(req.Fields), req.Cursor)
+	if connect.IsRefused(err) {
+		fail(c, http.StatusUnprocessableEntity, err.Error())
+		return
+	} else if err != nil {
+		internal(c, err)
+		return
+	}
+	res := TestResponse{
+		Status: p.Status, DurationMS: float64(p.Duration.Microseconds()) / 1000, ContentType: p.ContentType, Size: p.Size, Headers: p.Headers,
+		Body: p.Body, Clipped: p.Clipped, Cursor: p.Cursor, Logs: p.Logs, Error: p.Error, Messages: make([]TestMessage, len(p.Messages)),
+	}
+	for i, m := range p.Messages {
+		res.Messages[i] = TestMessage{ID: m.ExternalID, Chat: m.ChatRef, ChatName: m.ChatName, From: m.Author, Subject: m.Subject, Text: m.Body, Link: m.Link, At: m.SentAt}
+	}
+	c.JSON(http.StatusOK, res)
 }
 
 // connectWithFields checks what the owner pasted with the service before keeping it, sealed for this source.

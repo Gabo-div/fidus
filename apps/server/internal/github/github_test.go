@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -533,5 +534,162 @@ func TestLinkFollowsOnlyBase(t *testing.T) {
 		if got := c.ours(raw); got != want {
 			t.Errorf("ours(%q) = %v, want %v", raw, got, want)
 		}
+	}
+}
+
+var _ connect.Lister = (*Connector)(nil)
+
+func repo(name string, pushed string) map[string]any {
+	r := map[string]any{"full_name": name, "name": name[strings.Index(name, "/")+1:], "pushed_at": nil}
+	if pushed != "" {
+		r["pushed_at"] = pushed
+	}
+	return r
+}
+
+// repoPages serves /user/repos as the given pages, linking each to the next, and records every query.
+func repoPages(t *testing.T, pages ...[]map[string]any) (*Connector, *[]url.Values) {
+	t.Helper()
+	var mu sync.Mutex
+	var queries []url.Values
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("connector sent %s %s; it must only read", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+testToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/user/repos" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		queries = append(queries, r.URL.Query())
+		mu.Unlock()
+		n, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if n <= 0 {
+			n = 1
+		}
+		if n < len(pages) {
+			u := *r.URL
+			q := u.Query()
+			q.Set("page", strconv.Itoa(n+1))
+			u.RawQuery = q.Encode()
+			w.Header().Set("Link", fmt.Sprintf(`<%s%s>; rel="next"`, srv.URL, u.RequestURI()))
+		}
+		json.NewEncoder(w).Encode(pages[n-1])
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.Client(), func() time.Time { return now })
+	c.Base = srv.URL
+	return c, &queries
+}
+
+func TestChatsListsRepositoriesTheTokenSees(t *testing.T) {
+	c, queries := repoPages(t, []map[string]any{
+		repo("acme/api", "2026-12-13T10:00:00Z"),
+		repo("octo/empty", ""),
+	})
+	chats, err := c.Chats(context.Background(), connect.Fields{"token": " " + testToken + "\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 2 {
+		t.Fatalf("chats = %+v", chats)
+	}
+	pushed := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	api := chats[0]
+	if api.Ref != "acme/api" || api.Name != "acme/api" || api.Kind != sources.ChatGroup || api.LastMessageAt == nil || !api.LastMessageAt.Equal(pushed) {
+		t.Fatalf("first chat = %+v", api)
+	}
+	if chats[1].Ref != "octo/empty" || chats[1].LastMessageAt != nil {
+		t.Fatalf("second chat = %+v", chats[1])
+	}
+	q := (*queries)[0]
+	if q.Get("sort") != "pushed" || q.Get("direction") != "desc" || q.Get("per_page") != "100" || q.Get("affiliation") != "owner,collaborator,organization_member" {
+		t.Fatalf("query = %v", q)
+	}
+}
+
+func TestChatsReadsAtMostThreePages(t *testing.T) {
+	var pages [][]map[string]any
+	for p := range 5 {
+		var page []map[string]any
+		for i := range 100 {
+			page = append(page, repo(fmt.Sprintf("acme/r%d-%d", p, i), ""))
+		}
+		pages = append(pages, page)
+	}
+	c, queries := repoPages(t, pages...)
+	chats, err := c.Chats(context.Background(), connect.Fields{"token": testToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*queries) != 3 || len(chats) != 300 {
+		t.Fatalf("requests = %d, chats = %d; want 3 and 300", len(*queries), len(chats))
+	}
+}
+
+func TestChatsDoesNotFollowLinksElsewhere(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("token sent to another host: %s", r.Header.Get("Authorization"))
+	}))
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", fmt.Sprintf(`<%s/user/repos?page=2>; rel="next"`, other.URL))
+		json.NewEncoder(w).Encode([]map[string]any{repo("acme/api", "")})
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.Client(), func() time.Time { return now })
+	c.Base = srv.URL
+	chats, err := c.Chats(context.Background(), connect.Fields{"token": testToken})
+	if err != nil || len(chats) != 1 {
+		t.Fatalf("chats = %+v, err = %v", chats, err)
+	}
+}
+
+func TestChatsRefusals(t *testing.T) {
+	f := newFake(t)
+	if _, err := f.connector().Chats(context.Background(), connect.Fields{"token": "  "}); !connect.IsRefused(err) {
+		t.Fatalf("empty token: err = %v", err)
+	}
+	if len(f.paths) != 0 {
+		t.Fatal("an empty token must not reach GitHub")
+	}
+	_, err := f.connector().Chats(context.Background(), connect.Fields{"token": "wrong"})
+	if !connect.IsRefused(err) || strings.Contains(err.Error(), "wrong") {
+		t.Fatalf("bad token: err = %v", err)
+	}
+}
+
+func TestChatsServerErrorIsNotRefused(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.Client(), func() time.Time { return now })
+	c.Base = srv.URL
+	if _, err := c.Chats(context.Background(), connect.Fields{"token": testToken}); err == nil || connect.IsRefused(err) {
+		t.Fatalf("err = %v, want plain error", err)
+	}
+}
+
+func TestChatsRefsMatchPolledMessages(t *testing.T) {
+	f := newFake(t)
+	f.notes = []note{{ID: "1", Repo: "acme/api", Title: "Fix login", Reason: "mention", Updated: now.Add(-time.Hour)}}
+	f.docs["/user/repos"] = []map[string]any{repo("acme/api", "2026-12-14T11:00:00Z")}
+	batch, err := f.connector().Poll(context.Background(), sources.Source{}, creds(t), "")
+	if err != nil || len(batch.Messages) != 1 {
+		t.Fatalf("poll: %+v, %v", batch, err)
+	}
+	chats, err := f.connector().Chats(context.Background(), connect.Fields{"token": testToken})
+	if err != nil || len(chats) != 1 {
+		t.Fatalf("chats = %+v, err = %v", chats, err)
+	}
+	if chats[0].Ref != batch.Messages[0].ChatRef {
+		t.Fatalf("chat ref %q, message ChatRef %q", chats[0].Ref, batch.Messages[0].ChatRef)
 	}
 }

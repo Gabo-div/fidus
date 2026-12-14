@@ -15,3 +15,9 @@ func TestEverySourceThatSignsInWithATokenHasAConnector(t *testing.T) {
 		}
 	}
 }
+
+func TestTheSourceThatReadsAnyAddressHasAConnector(t *testing.T) {
+	if newConnectors(time.Now)[sources.KindFeed] == nil {
+		t.Fatal("no connector for feed")
+	}
+}

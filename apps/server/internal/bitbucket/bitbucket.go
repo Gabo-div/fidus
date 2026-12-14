@@ -46,7 +46,9 @@ const (
 	// Reviews are listed per repository. A repository's updated_on is documented only as its last update, not as
 	// moving with pull request comments or approvals, so repositories without a push since the cursor are checked
 	// together every sweepEvery, from where the last such check left off.
-	sweepEvery = 15 * time.Minute
+	sweepEvery   = 15 * time.Minute
+	maxChatPages = 3
+	repoPageLen  = 100
 )
 
 var errNotFound = errors.New("bitbucket: not found")
@@ -92,7 +94,10 @@ func (c *Connector) swept(id int64, s sweep) {
 	c.sweeps[id] = s
 }
 
-var _ connect.Connector = (*Connector)(nil)
+var (
+	_ connect.Connector = (*Connector)(nil)
+	_ connect.Lister    = (*Connector)(nil)
+)
 
 func New(client *http.Client, now func() time.Time) *Connector {
 	if client == nil {
@@ -275,12 +280,53 @@ func (c *Connector) Verify(ctx context.Context, fields connect.Fields) (connect.
 		var p page[json.RawMessage]
 		if err := c.get(ctx, l, u, &p); err != nil {
 			if errors.Is(err, errNotFound) {
-				return connect.Account{}, connect.Refused(fmt.Sprintf("Bitbucket has no workspace %q that this account can open. Use the workspace ID from its URL: bitbucket.org/<workspace>.", l.workspace))
+				return connect.Account{}, unknownWorkspace(l.workspace)
 			}
 			return connect.Account{}, err
 		}
 	}
 	return connect.Account{ID: me.UUID, Name: me.name() + " (" + l.workspace + ")", Scope: l.workspace}, nil
+}
+
+func unknownWorkspace(workspace string) error {
+	return connect.Refused(fmt.Sprintf("Bitbucket has no workspace %q that this account can open. Use the workspace ID from its URL: bitbucket.org/<workspace>.", workspace))
+}
+
+// Chats lists the workspace's repositories, most recently updated first, named as Poll names their messages.
+func (c *Connector) Chats(ctx context.Context, fields connect.Fields) ([]sources.Chat, error) {
+	l, err := readFields(fields)
+	if err != nil {
+		return nil, err
+	}
+	u := c.endpoint(url.Values{"sort": {"-updated_on"}, "pagelen": {strconv.Itoa(repoPageLen)}}, "repositories", l.workspace)
+	seen := map[string]bool{}
+	var out []sources.Chat
+	for i := 0; i < maxChatPages && u != ""; i++ {
+		var p page[struct {
+			FullName  string `json:"full_name"`
+			UpdatedOn stamp  `json:"updated_on"`
+		}]
+		if err := c.get(ctx, l, u, &p); err != nil {
+			if errors.Is(err, errNotFound) {
+				return nil, unknownWorkspace(l.workspace)
+			}
+			return nil, err
+		}
+		for _, r := range p.Values {
+			if r.FullName == "" || seen[r.FullName] {
+				continue
+			}
+			seen[r.FullName] = true
+			chat := sources.Chat{Ref: r.FullName, Name: r.FullName, Kind: sources.ChatGroup}
+			if !r.UpdatedOn.IsZero() {
+				t := r.UpdatedOn.Time
+				chat.LastMessageAt = &t
+			}
+			out = append(out, chat)
+		}
+		u = p.Next
+	}
+	return out, nil
 }
 
 type pullRequest struct {

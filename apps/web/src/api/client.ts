@@ -84,6 +84,7 @@ export const api = {
   sourceChats: (id: number, signal?: AbortSignal) => request<T.ChatList>('GET', `/api/sources/${id}/chats`, undefined, signal),
   setSourceFilter: (id: number, body: T.SetFilterRequest) => request<Source>('PUT', `/api/sources/${id}/filter`, body),
   sourceManifest: (id: number, signal?: AbortSignal) => request<T.ManifestResponse>('GET', `/api/sources/${id}/manifest`, undefined, signal),
+  testSource: (id: number, body: T.TestRequest) => request<T.TestResponse>('POST', `/api/sources/${id}/test`, body),
   connectSource: (id: number, fields?: Record<string, string>) => request<T.ConnectResponse>('POST', `/api/sources/${id}/connect`, fields && { fields }),
   linkStatus: (id: number, signal?: AbortSignal) => request<T.LinkStatus>('GET', `/api/sources/${id}/link`, undefined, signal),
   submitLink: (id: number, body: T.LinkRequest) => request<T.LinkStatus>('POST', `/api/sources/${id}/link`, body),

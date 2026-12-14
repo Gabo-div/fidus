@@ -16,6 +16,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/app"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
+	"github.com/Gabo-div/n8n-assistant/server/internal/feed"
 	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/notion"
@@ -48,6 +49,8 @@ func main() {
 		}
 	case media.PDFCommand:
 		os.Exit(media.ServePDF(os.Stdin, os.Stdout))
+	case feed.RunScriptCommand:
+		os.Exit(feed.ServeScript(os.Stdin, os.Stdout))
 	case "owner":
 		if err := owner(); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)

@@ -1,5 +1,5 @@
 import { siBitbucket, siClaude, siDiscord, siGithub, siGmail, siJira, siOllama, siOpenrouter, siTelegram, siWhatsapp } from 'simple-icons'
-import { Bot } from 'lucide-react'
+import { Bot, Rss } from 'lucide-react'
 import type { Source } from '@/api/client'
 import type { AgentBrand } from '@/lib/agents'
 import { cn } from '@/lib/utils'
@@ -23,6 +23,7 @@ const ICONS = {
 export function BrandIcon({ brand, size = 18, label }: { brand: Brand; size?: number; label?: string }) {
   const a11y = label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true }
   if (brand === 'generic') return <Bot {...a11y} style={{ width: size, height: size }} className="text-ink-2" />
+  if (brand === 'feed') return <Rss {...a11y} style={{ width: size, height: size }} className="text-accent-ink" />
   if (brand === 'slack') return <SlackMark size={size} a11y={a11y} />
   const icon = ICONS[brand]
   return (

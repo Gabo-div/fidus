@@ -83,6 +83,7 @@ type Connector struct {
 var (
 	_ connect.Connector  = (*Connector)(nil)
 	_ connect.Manifester = (*Connector)(nil)
+	_ connect.Lister     = (*Connector)(nil)
 )
 
 func (c *Connector) Manifest() string { return Manifest }

@@ -121,7 +121,7 @@ func firstNonEmpty(values ...string) string {
 func chatName(cv conversation, me identity, names func(string) string) string {
 	switch {
 	case cv.IsIM:
-		return firstNonEmpty(names(cv.User), cv.User)
+		return names(cv.User)
 	case cv.IsMPIM:
 		var people []string
 		if m := mpimNames.FindStringSubmatch(cv.Name); m != nil {
@@ -176,16 +176,19 @@ func permalink(base, channel, ts string) string {
 	return "https://" + u.Host + "/archives/" + url.PathEscape(channel) + "/p" + strings.ReplaceAll(ts, ".", "")
 }
 
-func (c *Connector) convert(p pending, me identity, names func(string) string) ingest.Message {
-	kind := sources.ChatGroup
-	if p.conv.IsIM {
-		kind = sources.ChatPerson
+func chatKind(cv conversation) sources.ChatKind {
+	if cv.IsIM {
+		return sources.ChatPerson
 	}
+	return sources.ChatGroup
+}
+
+func (c *Connector) convert(p pending, me identity, names func(string) string) ingest.Message {
 	msg := ingest.Message{
 		ExternalID: p.conv.ID + ":" + p.msg.TS,
 		ChatRef:    p.conv.ID,
 		ChatName:   chatName(p.conv, me, names),
-		ChatKind:   kind,
+		ChatKind:   chatKind(p.conv),
 		Author:     author(p.msg, names),
 		Body:       body(p.msg, names),
 		Link:       permalink(me.URL, p.conv.ID, p.msg.TS),

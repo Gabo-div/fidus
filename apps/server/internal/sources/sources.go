@@ -255,7 +255,8 @@ func (s *Store) Chats(ctx context.Context, id int64) ([]Chat, error) {
 	return out, rows.Err()
 }
 
-// UpsertChats records the conversations a connector sees, keeping the owner's selection.
+// UpsertChats records the conversations a connector sees, keeping the owner's selection. An empty name means the
+// connector could not name the chat: it keeps the stored name, and a new chat shows its ref.
 func (s *Store) UpsertChats(ctx context.Context, id int64, chats []Chat) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -268,10 +269,10 @@ func (s *Store) UpsertChats(ctx context.Context, id int64, chats []Chat) error {
 			last = c.LastMessageAt.Unix()
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO source_chats (source_id, ref, name, kind, last_message_at) VALUES (?, ?, ?, ?, ?)
-			ON CONFLICT (source_id, ref) DO UPDATE SET name = excluded.name, kind = excluded.kind,
-				last_message_at = COALESCE(excluded.last_message_at, source_chats.last_message_at)`,
-			id, c.Ref, c.Name, c.Kind, last); err != nil {
+			INSERT INTO source_chats (source_id, ref, name, kind, last_message_at) VALUES (?, ?, COALESCE(NULLIF(?, ''), ?), ?, ?)
+			ON CONFLICT (source_id, ref) DO UPDATE SET name = CASE WHEN ? = '' THEN source_chats.name ELSE excluded.name END,
+				kind = excluded.kind, last_message_at = COALESCE(excluded.last_message_at, source_chats.last_message_at)`,
+			id, c.Ref, c.Name, c.Ref, c.Kind, last, c.Name); err != nil {
 			return err
 		}
 	}
@@ -362,6 +363,9 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 			return Source{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE sources SET filter_mode = ? WHERE id = ? AND filter_mode = ?`, FilterAllow, id, FilterBlock); err != nil {
+			return Source{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sources SET cursor = '' WHERE id = ?`, id); err != nil {
 			return Source{}, err
 		}
 	}

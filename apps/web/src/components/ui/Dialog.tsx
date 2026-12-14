@@ -14,7 +14,7 @@ type Props = {
   children: ReactNode
   footer?: ReactNode
   side?: boolean
-  size?: 'md' | 'lg'
+  size?: 'md' | 'lg' | 'xl'
   header?: ReactNode
   labelledBy?: string
 }
@@ -88,7 +88,7 @@ function Panel({ onClose, title, description, children, footer, side, size, head
             ? 'inset-y-3 right-3 w-[min(520px,calc(100%-24px))] rounded-3xl animate-[slide_160ms_ease-out]'
             : cn(
                 'top-1/2 left-1/2 max-h-[calc(100%-32px)] w-[calc(100%-32px)] -translate-x-1/2 -translate-y-1/2 rounded-3xl animate-[pop_140ms_ease-out]',
-                size === 'lg' ? 'max-w-[680px]' : 'max-w-[600px]',
+                size === 'xl' ? 'max-w-[1120px]' : size === 'lg' ? 'max-w-[680px]' : 'max-w-[600px]',
               ),
         )}
       >

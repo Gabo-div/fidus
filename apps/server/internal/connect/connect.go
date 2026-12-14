@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
 )
 
@@ -34,6 +37,34 @@ type Connector interface {
 	syncer.Poller
 	// Verify checks the fields with the service, only reading, and names the account they open.
 	Verify(ctx context.Context, fields Fields) (Account, error)
+}
+
+// Lister is a connector that can name what its source reads (repositories, projects, channels) before any message
+// arrives, so the owner can choose among them right after connecting. It only reads.
+type Lister interface {
+	Chats(ctx context.Context, fields Fields) ([]sources.Chat, error)
+}
+
+// Tester is a connector whose request the owner writes, so they can send it once and see the whole exchange
+// before connecting. Cursor is what to fill in for {{cursor}}.
+type Tester interface {
+	Test(ctx context.Context, fields Fields, cursor string) (Probe, error)
+}
+
+// Probe is one request as far as it got: the answer, how long it took, and what would be read from it, or why not.
+type Probe struct {
+	Status      int
+	Duration    time.Duration
+	ContentType string
+	Size        int
+	Headers     map[string]string
+	// Body is the answer as text, up to a limit; Clipped says there was more.
+	Body     string
+	Clipped  bool
+	Messages []ingest.Message
+	Cursor   string
+	Logs     []string
+	Error    string
 }
 
 // Manifester is a connector whose service needs an app the owner creates from a manifest first.

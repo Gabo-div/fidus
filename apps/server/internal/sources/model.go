@@ -14,6 +14,8 @@ const (
 	KindBitbucket Kind = "bitbucket"
 	KindSlack     Kind = "slack"
 	KindDiscord   Kind = "discord"
+	// KindFeed reads any address: an API answering JSON, or an RSS or Atom feed.
+	KindFeed Kind = "feed"
 )
 
 type FilterMode string

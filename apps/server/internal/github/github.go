@@ -36,9 +36,14 @@ const (
 	maxTailPages = 3
 	maxResponse  = 16 << 20
 	lookBack     = 24 * time.Hour
+	repoPerPage  = 100
+	maxRepoPages = 3
 )
 
-var _ connect.Connector = (*Connector)(nil)
+var (
+	_ connect.Connector = (*Connector)(nil)
+	_ connect.Lister    = (*Connector)(nil)
+)
 
 type Connector struct {
 	HTTP *http.Client
@@ -414,6 +419,49 @@ func (c *Connector) Poll(ctx context.Context, _ sources.Source, credentials []by
 		msgs = append(msgs, message(t, it, owner.Login))
 	}
 	return syncer.Batch{Messages: msgs, Cursor: list[len(list)-1].updated.UTC().Format(time.RFC3339)}, nil
+}
+
+// Chats lists the repositories the token can open, most recently pushed first, named as Poll names their messages.
+func (c *Connector) Chats(ctx context.Context, fields connect.Fields) ([]sources.Chat, error) {
+	token := strings.TrimSpace(fields[FieldToken])
+	if token == "" {
+		return nil, connect.Refused("Paste a GitHub token")
+	}
+	q := url.Values{
+		"affiliation": {"owner,collaborator,organization_member"},
+		"sort":        {"pushed"},
+		"direction":   {"desc"},
+		"per_page":    {strconv.Itoa(repoPerPage)},
+	}
+	next := c.base() + "/user/repos?" + q.Encode()
+	seen := map[string]bool{}
+	var out []sources.Chat
+	for range maxRepoPages {
+		if next == "" || !c.ours(next) {
+			break
+		}
+		var repos []struct {
+			FullName string `json:"full_name"`
+			PushedAt string `json:"pushed_at"`
+		}
+		r, err := c.getJSON(ctx, token, next, &repos)
+		if err != nil {
+			return nil, refuseAuth(err, "GitHub would not list repositories with this token")
+		}
+		for _, repo := range repos {
+			if repo.FullName == "" || seen[repo.FullName] {
+				continue
+			}
+			seen[repo.FullName] = true
+			chat := sources.Chat{Ref: repo.FullName, Name: repo.FullName, Kind: sources.ChatGroup}
+			if t, err := time.Parse(time.RFC3339, repo.PushedAt); err == nil {
+				chat.LastMessageAt = &t
+			}
+			out = append(out, chat)
+		}
+		next = nextLinks(r.header)["next"]
+	}
+	return out, nil
 }
 
 func message(t thread, it item, owner string) ingest.Message {

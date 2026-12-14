@@ -41,6 +41,7 @@ type FactFilter struct {
 type handlers struct {
 	d      Deps
 	cookie string
+	listed listings
 }
 
 const sessionKey = "session"

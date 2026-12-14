@@ -110,7 +110,7 @@ type SourceList struct {
 
 type CreateSourceRequest struct {
 	Name         string       `json:"name" binding:"required,max=100"`
-	Kind         sources.Kind `json:"kind" binding:"required,oneof=gmail telegram whatsapp github jira bitbucket slack discord"`
+	Kind         sources.Kind `json:"kind" binding:"required,oneof=gmail telegram whatsapp github jira bitbucket slack discord feed"`
 	Enabled      bool         `json:"enabled,omitempty"`
 	ProviderID   *int64       `json:"provider_id,omitempty" binding:"omitempty,min=1"`
 	SyncMinutes  *int         `json:"sync_minutes,omitempty" binding:"omitempty,min=1,max=1440"`
@@ -170,7 +170,39 @@ type SetFilterRequest struct {
 
 // ConnectRequest carries what the owner pasted for a source that signs in with a token or key.
 type ConnectRequest struct {
-	Fields map[string]string `json:"fields" binding:"required,min=1,max=6,dive,keys,max=40,endkeys,max=4096"`
+	Fields map[string]string `json:"fields" binding:"required,min=1,max=6,dive,keys,max=40,endkeys,max=65536"`
+}
+
+// TestRequest sends a source's request once with what the owner wrote, without keeping it. Cursor fills {{cursor}}.
+type TestRequest struct {
+	Fields map[string]string `json:"fields" binding:"required,min=1,max=6,dive,keys,max=40,endkeys,max=65536"`
+	Cursor string            `json:"cursor,omitempty" binding:"max=4096"`
+}
+
+// TestResponse is the whole exchange: the answer as far as it got, how long it took, and what would be read from it.
+type TestResponse struct {
+	Status      int               `json:"status"`
+	DurationMS  float64           `json:"duration_ms"`
+	ContentType string            `json:"content_type"`
+	Size        int               `json:"size"`
+	Headers     map[string]string `json:"headers"`
+	Body        string            `json:"body"`
+	Clipped     bool              `json:"clipped"`
+	Messages    []TestMessage     `json:"messages"`
+	Cursor      string            `json:"cursor"`
+	Logs        []string          `json:"logs"`
+	Error       string            `json:"error"`
+}
+
+type TestMessage struct {
+	ID       string    `json:"id"`
+	Chat     string    `json:"chat"`
+	ChatName string    `json:"chat_name"`
+	From     string    `json:"from"`
+	Subject  string    `json:"subject"`
+	Text     string    `json:"text"`
+	Link     string    `json:"link"`
+	At       time.Time `json:"at"`
 }
 
 // ManifestResponse is the app definition the owner pastes into a service before connecting, such as Slack's.

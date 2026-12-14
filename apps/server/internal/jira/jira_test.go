@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -53,9 +54,11 @@ type fake struct {
 	status   int
 	issues   []fakeIssue
 	pageSize int
+	projects []fakeProject
 
 	mu       sync.Mutex
 	jqls     []string
+	projectQ []url.Values
 	paths    []string
 	notGET   []string
 	badAuth  bool
@@ -92,6 +95,8 @@ func (f *fake) handle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"accountId": ownerID, "displayName": "Owner Name", "timeZone": f.tz})
 	case r.URL.Path == "/rest/api/3/search/jql":
 		f.search(w, r)
+	case r.URL.Path == "/rest/api/3/project/search":
+		f.projectSearch(w, r)
 	case strings.HasPrefix(r.URL.Path, "/rest/api/3/issue/") && strings.HasSuffix(r.URL.Path, "/comment"):
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/api/3/issue/"), "/comment")
 		f.comments(w, r, id)
@@ -581,5 +586,152 @@ func TestVerifyScopesTheAccountToItsSite(t *testing.T) {
 	}
 	if want := strings.TrimPrefix(srv.URL, "http://"); acc.Scope != want {
 		t.Fatalf("scope %q, want %q", acc.Scope, want)
+	}
+}
+
+type fakeProject struct {
+	Key, Name  string
+	LastUpdate string
+}
+
+func (f *fake) projectSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f.mu.Lock()
+	f.projectQ = append(f.projectQ, q)
+	f.mu.Unlock()
+	start, _ := strconv.Atoi(q.Get("startAt"))
+	size, _ := strconv.Atoi(q.Get("maxResults"))
+	if size <= 0 || size > 100 {
+		size = 100
+	}
+	start = min(start, len(f.projects))
+	end := min(start+size, len(f.projects))
+	values := []any{}
+	for i, p := range f.projects[start:end] {
+		v := map[string]any{"id": strconv.Itoa(10000 + start + i), "key": p.Key, "name": p.Name}
+		if p.LastUpdate != "" {
+			v["insight"] = map[string]any{"lastIssueUpdateTime": p.LastUpdate, "totalIssueCount": 3}
+		}
+		values = append(values, v)
+	}
+	writeJSON(w, map[string]any{"values": values, "startAt": start, "maxResults": size, "total": len(f.projects), "isLast": end >= len(f.projects)})
+}
+
+var _ connect.Lister = (*Connector)(nil)
+
+func TestChatsListsBrowsableProjectsAcrossPages(t *testing.T) {
+	var projects []fakeProject
+	for i := range 120 {
+		projects = append(projects, fakeProject{Key: fmt.Sprintf("P%d", i), Name: fmt.Sprintf("Project %d", i)})
+	}
+	projects[0] = fakeProject{Key: "ABC", Name: "Alpha", LastUpdate: "2026-12-14T09:30:00.000+0000"}
+	projects[119] = fakeProject{Key: "OPS", Name: "Operations", LastUpdate: "2026-12-13T08:00:00.000-0400"}
+	f := &fake{t: t, tz: "UTC", projects: projects}
+	chats, err := newConnector().Chats(context.Background(), fields(f.server().URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.notGET) > 0 {
+		t.Fatalf("non-GET requests: %v", f.notGET)
+	}
+	if len(chats) != 120 {
+		t.Fatalf("got %d chats", len(chats))
+	}
+	if len(f.projectQ) != 2 {
+		t.Fatalf("expected 2 pages, got %d", len(f.projectQ))
+	}
+	q := f.projectQ[0]
+	if q.Get("action") != "browse" || q.Get("orderBy") != "-lastIssueUpdatedDate" || q.Get("expand") != "insight" || q.Get("startAt") != "0" {
+		t.Fatalf("query = %v", q)
+	}
+	if f.projectQ[1].Get("startAt") != "100" {
+		t.Fatalf("second page query = %v", f.projectQ[1])
+	}
+	abc := chats[0]
+	if abc.Ref != "ABC" || abc.Name != "Alpha" || abc.Kind != sources.ChatGroup || abc.Selected {
+		t.Fatalf("first chat = %+v", abc)
+	}
+	if abc.LastMessageAt == nil || !abc.LastMessageAt.Equal(time.Date(2026, 12, 14, 9, 30, 0, 0, time.UTC)) {
+		t.Fatalf("first chat last message = %v", abc.LastMessageAt)
+	}
+	ops := chats[119]
+	if ops.Ref != "OPS" || ops.LastMessageAt == nil || !ops.LastMessageAt.Equal(time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)) {
+		t.Fatalf("last chat = %+v", ops)
+	}
+	if mid := chats[50]; mid.Ref != "P50" || mid.Name != "Project 50" || mid.LastMessageAt != nil {
+		t.Fatalf("project without insight = %+v", mid)
+	}
+}
+
+func TestChatsStopsAtTheCap(t *testing.T) {
+	var projects []fakeProject
+	for i := range 450 {
+		projects = append(projects, fakeProject{Key: fmt.Sprintf("P%d", i), Name: "p"})
+	}
+	f := &fake{t: t, tz: "UTC", projects: projects}
+	chats, err := newConnector().Chats(context.Background(), fields(f.server().URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 300 || len(f.projectQ) != 3 {
+		t.Fatalf("got %d chats in %d requests", len(chats), len(f.projectQ))
+	}
+}
+
+func TestChatsIgnoresUnreadableInsightTime(t *testing.T) {
+	f := &fake{t: t, tz: "UTC", projects: []fakeProject{{Key: "A", Name: "A", LastUpdate: "yesterday"}}}
+	chats, err := newConnector().Chats(context.Background(), fields(f.server().URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 1 || chats[0].LastMessageAt != nil {
+		t.Fatalf("chats = %+v", chats)
+	}
+}
+
+func TestChatsRefMatchesPollChatRef(t *testing.T) {
+	f := &fake{t: t, tz: "UTC",
+		issues:   []fakeIssue{{ID: "1", Key: "ABC-1", Summary: "s", Project: "ABC", Updated: now.Add(-time.Minute)}},
+		projects: []fakeProject{{Key: "ABC", Name: "Project ABC"}},
+	}
+	srv := f.server()
+	batch, err := newConnector().Poll(context.Background(), source(), creds(t, srv.URL), now.Add(-time.Hour).Format(time.RFC3339))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chats, err := newConnector().Chats(context.Background(), fields(srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Messages) == 0 || len(chats) != 1 {
+		t.Fatalf("messages %d, chats %d", len(batch.Messages), len(chats))
+	}
+	m := batch.Messages[0]
+	if chats[0].Ref != m.ChatRef || chats[0].Name != m.ChatName || chats[0].Kind != m.ChatKind {
+		t.Fatalf("chat %+v does not match message %+v", chats[0], m)
+	}
+}
+
+func TestChatsRefusesBadCredentials(t *testing.T) {
+	f := &fake{t: t, tz: "UTC", projects: []fakeProject{{Key: "A", Name: "A"}}}
+	fl := fields(f.server().URL)
+	fl["token"] = "wrong-token-456"
+	_, err := newConnector().Chats(context.Background(), fl)
+	if !connect.IsRefused(err) || err.Error() != "Jira refused the email or token" || strings.Contains(err.Error(), "wrong-token-456") {
+		t.Fatalf("err = %v", err)
+	}
+
+	fl = fields("https://team.atlassian.net")
+	fl["email"] = ""
+	if _, err := newConnector().Chats(context.Background(), fl); !connect.IsRefused(err) {
+		t.Fatalf("missing email: err = %v", err)
+	}
+}
+
+func TestChatsServerErrorIsNotRefused(t *testing.T) {
+	f := &fake{t: t, tz: "UTC", status: http.StatusBadGateway}
+	_, err := newConnector().Chats(context.Background(), fields(f.server().URL))
+	if err == nil || connect.IsRefused(err) || strings.Contains(err.Error(), testToken) {
+		t.Fatalf("err = %v", err)
 	}
 }

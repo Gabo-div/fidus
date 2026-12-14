@@ -930,3 +930,66 @@ func TestPollCapsLookBacks(t *testing.T) {
 		t.Fatalf("looked back at %d of %d conversations", len(looked), len(f.convs))
 	}
 }
+
+func TestChatsListsConversationsAsPollNamesThem(t *testing.T) {
+	f := workspace(t)
+	updated := now.Add(-2 * time.Hour).Truncate(time.Millisecond)
+	f.convs[0]["updated"] = updated.UnixMilli()
+	c := f.connector(t)
+	chats, err := c.Chats(context.Background(), connect.Fields{"token": " " + token + "\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.calls["conversations.history"] != 0 || f.calls["conversations.replies"] != 0 {
+		t.Fatalf("calls = %v, listing must not read messages", f.calls)
+	}
+	got := map[string]sources.Chat{}
+	for _, ch := range chats {
+		got[ch.Ref] = ch
+	}
+	if len(chats) != 3 || len(got) != 3 {
+		t.Fatalf("chats = %+v, want C1, D1 and G1", chats)
+	}
+	if ch := got["C1"]; ch.Name != "#general" || ch.Kind != sources.ChatGroup || ch.LastMessageAt == nil || !ch.LastMessageAt.Equal(updated) {
+		t.Fatalf("channel = %+v, want last activity %v", ch, updated)
+	}
+	if ch := got["D1"]; ch.Name != "Ana Ruiz" || ch.Kind != sources.ChatPerson || ch.LastMessageAt != nil {
+		t.Fatalf("dm = %+v", ch)
+	}
+	if ch := got["G1"]; ch.Name != "ana, bob" || ch.Kind != sources.ChatGroup {
+		t.Fatalf("group dm = %+v", ch)
+	}
+
+	batch, err := f.connector(t).Poll(context.Background(), sources.Source{ID: 1}, creds(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range batch.Messages {
+		ch, ok := got[m.ChatRef]
+		if !ok || ch.Name != m.ChatName || ch.Kind != m.ChatKind {
+			t.Fatalf("Poll names %s %q (%s), Chats has %+v", m.ChatRef, m.ChatName, m.ChatKind, ch)
+		}
+	}
+}
+
+func TestChatsRefusesWhatPollRefuses(t *testing.T) {
+	f := workspace(t)
+	c := f.connector(t)
+	if _, err := c.Chats(context.Background(), connect.Fields{"token": " \n"}); err == nil {
+		t.Fatal("listed with a blank token")
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("calls = %v, want none without a token", f.calls)
+	}
+	f.authError = "token_revoked"
+	_, err := c.Chats(context.Background(), connect.Fields{"token": token})
+	if !connect.IsRefused(err) || strings.Contains(err.Error(), token) {
+		t.Fatalf("err = %v, want a refusal without the token", err)
+	}
+	f.authError = ""
+	f.scopeError = "im:read"
+	_, err = c.Chats(context.Background(), connect.Fields{"token": token})
+	if !connect.IsRefused(err) || !strings.Contains(err.Error(), "im:read") {
+		t.Fatalf("err = %v, want a refusal naming im:read", err)
+	}
+}

@@ -23,6 +23,11 @@
   --color-accent: #e5383b;
   --color-accent-ink: #ff8a8a;
   --color-accent-soft: rgb(229 56 59 / 0.14);
+  --color-danger-soft: #2a1717;
+  --color-warn: #e8c872;
+  --color-warn-soft: #2a2417;
+  --color-ok: #7fd99a;
+  --color-well: #121212;
 }
 
 @keyframes fade {

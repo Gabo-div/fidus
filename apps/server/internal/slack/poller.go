@@ -438,14 +438,50 @@ func (c *Connector) lookBack(ctx context.Context, token string, convs []conversa
 	return reads, nil
 }
 
+func storedToken(fields connect.Fields) (string, error) {
+	token := strings.TrimSpace(fields[FieldToken])
+	if token == "" {
+		return "", errors.New("the Slack token is missing; connect the source again")
+	}
+	return token, nil
+}
+
+// Chats lists the conversations Poll reads, named as Poll names them. Slack's updated time stands in for the last
+// message, since the listing carries no message times.
+func (c *Connector) Chats(ctx context.Context, fields connect.Fields) ([]sources.Chat, error) {
+	token, err := storedToken(fields)
+	if err != nil {
+		return nil, err
+	}
+	me, err := c.whoami(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	convs, _, err := c.list(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	names := c.resolver(ctx, token, me.TeamID)
+	out := make([]sources.Chat, 0, len(convs))
+	for _, cv := range convs {
+		ch := sources.Chat{Ref: cv.ID, Name: chatName(cv, me, names), Kind: chatKind(cv)}
+		if cv.Updated > 0 {
+			at := time.UnixMicro(updatedMicros(cv.Updated)).UTC()
+			ch.LastMessageAt = &at
+		}
+		out = append(out, ch)
+	}
+	return out, nil
+}
+
 func (c *Connector) Poll(ctx context.Context, _ sources.Source, credentials []byte, cursor string) (syncer.Batch, error) {
 	fields, err := connect.Decode(credentials)
 	if err != nil {
 		return syncer.Batch{}, err
 	}
-	token := strings.TrimSpace(fields[FieldToken])
-	if token == "" {
-		return syncer.Batch{}, errors.New("the Slack token is missing; connect the source again")
+	token, err := storedToken(fields)
+	if err != nil {
+		return syncer.Batch{}, err
 	}
 	me, err := c.whoami(ctx, token)
 	if err != nil {

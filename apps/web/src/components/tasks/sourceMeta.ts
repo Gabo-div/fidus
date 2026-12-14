@@ -9,6 +9,7 @@ export const SOURCE_KINDS = {
   bitbucket: { label: 'Bitbucket', hint: 'Pull requests you wrote or review', items: ['repository', 'repositories'] },
   slack: { label: 'Slack', hint: 'Your DMs, groups and channels', items: ['conversation', 'conversations'] },
   discord: { label: 'Discord', hint: 'Channels a bot of yours can see', items: ['channel', 'channels'] },
+  feed: { label: 'API or feed', hint: 'Any request you write, read as JSON, RSS or with a script', items: ['channel', 'channels'] },
 } as const
 
 // Only chat apps mix people, groups and channels; work sources list one kind of thing, so the type filter would be noise.

@@ -611,3 +611,108 @@ func TestVerifyScopesTheAccountToItsWorkspace(t *testing.T) {
 		t.Fatalf("account = %+v, err %v", acc, err)
 	}
 }
+
+var _ connect.Lister = (*Connector)(nil)
+
+var fields = connect.Fields{"email": testEmail, "token": testToken, "workspace": "acme"}
+
+func TestChatsListsWorkspaceRepositories(t *testing.T) {
+	f := newFake(t)
+	f.handle("/repositories/acme", func(url.Values) (int, any) {
+		return 200, f.page(
+			map[string]any{"full_name": "acme/api", "slug": "api", "name": "API", "updated_on": at(11, 0)},
+			map[string]any{"full_name": "acme/web", "slug": "web", "name": "Web"},
+		)
+	})
+	chats, err := f.connector().Chats(context.Background(), fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 2 {
+		t.Fatalf("chats = %+v", chats)
+	}
+	updated := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
+	if c := chats[0]; c.Ref != "acme/api" || c.Name != "acme/api" || c.Kind != sources.ChatGroup || c.LastMessageAt == nil || !c.LastMessageAt.Equal(updated) {
+		t.Fatalf("first chat = %+v", c)
+	}
+	if c := chats[1]; c.Ref != "acme/web" || c.LastMessageAt != nil {
+		t.Fatalf("second chat = %+v", c)
+	}
+	q := f.queries["/repositories/acme"][0]
+	if q.Get("sort") != "-updated_on" || q.Get("pagelen") != "100" {
+		t.Fatalf("query = %v", q)
+	}
+}
+
+func TestChatsReadsAtMostThreePages(t *testing.T) {
+	f := newFake(t)
+	f.handle("/repositories/acme", func(q url.Values) (int, any) {
+		n := 1
+		if p := q.Get("page"); p != "" {
+			fmt.Sscan(p, &n)
+		}
+		p := f.page(map[string]any{"full_name": fmt.Sprintf("acme/r%d", n)})
+		p["next"] = fmt.Sprintf("%s/repositories/acme?page=%d", f.srv.URL, n+1)
+		return 200, p
+	})
+	chats, err := f.connector().Chats(context.Background(), fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(f.queries["/repositories/acme"]); got != 3 || len(chats) != 3 {
+		t.Fatalf("requests = %d, chats = %d; want 3 and 3", got, len(chats))
+	}
+}
+
+func TestChatsDoesNotFollowLinksOutsideTheAPI(t *testing.T) {
+	f := newFake(t)
+	f.handle("/repositories/acme", func(url.Values) (int, any) {
+		p := f.page(map[string]any{"full_name": "acme/api"})
+		p["next"] = "https://evil.example/repositories/acme?page=2"
+		return 200, p
+	})
+	if _, err := f.connector().Chats(context.Background(), fields); err == nil {
+		t.Fatal("followed a next link outside the API")
+	}
+}
+
+func TestChatsRefusals(t *testing.T) {
+	f := newFake(t)
+	if _, err := f.connector().Chats(context.Background(), connect.Fields{"email": testEmail, "token": testToken}); !connect.IsRefused(err) {
+		t.Fatalf("missing workspace: err = %v", err)
+	}
+	if len(f.queries) != 0 {
+		t.Fatalf("made requests with missing fields: %v", f.queries)
+	}
+	_, err := f.connector().Chats(context.Background(), connect.Fields{"email": testEmail, "token": "wrong-token", "workspace": "acme"})
+	if !connect.IsRefused(err) || strings.Contains(err.Error(), "wrong-token") {
+		t.Fatalf("bad token: err = %v", err)
+	}
+	f.handle("/repositories/nope", func(url.Values) (int, any) { return 404, map[string]any{} })
+	_, err = f.connector().Chats(context.Background(), connect.Fields{"email": testEmail, "token": testToken, "workspace": "nope"})
+	if !connect.IsRefused(err) || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("unknown workspace: err = %v", err)
+	}
+}
+
+func TestChatsRefsMatchPolledMessages(t *testing.T) {
+	f := newFake(t)
+	workspace(f)
+	batch, err := f.connector().Poll(context.Background(), src, creds(t), "2026-12-14T08:00:00Z")
+	if err != nil || len(batch.Messages) == 0 {
+		t.Fatalf("poll: %+v, %v", batch, err)
+	}
+	chats, err := f.connector().Chats(context.Background(), fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := map[string]bool{}
+	for _, c := range chats {
+		refs[c.Ref] = true
+	}
+	for _, m := range batch.Messages {
+		if !refs[m.ChatRef] {
+			t.Fatalf("message ChatRef %q is not among the listed chats %v", m.ChatRef, refs)
+		}
+	}
+}

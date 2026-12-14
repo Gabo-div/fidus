@@ -151,6 +151,7 @@ func NewHandler(d Deps) http.Handler {
 	private.PUT("/sources/:id/filter", h.setSourceFilter)
 	private.POST("/sources/:id/connect", h.connectSource)
 	private.GET("/sources/:id/manifest", h.sourceManifest)
+	private.POST("/sources/:id/test", h.testSource)
 	private.GET("/sources/:id/link", h.linkStatus)
 	private.POST("/sources/:id/link", h.submitLink)
 	private.POST("/sources/:id/link/qr", h.linkWithQR)

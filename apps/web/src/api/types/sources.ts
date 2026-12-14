@@ -14,6 +14,10 @@ export const KindJira = 'jira'
 export const KindBitbucket = 'bitbucket'
 export const KindSlack = 'slack'
 export const KindDiscord = 'discord'
+/**
+ * KindFeed reads any address: an API answering JSON, or an RSS or Atom feed.
+ */
+export const KindFeed = 'feed'
 export type Kind =
   | typeof KindGmail
   | typeof KindTelegram
@@ -23,6 +27,7 @@ export type Kind =
   | typeof KindBitbucket
   | typeof KindSlack
   | typeof KindDiscord
+  | typeof KindFeed
 export type FilterMode = string
 export const FilterAll: FilterMode = 'all'
 export const FilterAllow: FilterMode = 'allow'

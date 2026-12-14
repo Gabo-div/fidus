@@ -158,6 +158,39 @@ export interface ConnectRequest {
   fields: { [key: string]: string }
 }
 /**
+ * TestRequest sends a source's request once with what the owner wrote, without keeping it. Cursor fills {{cursor}}.
+ */
+export interface TestRequest {
+  fields: { [key: string]: string }
+  cursor?: string
+}
+/**
+ * TestResponse is the whole exchange: the answer as far as it got, how long it took, and what would be read from it.
+ */
+export interface TestResponse {
+  status: number /* int */
+  duration_ms: number /* float64 */
+  content_type: string
+  size: number /* int */
+  headers: { [key: string]: string }
+  body: string
+  clipped: boolean
+  messages: TestMessage[]
+  cursor: string
+  logs: string[]
+  error: string
+}
+export interface TestMessage {
+  id: string
+  chat: string
+  chat_name: string
+  from: string
+  subject: string
+  text: string
+  link: string
+  at: string
+}
+/**
  * ManifestResponse is the app definition the owner pastes into a service before connecting, such as Slack's.
  */
 export interface ManifestResponse {

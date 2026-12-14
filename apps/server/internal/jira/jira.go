@@ -30,6 +30,8 @@ const (
 	maxPages    = 20
 	pageSize    = 50
 	lookback    = 24 * time.Hour
+	maxProjects = 300
+	projectPage = 100
 	// JQL compares at minute precision and the search index lags a little; what the overlap brings back twice is
 	// dropped here by exact timestamps or by ingest by ExternalID.
 	overlap = time.Minute
@@ -48,7 +50,10 @@ type Connector struct {
 	Now  func() time.Time
 }
 
-var _ connect.Connector = (*Connector)(nil)
+var (
+	_ connect.Connector = (*Connector)(nil)
+	_ connect.Lister    = (*Connector)(nil)
+)
 
 func New(client *http.Client, now func() time.Time) *Connector {
 	return &Connector{HTTP: client, Now: now}
@@ -187,6 +192,51 @@ func (c *Connector) Verify(ctx context.Context, f connect.Fields) (connect.Accou
 	}
 	site := strings.TrimPrefix(strings.TrimPrefix(cl.site, "https://"), "http://")
 	return connect.Account{ID: me.AccountID, Name: me.DisplayName + " (" + site + ")", Scope: site}, nil
+}
+
+// Chats lists the projects the owner can browse, most recently active first, so the owner can choose among them
+// before any issue arrives. The ref is the project key, the same one Poll gives each message.
+func (c *Connector) Chats(ctx context.Context, f connect.Fields) ([]sources.Chat, error) {
+	cl, err := c.client(f)
+	if err != nil {
+		return nil, err
+	}
+	out := []sources.Chat{}
+	for len(out) < maxProjects {
+		q := url.Values{
+			"action":     {"browse"},
+			"orderBy":    {"-lastIssueUpdatedDate"},
+			"expand":     {"insight"},
+			"startAt":    {strconv.Itoa(len(out))},
+			"maxResults": {strconv.Itoa(min(projectPage, maxProjects-len(out)))},
+		}
+		var page struct {
+			Values []struct {
+				Key     string `json:"key"`
+				Name    string `json:"name"`
+				Insight *struct {
+					LastIssueUpdateTime string `json:"lastIssueUpdateTime"`
+				} `json:"insight"`
+			} `json:"values"`
+			IsLast bool `json:"isLast"`
+		}
+		if err := cl.get(ctx, "/rest/api/3/project/search", q, &page); err != nil {
+			return nil, err
+		}
+		for _, p := range page.Values {
+			chat := sources.Chat{Ref: p.Key, Name: p.Name, Kind: sources.ChatGroup}
+			if p.Insight != nil {
+				if t, err := parseTime(p.Insight.LastIssueUpdateTime); err == nil {
+					chat.LastMessageAt = &t
+				}
+			}
+			out = append(out, chat)
+		}
+		if page.IsLast || len(page.Values) == 0 {
+			break
+		}
+	}
+	return out[:min(len(out), maxProjects)], nil
 }
 
 type named struct {

@@ -117,4 +117,12 @@ describe('Sources that sign in with a token', () => {
       expect(within(dialog).getByRole('radio', { name: new RegExp(label) })).toBeInTheDocument()
     }
   })
+
+  it('offers a source that reads any address', async () => {
+    mockApi({ 'GET /api/sources': { sources: [] }, 'GET /api/providers': { providers: [claude] } })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Add source' }))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'New source' })
+    expect(within(dialog).getByRole('radio', { name: /API or feed/ })).toBeInTheDocument()
+  })
 })

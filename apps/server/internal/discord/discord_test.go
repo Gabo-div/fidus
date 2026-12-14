@@ -462,3 +462,92 @@ func TestSnowflakeAt(t *testing.T) {
 		t.Fatalf("snowflake = %d", got)
 	}
 }
+
+func TestChatsListsTheChannelsPollReads(t *testing.T) {
+	f := newFake(t)
+	f.channels = append(f.channels, map[string]any{"id": "15", "type": 0, "name": "quiet", "last_message_id": nil})
+	chats, err := f.connector().Chats(context.Background(), connect.Fields{"token": " tok "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	for _, p := range f.paths {
+		if strings.HasSuffix(p, "/messages") {
+			t.Errorf("%s was read; listing must not read messages", p)
+		}
+	}
+	f.mu.Unlock()
+	got := map[string]sources.Chat{}
+	for _, ch := range chats {
+		got[ch.Ref] = ch
+	}
+	want := map[string]string{"10": "Acme / #general", "13": "Acme / #news", "14": "Acme / #staff", "15": "Acme / #quiet", "20": "Acme / #general / plan"}
+	if len(chats) != len(want) || len(got) != len(want) {
+		t.Fatalf("chats = %+v, want %v", chats, want)
+	}
+	for ref, name := range want {
+		if ch := got[ref]; ch.Name != name || ch.Kind != sources.ChatGroup {
+			t.Fatalf("chat %s = %+v, want %q", ref, ch, name)
+		}
+	}
+	at := snowflakeTime(snowflakeAt(now))
+	if ch := got["10"]; ch.LastMessageAt == nil || !ch.LastMessageAt.Equal(at) {
+		t.Fatalf("general = %+v, want last message at %v", ch, at)
+	}
+	if ch := got["13"]; ch.LastMessageAt == nil || !ch.LastMessageAt.Equal(at.Add(-25*time.Hour)) {
+		t.Fatalf("news = %+v", ch)
+	}
+	if ch := got["15"]; ch.LastMessageAt != nil {
+		t.Fatalf("quiet = %+v, want no last message", ch)
+	}
+
+	at = now.Add(-time.Hour)
+	f.messages["10"] = []msg{message(snow(at), at, "hello")}
+	f.messages["20"] = []msg{message(snowSeq(at, 1), at, "thread note")}
+	b, err := f.connector().Poll(context.Background(), src, creds("tok"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Messages) != 2 {
+		t.Fatalf("messages = %+v", b.Messages)
+	}
+	for _, m := range b.Messages {
+		if ch, ok := got[m.ChatRef]; !ok || ch.Name != m.ChatName || ch.Kind != m.ChatKind {
+			t.Fatalf("Poll names %s %q, Chats has %+v", m.ChatRef, m.ChatName, ch)
+		}
+	}
+}
+
+func TestChatsListsPrivateThreadsTheBotJoined(t *testing.T) {
+	f := newFake(t)
+	f.joined = []string{"21"}
+	chats, err := f.connector().Chats(context.Background(), connect.Fields{"token": "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range chats {
+		if ch.Ref == "21" && ch.Name == "Acme / #general / private" {
+			return
+		}
+	}
+	t.Fatalf("chats = %+v, want the joined private thread", chats)
+}
+
+func TestChatsRefusesWhatPollRefuses(t *testing.T) {
+	f := newFake(t)
+	if _, err := f.connector().Chats(context.Background(), connect.Fields{"token": " "}); !connect.IsRefused(err) {
+		t.Fatalf("err = %v, want a refusal for a blank token", err)
+	}
+	_, err := f.connector().Chats(context.Background(), connect.Fields{"token": "revoked"})
+	if !connect.IsRefused(err) || strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestChatsFailsWhenRateLimitedBeforeListingAnything(t *testing.T) {
+	f := newFake(t)
+	f.limited["/guilds/1/channels"] = 30
+	if _, err := f.connector().Chats(context.Background(), connect.Fields{"token": "tok"}); err == nil {
+		t.Fatal("want an error when no channel could be listed")
+	}
+}

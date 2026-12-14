@@ -73,7 +73,10 @@ type Connector struct {
 	Now  func() time.Time
 }
 
-var _ connect.Connector = (*Connector)(nil)
+var (
+	_ connect.Connector = (*Connector)(nil)
+	_ connect.Lister    = (*Connector)(nil)
+)
 
 func New(client *http.Client, now func() time.Time) *Connector {
 	return &Connector{HTTP: client, Now: now}
@@ -373,6 +376,62 @@ func (s *session) view(ctx context.Context, g guild, botID string) (*guildView, 
 	return v, nil
 }
 
+// discover finds the bot and the channels it can read in each server. A server it cannot open is skipped, and a
+// rate limit or spent budget stops the search with what it has; skipped is the last such error, nil when every
+// server was seen.
+func (s *session) discover(ctx context.Context) (me user, views []*guildView, skipped, err error) {
+	if me, err = s.me(ctx); err != nil {
+		return user{}, nil, nil, err
+	}
+	guilds, err := s.guilds(ctx)
+	if err != nil {
+		return user{}, nil, nil, err
+	}
+	for _, g := range guilds {
+		v, err := s.view(ctx, g, me.ID)
+		if err != nil {
+			if stops(err) || errors.Is(err, errNoAccess) {
+				skipped = err
+				if stops(err) {
+					break
+				}
+				continue
+			}
+			return user{}, nil, nil, err
+		}
+		views = append(views, v)
+	}
+	return me, views, skipped, nil
+}
+
+// Chats lists the channels and active threads Poll reads, named as Poll names them, from the same calls Poll makes
+// before reading messages.
+func (c *Connector) Chats(ctx context.Context, fields connect.Fields) ([]sources.Chat, error) {
+	token, err := cleanToken(fields[FieldToken])
+	if err != nil {
+		return nil, err
+	}
+	_, views, skipped, err := c.session(token).discover(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []sources.Chat
+	for _, v := range views {
+		for _, t := range v.targets {
+			ch := sources.Chat{Ref: t.ch.ID, Name: t.name, Kind: sources.ChatGroup}
+			if id := parseID(t.ch.LastMessageID); id > 0 {
+				at := snowflakeTime(id)
+				ch.LastMessageAt = &at
+			}
+			out = append(out, ch)
+		}
+	}
+	if len(out) == 0 && stops(skipped) {
+		return nil, skipped
+	}
+	return out, nil
+}
+
 func (s *session) roleNames(ctx context.Context, v *guildView) map[string]string {
 	if !v.rolesSet {
 		v.rolesSet = true
@@ -541,31 +600,16 @@ func (c *Connector) Poll(ctx context.Context, _ sources.Source, credentials []by
 	start := snowflakeAt(now().Add(-lookBack))
 
 	s := c.session(token)
-	me, err := s.me(ctx)
-	if err != nil {
-		return syncer.Batch{}, err
-	}
-	guilds, err := s.guilds(ctx)
+	me, found, skipped, err := s.discover(ctx)
 	if err != nil {
 		return syncer.Batch{}, err
 	}
 
 	next := map[string]string{}
-	complete := true
+	complete := skipped == nil
 	var pending []target
 	views := map[string]*guildView{}
-	for _, g := range guilds {
-		v, err := s.view(ctx, g, me.ID)
-		if err != nil {
-			if stops(err) || errors.Is(err, errNoAccess) {
-				complete = false
-				if stops(err) {
-					break
-				}
-				continue
-			}
-			return syncer.Batch{}, err
-		}
+	for _, v := range found {
 		for _, t := range v.targets {
 			t.start = start
 			if p, ok := prev[t.ch.ID]; ok && parseID(p) > 0 {
@@ -577,7 +621,7 @@ func (c *Connector) Poll(ctx context.Context, _ sources.Source, credentials []by
 				pending = append(pending, t)
 			}
 		}
-		views[g.ID] = v
+		views[v.guild.ID] = v
 	}
 
 	// The channels furthest behind go first, so a busy channel cannot starve the rest across polls.

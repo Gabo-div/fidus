@@ -4,7 +4,7 @@ Read [README.md](README.md) first: it explains what Fidus does and how it runs. 
 
 ## Ground rules
 
-- **The sources stay read-only.** Never add anything that sends, deletes, edits or marks as read in WhatsApp, Telegram or Gmail. This includes:
+- **The sources stay read-only.** Never add anything that sends, deletes, edits or marks as read in WhatsApp, Telegram or Gmail. The one exception is the API or feed source (`internal/feed`): it sends exactly the request the owner wrote; a method other than GET, HEAD, OPTIONS or QUERY is refused unless the owner confirms it only reads (`unsafe: allow`), and it is then sent only on a sync, a connect or the Test button, never to list chats. Fidus only fills in `{{cursor}}` and `{{since}}`, escaped, and never builds a request from message text. This includes:
   - endpoints and connector calls;
   - OAuth scopes beyond `gmail.readonly`.
 - **Keep the guards.** Message, email, image and transcript text is untrusted. Anything the model returns is checked by the guards in `internal/ingest` before it is stored.
