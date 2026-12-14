@@ -5,6 +5,7 @@ import {
   LayoutGrid,
   LogOut,
   PanelLeft,
+  X,
   Search,
   ShieldCheck,
   SquareKanban,
@@ -22,12 +23,13 @@ import { cn } from '@/lib/utils'
 
 type Item = { to: string; label: string; icon: LucideIcon; count?: number; tone?: 'accent' | 'neutral' }
 
-function NavItem({ item, collapsed }: { item: Item; collapsed: boolean }) {
+function NavItem({ item, collapsed, onNavigate }: { item: Item; collapsed: boolean; onNavigate?: () => void }) {
   const Icon = item.icon
   return (
     <NavLink
       to={item.to}
       end={item.to === '/'}
+      onClick={onNavigate}
       title={collapsed ? item.label : undefined}
       className={({ isActive }) =>
         cn(
@@ -44,9 +46,9 @@ function NavItem({ item, collapsed }: { item: Item; collapsed: boolean }) {
   )
 }
 
-type Props = { collapsed: boolean; onToggle: () => void; onSearch: () => void }
+type Props = { collapsed: boolean; onToggle: () => void; onSearch: () => void; drawer?: boolean; onNavigate?: () => void }
 
-export function Sidebar({ collapsed, onToggle, onSearch }: Props) {
+export function Sidebar({ collapsed, onToggle, onSearch, drawer, onNavigate }: Props) {
   const me = useMe()
   const logout = useLogout()
   const tasks = useTasks()
@@ -78,12 +80,12 @@ export function Sidebar({ collapsed, onToggle, onSearch }: Props) {
         </span>
         <button
           type="button"
-          aria-label={collapsed ? 'Expand the menu' : 'Collapse the menu'}
+          aria-label={drawer ? 'Close the menu' : collapsed ? 'Expand the menu' : 'Collapse the menu'}
           aria-keyshortcuts="Control+B Meta+B"
           onClick={onToggle}
           className="flex size-8 items-center justify-center rounded-[10px] text-[#B8B8B8] hover:bg-[#1C1C1C] hover:text-ink"
         >
-          <PanelLeft aria-hidden className="size-[18px]" strokeWidth={1.8} />
+          {drawer ? <X aria-hidden className="size-[18px]" strokeWidth={1.8} /> : <PanelLeft aria-hidden className="size-[18px]" strokeWidth={1.8} />}
         </button>
       </div>
 
@@ -110,13 +112,13 @@ export function Sidebar({ collapsed, onToggle, onSearch }: Props) {
       {!collapsed && <p className="px-2.5 pb-2 text-[13px] text-[#8A8A8A]">Workspace</p>}
       <div className="flex flex-col gap-0.5">
         {space.map((i) => (
-          <NavItem key={i.to} item={i} collapsed={collapsed} />
+          <NavItem key={i.to} item={i} collapsed={collapsed} onNavigate={onNavigate} />
         ))}
       </div>
       {collapsed ? <div className="mx-2 my-3.5 h-px bg-[#242424]" /> : <p className="px-2.5 pt-6 pb-2 text-[13px] text-[#8A8A8A]">Settings</p>}
       <div className="flex flex-col gap-0.5">
         {config.map((i) => (
-          <NavItem key={i.to} item={i} collapsed={collapsed} />
+          <NavItem key={i.to} item={i} collapsed={collapsed} onNavigate={onNavigate} />
         ))}
       </div>
 

@@ -11,7 +11,7 @@ import { LinkDialog } from '@/components/sources/LinkDialog'
 import { TokenDialog } from '@/components/sources/TokenDialog'
 import { isTokenKind } from '@/lib/tokenSources'
 import { NewSourceDialog } from '@/components/sources/NewSourceDialog'
-import { SOURCE_KINDS } from '@/components/tasks/sourceMeta'
+import { SOURCE_KINDS, sourceItems } from '@/components/tasks/sourceMeta'
 import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import { Empty, Skeleton } from '@/components/ui/Empty'
@@ -24,7 +24,7 @@ import { redirect } from '@/lib/redirect'
 const COLS = 'grid-cols-[minmax(200px,1.3fr)_minmax(170px,1fr)_minmax(170px,1fr)_150px_140px_168px]'
 
 function chatsLabel(s: Source) {
-  if (s.filter_mode === 'all') return 'All chats'
+  if (s.filter_mode === 'all') return `All ${sourceItems(s.kind).many}`
   return `${s.filter_mode === 'allow' ? 'Only' : 'All but'} ${s.selected_chats}`
 }
 
@@ -202,7 +202,7 @@ export default function SourcesPage() {
   }
 
   return (
-    <div className="flex flex-col gap-4 p-7">
+    <div className="flex flex-col gap-4 p-4 md:p-7">
       <PageHeader
         title="Sources"
         subtitle={sources.data ? `${list.filter((s) => s.enabled).length} of ${list.length} on` : undefined}
@@ -243,7 +243,7 @@ export default function SourcesPage() {
               <span>Connection</span>
               <span>Agent</span>
               <span>Read every</span>
-              <span>Chats</span>
+              <span>Reads</span>
               <span className="text-right">On</span>
             </div>
             <ul aria-label="Sources">

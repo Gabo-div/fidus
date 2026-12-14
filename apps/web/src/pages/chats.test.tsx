@@ -115,3 +115,26 @@ describe('Chat list details', () => {
     expect(avatar).toHaveAttribute('aria-busy', 'false')
   })
 })
+
+describe('Choosing what a work source reads', () => {
+  it('calls Jira projects by their name, not chats', async () => {
+    const jira: Source = { ...whatsapp, id: 2, name: 'Jira', kind: 'jira', filter_mode: 'all', account: 'Owner' }
+    const calls = mockApi({
+      'GET /api/sources': { sources: [jira] },
+      'GET /api/providers': { providers: [] },
+      'GET /api/sources/2/chats': { chats: [{ ref: 'OPS', name: 'Operations', kind: 'group', selected: false }] },
+    })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'All projects' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Choose projects' })
+    expect(within(dialog).getByText('Which projects does Fidus read?')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Only these/ }))
+    const list = await within(dialog).findByRole('list', { name: 'Projects' })
+    expect(within(list).getByText('Operations')).toBeInTheDocument()
+    expect(within(list).queryByText('Group')).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('searchbox', { name: 'Search projects' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('combobox', { name: 'Chat type' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByText(/chat/i)).not.toBeInTheDocument()
+    expect(calls.length).toBeGreaterThan(0)
+  })
+})

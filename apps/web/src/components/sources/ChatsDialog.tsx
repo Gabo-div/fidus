@@ -8,6 +8,7 @@ import { Dialog } from '@/components/ui/Dialog'
 import { Empty, Skeleton } from '@/components/ui/Empty'
 import { Segmented } from '@/components/ui/Segmented'
 import { useToast } from '@/components/ui/toast-context'
+import { sourceItems } from '@/components/tasks/sourceMeta'
 import { timeAgo } from '@/lib/dates'
 import { cn } from '@/lib/utils'
 
@@ -58,14 +59,15 @@ function ChatAvatar({ source, chat }: { source: Source; chat: Chat }) {
 }
 
 type Mode = Source['filter_mode']
-const MODES: { value: Mode; title: string; hint: string }[] = [
-  { value: 'all', title: 'All', hint: 'Every chat, new ones included.' },
+const modes = (one: string): { value: Mode; title: string; hint: string }[] => [
+  { value: 'all', title: 'All', hint: `Every ${one}, new ones included.` },
   { value: 'allow', title: 'Only these', hint: 'Allow list: everything else is ignored.' },
   { value: 'block', title: 'All but these', hint: 'Block list: reads everything except these.' },
 ]
 
 export function ChatsDialog({ source, onClose }: { source: Source; onClose: () => void }) {
   const linked = source.status === 'connected' && source.kind !== 'gmail'
+  const { one, many, Many, typed } = sourceItems(source.kind)
   const listing = useSourceChats(source.id, { poll: linked })
   const chats = listing.data?.chats
   const syncing = linked && !!listing.data?.syncing
@@ -116,13 +118,13 @@ export function ChatsDialog({ source, onClose }: { source: Source; onClose: () =
       open
       size="lg"
       onClose={onClose}
-      title="Choose chats"
-      description="Decide which conversations Fidus may read."
+      title={`Choose ${many}`}
+      description={`Decide which ${many} Fidus may read.`}
       footer={
         <>
           {mode !== 'all' && (
             <span className="mr-auto text-[13.5px] text-ink-3">
-              {picked.size} {picked.size === 1 ? 'chat chosen' : 'chats chosen'}
+              {picked.size} {picked.size === 1 ? one : many} chosen
             </span>
           )}
           <Button onClick={onClose}>Cancel</Button>
@@ -136,13 +138,13 @@ export function ChatsDialog({ source, onClose }: { source: Source; onClose: () =
         <BrandTile brand={source.kind} size={40} />
         <span className="flex flex-col">
           <span className="text-[15px] font-semibold">{source.name}</span>
-          <span className="text-[12.5px] text-muted">{waiting ? 'Looking for chats…' : chats ? `${chats.length} chats found` : 'Loading chats…'}</span>
+          <span className="text-[12.5px] text-muted">{waiting ? `Looking for ${many}…` : chats ? `${chats.length} ${many} found` : `Loading ${many}…`}</span>
         </span>
       </div>
       <fieldset className="flex min-w-0 flex-col gap-2.5">
-        <legend className="pb-2.5 text-[13px] font-medium text-ink-3">Which chats does Fidus read?</legend>
+        <legend className="pb-2.5 text-[13px] font-medium text-ink-3">Which {many} does Fidus read?</legend>
         <div className="grid gap-2 sm:grid-cols-3">
-          {MODES.map((m) => (
+          {modes(one).map((m) => (
             <label
               key={m.value}
               className={cn(
@@ -179,17 +181,18 @@ export function ChatsDialog({ source, onClose }: { source: Source; onClose: () =
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex h-[38px] min-w-0 flex-[1_1_220px] items-center gap-2 rounded-xl border border-line-2 bg-[#121212] px-3">
               <Search aria-hidden className="size-[15px] text-muted" />
-              <span className="sr-only">Search chats</span>
+              <span className="sr-only">Search {many}</span>
               <input
+                type="search"
                 name="q"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search chats"
+                placeholder={`Search ${many}`}
                 className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none"
               />
             </label>
             <Segmented
-              label="Sort chats"
+              label={`Sort ${many}`}
               size="sm"
               value={order}
               onChange={setOrder}
@@ -198,29 +201,32 @@ export function ChatsDialog({ source, onClose }: { source: Source; onClose: () =
                 { value: 'name', label: 'A–Z' },
               ]}
             />
-            <Segmented
-              label="Chat type"
-              size="sm"
-              value={kind}
-              onChange={setKind}
-              options={[
-                { value: 'all', label: 'All' },
-                { value: 'person', label: 'People' },
-                { value: 'group', label: 'Groups' },
-                ...(source.kind !== 'gmail' ? [{ value: 'channel' as const, label: 'Channels' }] : []),
-                { value: 'picked', label: `Chosen · ${picked.size}` },
-              ]}
-            />
+            {typed && (
+              <Segmented
+                label="Chat type"
+                size="sm"
+                value={kind}
+                onChange={setKind}
+                options={[
+                  { value: 'all', label: 'All' },
+                  { value: 'person', label: 'People' },
+                  { value: 'group', label: 'Groups' },
+                  ...(source.kind !== 'gmail' ? [{ value: 'channel' as const, label: 'Channels' }] : []),
+                  { value: 'picked', label: `Chosen · ${picked.size}` },
+                ]}
+              />
+            )}
           </div>
           {syncing && !waiting && (
             <p role="status" className="flex items-center gap-2 text-[13px] text-ink-3">
               <LoaderCircle aria-hidden className="size-3.5 animate-spin" />
-              Syncing chats from {SERVICE[source.kind] ?? source.name}… {listing.data?.progress ?? 0}%. More appear as it finishes.
+              Syncing {many} from {SERVICE[source.kind] ?? source.name}… {listing.data?.progress ?? 0}%. More appear as it finishes.
             </p>
           )}
           {order === 'recent' && !!chats?.length && !chats.some((c) => c.last_message_at) && (
             <p className="text-[12.5px] leading-[17px] text-muted">
-              No chat has recent activity yet, so they are shown by name. Chats move up as messages arrive; linking the account again brings every date at once.
+              No {one} has recent activity yet, so they are shown by name. {Many} move up as messages arrive; linking the account again brings every date at
+              once.
             </p>
           )}
           {listing.isPending ? (
@@ -229,7 +235,7 @@ export function ChatsDialog({ source, onClose }: { source: Source; onClose: () =
             <div role="status" className="flex flex-col items-center gap-3 rounded-[18px] border border-dashed border-line-2 px-6 py-12 text-center">
               <LoaderCircle aria-hidden className="size-6 animate-spin text-muted" />
               <span className="text-[15px] font-medium">
-                Reading your chats from {SERVICE[source.kind] ?? source.name}…{syncing && ` ${listing.data?.progress ?? 0}%`}
+                Reading your {many} from {SERVICE[source.kind] ?? source.name}…{syncing && ` ${listing.data?.progress ?? 0}%`}
               </span>
               <span className="max-w-[380px] text-[13.5px] leading-5 text-muted">
                 Right after linking this can take a minute or two. They appear here on their own; you can leave this open.
@@ -237,12 +243,12 @@ export function ChatsDialog({ source, onClose }: { source: Source; onClose: () =
             </div>
           ) : (chats ?? []).length === 0 ? (
             linked ? (
-              <Empty title="No chats found yet">They show up here as messages arrive. Close this and come back in a while.</Empty>
+              <Empty title={`No ${many} found yet`}>They show up here as messages arrive. Close this and come back in a while.</Empty>
             ) : (
-              <Empty title="No chats yet">Connect the source and Fidus will list its conversations here for you to choose.</Empty>
+              <Empty title={`No ${many} yet`}>Connect the source and Fidus will list its {many} here for you to choose.</Empty>
             )
           ) : (
-            <ul aria-label="Chats" className="flex max-h-[300px] flex-col gap-0.5 overflow-auto rounded-[14px] border border-hover bg-surface p-1">
+            <ul aria-label={Many} className="flex max-h-[300px] flex-col gap-0.5 overflow-auto rounded-[14px] border border-hover bg-surface p-1">
               {visible.map((c) => {
                 const on = picked.has(c.ref)
                 return (
@@ -258,8 +264,9 @@ export function ChatsDialog({ source, onClose }: { source: Source; onClose: () =
                       <span className="flex min-w-0 flex-1 flex-col">
                         <span className="truncate text-sm font-medium">{c.name}</span>
                         <span className="text-[12.5px] text-muted">
-                          {CHAT_KIND[c.kind] ?? 'Person'}
-                          {c.last_message_at ? ` · last message ${timeAgo(c.last_message_at)}` : ''}
+                          {[typed && (CHAT_KIND[c.kind] ?? 'Person'), c.last_message_at && `last activity ${timeAgo(c.last_message_at)}`]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </span>
                       </span>
                       <span
@@ -275,7 +282,7 @@ export function ChatsDialog({ source, onClose }: { source: Source; onClose: () =
             </ul>
           )}
           <span className="text-[12.5px] leading-[17px] text-muted">
-            {mode === 'allow' ? 'New chats are not read until you add them.' : 'New chats are read unless you block them.'}
+            New {many} {mode === 'allow' ? 'are not read until you add them.' : 'are read unless you block them.'}
           </span>
         </div>
       )}

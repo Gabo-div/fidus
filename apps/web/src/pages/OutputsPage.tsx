@@ -104,7 +104,7 @@ export default function OutputsPage() {
   )
 
   return (
-    <div className="flex flex-col gap-4 p-7">
+    <div className="flex flex-col gap-4 p-4 md:p-7">
       <PageHeader title="Outputs" subtitle={outputs.data ? `${list.filter((o) => o.enabled).length} of ${list.length} on` : undefined} actions={add} />
       <p className="flex items-center gap-2.5 text-[13px] text-ink-3">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-line-2 px-2.5 py-1 text-xs text-ink">

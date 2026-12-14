@@ -164,7 +164,7 @@ export default function BoardPage() {
   ].filter((o) => o.count > 0)
 
   return (
-    <div className="flex h-svh flex-col gap-3.5 overflow-hidden p-7 pb-6">
+    <div className="flex h-[calc(100svh-3.5rem)] flex-col gap-3.5 overflow-hidden p-4 md:h-svh md:p-7 md:pb-6">
       <PageHeader
         title="Board"
         subtitle={tasks.data ? `${all.length} tasks` : undefined}

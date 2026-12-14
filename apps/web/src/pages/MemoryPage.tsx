@@ -213,7 +213,7 @@ export default function MemoryPage() {
   )
 
   return (
-    <div className="flex flex-col gap-4 p-7">
+    <div className="flex flex-col gap-4 p-4 md:p-7">
       <PageHeader title="Memory" subtitle="What Fidus knows about you. Nothing gets in until you confirm it." />
       <div className="mx-auto flex w-full max-w-[760px] flex-col gap-7 pt-3">
         <Composer />

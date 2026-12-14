@@ -62,7 +62,7 @@ export default function ModesPage() {
   )
 
   return (
-    <div className="flex flex-col gap-4 p-7">
+    <div className="flex flex-col gap-4 p-4 md:p-7">
       <PageHeader title="Modes" subtitle={modes.data ? `${list.filter((m) => m.active).length} on` : undefined} actions={add} />
       <p className="max-w-[680px] text-[13px] leading-5 text-ink-3">
         A mode is something about your current situation, like a support rotation, exam week or a trip. Switch it on here or with /modes in your bot, and Fidus

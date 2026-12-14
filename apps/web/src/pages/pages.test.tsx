@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Provider, Source, Task } from '@/api/client'
@@ -339,6 +339,38 @@ describe('FlowPage', () => {
     await userEvent.click(screen.getByRole('option', { name: 'OpenRouter' }))
     expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/api/sources/1', body: { provider_id: 2 } }))
     expect(screen.getByText('Assign an agent')).toBeInTheDocument()
+  })
+
+  it('moves the graph inside a fixed canvas instead of scrolling the page', async () => {
+    mockApi({
+      'GET /api/sources': { sources: [gmail, whatsapp] },
+      'GET /api/providers': { providers: [claude, openrouter] },
+    })
+    renderAt('/flow', '/flow', <FlowPage />)
+    await screen.findByRole('button', { name: /Gmail trabajo/ })
+    const canvas = screen.getByRole('region', { name: 'Canvas' })
+    const layer = screen.getByTestId('flow-layer')
+    expect(canvas).toHaveClass('overflow-hidden')
+    expect(layer).toHaveStyle({ transform: 'translate(0px, 0px)' })
+
+    fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: 100, clientY: 100 })
+    fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 160, clientY: 70 })
+    fireEvent.pointerUp(canvas, { pointerId: 1 })
+    expect(layer).toHaveStyle({ transform: 'translate(60px, -30px)' })
+
+    fireEvent.wheel(canvas, { deltaX: 10, deltaY: 20 })
+    expect(layer).toHaveStyle({ transform: 'translate(50px, -50px)' })
+
+    canvas.focus()
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(layer).toHaveStyle({ transform: 'translate(90px, -50px)' })
+
+    fireEvent.wheel(canvas, { deltaY: -100, ctrlKey: true })
+    expect(screen.getByText('115%')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Actual size' }))
+    expect(layer).toHaveStyle({ transform: 'translate(0px, 0px)' })
+    expect(screen.getByText('100%')).toBeInTheDocument()
   })
 })
 

@@ -42,6 +42,11 @@
     translate: 24px 0;
   }
 }
+@keyframes drawer {
+  from {
+    translate: -100% 0;
+  }
+}
 @keyframes rise {
   from {
     opacity: 0;

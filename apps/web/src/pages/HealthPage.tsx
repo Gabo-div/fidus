@@ -59,7 +59,7 @@ export default function HealthPage() {
   const bad = report ? report.errors + report.warnings : 0
 
   return (
-    <div className="flex flex-col gap-4 p-7">
+    <div className="flex flex-col gap-4 p-4 md:p-7">
       <PageHeader
         title="Health"
         subtitle={report ? `Checked ${timeAgo(report.checked_at)}` : undefined}

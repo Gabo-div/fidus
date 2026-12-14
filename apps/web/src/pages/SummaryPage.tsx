@@ -197,7 +197,7 @@ export default function SummaryPage() {
   const totalProposals = stats.data?.days.reduce((a, d) => a + d.count, 0) ?? 0
 
   return (
-    <div className="flex flex-col gap-4 p-7">
+    <div className="flex flex-col gap-4 p-4 md:p-7">
       <PageHeader
         title="Overview"
         subtitle={todayLabel(now)}

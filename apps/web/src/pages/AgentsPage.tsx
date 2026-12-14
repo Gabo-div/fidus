@@ -234,7 +234,7 @@ export default function AgentsPage() {
   const current = list.find((p) => p.id === open)
 
   return (
-    <div className="flex flex-col gap-4 p-7">
+    <div className="flex flex-col gap-4 p-4 md:p-7">
       <PageHeader
         title="Agents"
         subtitle="The AI models that read your messages and suggest tasks and facts."

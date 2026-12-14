@@ -1,5 +1,5 @@
 import { BookMarked, Maximize, Minus, Plus, ShieldCheck, SquareKanban, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { Link } from 'react-router'
 import { useProviders, useSources, useStats, useUpdateSource } from '@/api/queries'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
@@ -10,10 +10,14 @@ import { Select } from '@/components/ui/Select'
 import { useToast } from '@/components/ui/toast-context'
 import { agentBrand } from '@/lib/agents'
 import { timeAgo } from '@/lib/dates'
+import { sourceItems } from '@/components/tasks/sourceMeta'
 import { layoutFlow, type FlowGraph, type FlowNode } from '@/lib/flow'
 import { cn } from '@/lib/utils'
 
 const ZOOMS = [0.6, 0.75, 0.9, 1, 1.15, 1.3]
+const ACTUAL = 3
+const STEP = 40
+const ARROWS: Record<string, [number, number]> = { ArrowLeft: [STEP, 0], ArrowRight: [-STEP, 0], ArrowUp: [0, STEP], ArrowDown: [0, -STEP] }
 
 function edgePath(a: FlowNode, b: FlowNode) {
   const x1 = a.x + a.w
@@ -195,8 +199,12 @@ function Inspector({ id, onClose }: { id: string; onClose: () => void }) {
               <dd>{source.status === 'connected' ? 'Connected' : source.status === 'error' ? 'Error' : 'Not connected'}</dd>
               <dt className="text-muted">Last read</dt>
               <dd>{source.last_read_at ? timeAgo(source.last_read_at) : 'Never'}</dd>
-              <dt className="text-muted">Chats</dt>
-              <dd>{source.filter_mode === 'all' ? 'All' : `${source.filter_mode === 'allow' ? 'Only' : 'All but'} ${source.selected_chats}`}</dd>
+              <dt className="text-muted">Reads</dt>
+              <dd>
+                {source.filter_mode === 'all'
+                  ? `All ${sourceItems(source.kind).many}`
+                  : `${source.filter_mode === 'allow' ? 'Only' : 'All but'} ${source.selected_chats}`}
+              </dd>
             </dl>
             <div className="flex flex-col gap-2">
               <span className="text-[13px] font-medium text-ink-3">Agent</span>
@@ -277,12 +285,47 @@ export default function FlowPage() {
   const sources = useSources()
   const providers = useProviders()
   const [selected, setSelected] = useState<string | null>(null)
-  const [zoom, setZoom] = useState(3)
+  const [zoom, setZoom] = useState(ACTUAL)
+  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [drag, setDrag] = useState<{ id: number; x: number; y: number } | null>(null)
+  const canvas = useRef<HTMLDivElement>(null)
   const graph = useMemo(() => layoutFlow(sources.data ?? [], providers.data ?? []), [sources.data, providers.data])
   const empty = sources.data?.length === 0 && providers.data?.length === 0
 
+  useEffect(() => {
+    const el = canvas.current
+    if (!el) return
+    // Wheel is bound natively because React's listener is passive and could not stop the browser's own ctrl+wheel zoom.
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      if (e.ctrlKey || e.metaKey) {
+        if (e.deltaY) setZoom((z) => Math.min(ZOOMS.length - 1, Math.max(0, z - Math.sign(e.deltaY))))
+        return
+      }
+      setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
+  const startDrag = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || (e.target as Element).closest('button, a')) return
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+    setDrag({ id: e.pointerId, x: e.clientX - pan.x, y: e.clientY - pan.y })
+  }
+  const moveDrag = (e: PointerEvent<HTMLDivElement>) => {
+    if (drag?.id === e.pointerId) setPan({ x: e.clientX - drag.x, y: e.clientY - drag.y })
+  }
+  const endDrag = () => setDrag(null)
+  const panWithKeys = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.target === e.currentTarget ? ARROWS[e.key] : undefined
+    if (!step) return
+    e.preventDefault()
+    setPan((p) => ({ x: p.x + step[0], y: p.y + step[1] }))
+  }
+
   return (
-    <div className="relative flex min-h-svh flex-col bg-[#131313] bg-[radial-gradient(#2A2A2A_1px,transparent_1px)] [background-size:22px_22px]">
+    <div className="relative flex h-[calc(100svh-3.5rem)] flex-col overflow-hidden md:h-svh bg-[#131313] bg-[radial-gradient(#2A2A2A_1px,transparent_1px)] [background-size:22px_22px]">
       <h1 className="sr-only">Flow</h1>
       <div className="absolute top-4 right-4 z-20 flex rounded-2xl border border-[#242424] bg-[#1C1C1C]/95 p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.35)]">
         <div role="group" aria-label="Zoom" className="flex items-center gap-0.5 rounded-[10px] border border-line bg-canvas p-1">
@@ -293,29 +336,54 @@ export default function FlowPage() {
           <Button size="icon" variant="ghost" aria-label="Zoom in" disabled={zoom === ZOOMS.length - 1} onClick={() => setZoom((z) => z + 1)}>
             <Plus aria-hidden className="size-[18px]" />
           </Button>
-          <Button size="icon" variant="ghost" aria-label="Actual size" onClick={() => setZoom(3)}>
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label="Actual size"
+            onClick={() => {
+              setZoom(ACTUAL)
+              setPan({ x: 0, y: 0 })
+            }}
+          >
             <Maximize aria-hidden className="size-[18px]" />
           </Button>
         </div>
       </div>
-      <div className="flex flex-1 items-center-safe justify-center-safe overflow-auto px-8 pt-[88px] pb-12">
-        {sources.isPending || providers.isPending ? (
-          <Skeleton className="h-[420px] w-[900px]" />
-        ) : empty ? (
-          <Empty
-            icon={<LogoMark size={22} ink="#F2F2F2" tile="#1C1C1C" />}
-            title="Nothing to connect yet"
-            action={
-              <Link to="/sources" className="rounded-full bg-ink px-4 py-2 text-sm font-semibold text-canvas no-underline">
-                Add a source
-              </Link>
-            }
-          >
-            Once you add sources and agents, you will see here how your messages reach the board.
-          </Empty>
-        ) : (
-          <Graph graph={graph} selected={selected} onSelect={(id) => setSelected((s) => (s === id ? null : id))} zoom={ZOOMS[zoom]} />
+      <div
+        ref={canvas}
+        role="region"
+        aria-label="Canvas"
+        aria-roledescription="canvas"
+        tabIndex={0}
+        onPointerDown={startDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onKeyDown={panWithKeys}
+        className={cn(
+          'flex min-h-0 flex-1 touch-none items-center justify-center overflow-hidden px-8 pt-[88px] pb-12 outline-none select-none focus-visible:ring-2 focus-visible:ring-ink/30 focus-visible:ring-inset',
+          drag ? 'cursor-grabbing' : 'cursor-grab',
         )}
+      >
+        <div data-testid="flow-layer" className="flex shrink-0" style={{ transform: `translate(${pan.x}px, ${pan.y}px)` }}>
+          {sources.isPending || providers.isPending ? (
+            <Skeleton className="h-[420px] w-[900px]" />
+          ) : empty ? (
+            <Empty
+              icon={<LogoMark size={22} ink="#F2F2F2" tile="#1C1C1C" />}
+              title="Nothing to connect yet"
+              action={
+                <Link to="/sources" className="rounded-full bg-ink px-4 py-2 text-sm font-semibold text-canvas no-underline">
+                  Add a source
+                </Link>
+              }
+            >
+              Once you add sources and agents, you will see here how your messages reach the board.
+            </Empty>
+          ) : (
+            <Graph graph={graph} selected={selected} onSelect={(id) => setSelected((s) => (s === id ? null : id))} zoom={ZOOMS[zoom]} />
+          )}
+        </div>
       </div>
       {selected && <Inspector key={selected} id={selected} onClose={() => setSelected(null)} />}
     </div>
