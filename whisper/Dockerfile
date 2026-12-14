@@ -4,8 +4,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 RUN curl -fsSL "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${WHISPER_CPP_VERSION}.tar.gz" | tar xz --strip-components=1
-# GGML_NATIVE tunes for the build host's CPU, which is also where this image runs.
-RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=ON -DGGML_OPENMP=OFF \
+# GGML_NATIVE=ON tunes for the build host's CPU. Build with --build-arg GGML_NATIVE=OFF when the image runs on
+# another machine (for example built on a desktop for a small VPS), or it may crash with illegal instructions.
+ARG GGML_NATIVE=ON
+RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=${GGML_NATIVE} -DGGML_OPENMP=OFF \
       -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON \
  && cmake --build build -j --target whisper-server \
  && cp build/bin/whisper-server /usr/local/bin/whisper-server

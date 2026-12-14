@@ -43,10 +43,11 @@ type WhatsAppLink interface {
 	Disconnect(ctx context.Context, sourceID int64) error
 }
 
-// TelegramLink signs in to Telegram accounts with the phone, the code and the 2FA password.
+// TelegramLink signs in to Telegram accounts with the phone and the code, or a QR code, then the 2FA password.
 type TelegramLink interface {
 	Begin(sourceID int64) (telegram.Login, error)
 	Submit(ctx context.Context, sourceID int64, value string) (telegram.Login, error)
+	QR(ctx context.Context, sourceID int64) (telegram.Login, error)
 	Login(sourceID int64) telegram.Login
 	Disconnect(ctx context.Context, sourceID int64) error
 }
@@ -152,6 +153,7 @@ func NewHandler(d Deps) http.Handler {
 	private.GET("/sources/:id/manifest", h.sourceManifest)
 	private.GET("/sources/:id/link", h.linkStatus)
 	private.POST("/sources/:id/link", h.submitLink)
+	private.POST("/sources/:id/link/qr", h.linkWithQR)
 	private.POST("/sources/:id/disconnect", h.disconnectSource)
 	private.POST("/sources/:id/sync", h.syncSource)
 

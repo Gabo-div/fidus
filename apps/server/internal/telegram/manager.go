@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -42,8 +43,10 @@ type InputError struct{ Msg string }
 
 func (e *InputError) Error() string { return e.Msg }
 
+// input is what the owner sent to a sign-in: a typed value, or a request to sign in with a QR code instead.
 type input struct {
 	value string
+	qr    bool
 	reply chan reply
 }
 
@@ -235,16 +238,17 @@ func (m *Manager) run(ctx context.Context, id int64, c *conn, st *storage, signI
 	state := updates.NewFileStorage(m.statePath(id))
 	// A message the inbox could not take stops the run before its position is saved, so the reconnect fetches it again.
 	gaps := updates.New(updates.Config{Handler: d, Storage: state, AccessHasher: state, StopOnApplyError: true})
+	watch := newLoginWatch(gaps)
 	client := m.client(telegram.Options{
 		SessionStorage: st,
-		UpdateHandler:  gaps,
+		UpdateHandler:  watch,
 		Middlewares:    []telegram.Middleware{hook.UpdateHook(gaps.Handle)},
 		Device:         telegram.DeviceConfig{DeviceModel: "Fidus", SystemVersion: "server", AppVersion: "1.0"},
 	})
 	api = client.API()
 	return client.Run(ctx, func(ctx context.Context) error {
 		if signIn {
-			if err := m.signIn(ctx, id, c, client, st); err != nil {
+			if err := m.signIn(ctx, id, c, client, st, watch.accepted); err != nil {
 				return err
 			}
 		} else if status, err := client.Auth().Status(ctx); err != nil {
@@ -267,29 +271,38 @@ func (m *Manager) run(ctx context.Context, id int64, c *conn, st *storage, signI
 	})
 }
 
-func (m *Manager) signIn(ctx context.Context, id int64, c *conn, client *telegram.Client, st *storage) error {
+func (m *Manager) signIn(ctx context.Context, id int64, c *conn, client *telegram.Client, st *storage, accepted chan struct{}) error {
 	timeout := time.NewTimer(signInTimeout)
 	defer timeout.Stop()
 	var sess *auth.Session
+	// qrDone is set while a QR code is shown; it tells how the scan ended.
+	var qrDone chan error
 	for {
-		var in input
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timeout.C:
 			c.set(Login{Step: StepFailed, Error: "Sign-in timed out; start again"})
 			return errors.New("sign-in timed out")
-		case in = <-c.inputs:
-		}
-		login, err := m.step(ctx, client, &sess, c.state(), in.value)
-		if err == nil && login.Step == StepConnected {
-			if err = m.link(ctx, id, client, st); err != nil {
-				login = Login{Step: StepFailed, Error: err.Error()}
-				err = &InputError{Msg: login.Error}
+		case err := <-qrDone:
+			qrDone = nil
+			login, _ := m.finish(ctx, id, client, st, qrEnded(ctx, client.API(), err), nil)
+			c.set(login)
+		case in := <-c.inputs:
+			var login Login
+			var err error
+			switch {
+			case in.qr && qrDone != nil:
+				login = c.state()
+			case in.qr:
+				login, qrDone, err = startQR(ctx, c, client, accepted)
+			default:
+				login, err = m.step(ctx, client, &sess, c.state(), in.value)
 			}
+			login, err = m.finish(ctx, id, client, st, login, err)
+			c.set(login)
+			in.reply <- reply{login: c.state(), err: err}
 		}
-		c.set(login)
-		in.reply <- reply{login: c.state(), err: err}
 		switch c.state().Step {
 		case StepConnected:
 			return nil
@@ -300,6 +313,18 @@ func (m *Manager) signIn(ctx context.Context, id int64, c *conn, client *telegra
 			return errors.New(c.state().Error)
 		}
 	}
+}
+
+// finish links the account to the source once a step signed it in.
+func (m *Manager) finish(ctx context.Context, id int64, client *telegram.Client, st *storage, login Login, err error) (Login, error) {
+	if err != nil || login.Step != StepConnected {
+		return login, err
+	}
+	if err := m.link(ctx, id, client, st); err != nil {
+		login = Login{Step: StepFailed, Error: err.Error()}
+		return login, &InputError{Msg: login.Error}
+	}
+	return login, nil
 }
 
 func (m *Manager) step(ctx context.Context, client *telegram.Client, sess **auth.Session, at Login, value string) (Login, error) {
@@ -468,19 +493,28 @@ func (m *Manager) Begin(id int64) (Login, error) {
 	return c.state(), nil
 }
 
+// Submit sends the phone number, the code or the 2FA password, whichever the sign-in is waiting for.
 func (m *Manager) Submit(ctx context.Context, id int64, value string) (Login, error) {
+	return m.send(ctx, id, input{value: value}, StepPhone, StepCode, StepPassword)
+}
+
+// QR switches a sign-in that waits for the phone number or the code to a QR code, scanned from a signed-in Telegram app.
+// The code is in the answer and then in Login, which keeps it fresh until it is scanned.
+func (m *Manager) QR(ctx context.Context, id int64) (Login, error) {
+	return m.send(ctx, id, input{qr: true}, StepPhone, StepCode, StepQR)
+}
+
+func (m *Manager) send(ctx context.Context, id int64, in input, at ...Step) (Login, error) {
 	m.mu.Lock()
 	c := m.conns[id]
 	m.mu.Unlock()
 	if c == nil {
 		return Login{Step: StepIdle}, ErrNoLogin
 	}
-	switch c.state().Step {
-	case StepPhone, StepCode, StepPassword:
-	default:
+	if !slices.Contains(at, c.state().Step) {
 		return c.state(), ErrNoLogin
 	}
-	in := input{value: value, reply: make(chan reply, 1)}
+	in.reply = make(chan reply, 1)
 	select {
 	case c.inputs <- in:
 	case <-c.done:

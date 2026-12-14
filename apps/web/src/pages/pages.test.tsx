@@ -513,6 +513,36 @@ describe('SourcesPage live connections', () => {
     ])
   })
 
+  it('signs in to Telegram with a QR code when the code does not come', async () => {
+    const polls = [Response.json({ step: 'qr', qr: 'data:image/png;base64,NEXT' }), Response.json({ step: 'password', hint: 'pet name' })]
+    const calls = mockApi({
+      'GET /api/sources': { sources: [telegram] },
+      'GET /api/providers': { providers: [claude] },
+      'POST /api/sources/4/connect': { step: 'phone' },
+      'POST /api/sources/4/link': (body: unknown) =>
+        Response.json((body as { value: string }).value === 'secret' ? { step: 'connected' } : { step: 'code', hint: 'Telegram sent the code by SMS.' }),
+      'POST /api/sources/4/link/qr': { step: 'qr', qr: 'data:image/png;base64,FIRST' },
+      'GET /api/sources/4/link': () => polls.shift() ?? Response.json({ step: 'password', hint: 'pet name' }),
+    })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect Telegram' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Sign in to Telegram' })
+    await userEvent.type(within(dialog).getByLabelText('Phone number'), '+5491100000000')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send code' }))
+    expect(await within(dialog).findByText('Telegram sent the code by SMS.')).toBeInTheDocument()
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Use a QR code instead' }))
+    expect(await within(dialog).findByRole('img', { name: 'Telegram QR code' })).toBeInTheDocument()
+    expect(within(dialog).getByText('Go to Settings › Devices › Link Desktop Device.')).toBeInTheDocument()
+
+    const pass = await within(dialog).findByLabelText('Two-step password', {}, { timeout: 5000 })
+    expect(within(dialog).getByText('Hint: pet name')).toBeInTheDocument()
+    await userEvent.type(pass, 'secret')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Telegram is connected')).toBeInTheDocument()
+    expect(calls.filter((c) => c.path === '/api/sources/4/link/qr')).toHaveLength(1)
+  })
+
   it('explains when Telegram is not set up', async () => {
     mockApi({
       'GET /api/sources': { sources: [telegram] },

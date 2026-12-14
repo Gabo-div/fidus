@@ -87,6 +87,7 @@ export const api = {
   connectSource: (id: number, fields?: Record<string, string>) => request<T.ConnectResponse>('POST', `/api/sources/${id}/connect`, fields && { fields }),
   linkStatus: (id: number, signal?: AbortSignal) => request<T.LinkStatus>('GET', `/api/sources/${id}/link`, undefined, signal),
   submitLink: (id: number, body: T.LinkRequest) => request<T.LinkStatus>('POST', `/api/sources/${id}/link`, body),
+  linkWithQR: (id: number) => request<T.LinkStatus>('POST', `/api/sources/${id}/link/qr`),
   disconnectSource: (id: number) => request<Source>('POST', `/api/sources/${id}/disconnect`),
   syncSource: (id: number) => request<T.SyncResponse>('POST', `/api/sources/${id}/sync`),
 
