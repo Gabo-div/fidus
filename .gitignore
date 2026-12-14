@@ -8,3 +8,4 @@ dist/
 apps/server/bin/
 apps/server/tmp/
 .env.dev
+.codegraph/
