@@ -86,6 +86,7 @@ func newHarnessWithDB(t *testing.T, tweak func(*Deps, *sql.DB)) *harness {
 	deps := Deps{
 		Auth:          authSvc,
 		Limiter:       auth.NewLimiter(5, time.Minute, clock.Now),
+		OAuthLimiter:  auth.NewLimiter(10, time.Minute, clock.Now),
 		Tasks:         tasks.NewStore(conn, clock.Now),
 		Memory:        memory.NewStore(conn, clock.Now),
 		Providers:     providerStore,

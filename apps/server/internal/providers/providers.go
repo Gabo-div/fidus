@@ -188,6 +188,11 @@ func (s *Store) Create(ctx context.Context, n New) (Provider, error) {
 	return s.Get(ctx, id)
 }
 
+func sameAddress(a, b string) bool {
+	normalize := func(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
+	return strings.EqualFold(normalize(a), normalize(b))
+}
+
 func (s *Store) Update(ctx context.Context, id int64, p Patch) (Provider, error) {
 	current, err := s.Get(ctx, id)
 	if err != nil {
@@ -196,7 +201,9 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Provider, error)
 	if p.Name != nil {
 		current.Name = *p.Name
 	}
+	movedAway := false
 	if p.BaseURL != nil {
+		movedAway = !sameAddress(current.BaseURL, *p.BaseURL)
 		current.BaseURL = *p.BaseURL
 	}
 	if p.Model != nil {
@@ -206,6 +213,9 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Provider, error)
 	args := []any{current.Name, current.BaseURL, current.Model, s.now().Unix()}
 	switch {
 	case p.ClearAPIKey:
+		q += `, api_key = NULL`
+	case p.APIKey == nil && movedAway:
+		// The saved key was given for the old address; sending it to the new one would leak it.
 		q += `, api_key = NULL`
 	case p.APIKey != nil:
 		sealed, err := s.seal(id, *p.APIKey)

@@ -46,10 +46,15 @@ func toMessage(e tg.Entities, msg *tg.Message) (ingest.Message, bool) {
 	id := strconv.Itoa(msg.ID)
 	switch peer := msg.PeerID.(type) {
 	case *tg.PeerUser:
+		u, known := e.Users[peer.UserID]
+		// Bots, the owner's own Fidus bot among them, post automated text that must not loop back as news.
+		if known && u.Bot {
+			return ingest.Message{}, false
+		}
 		m.ChatRef = "user:" + strconv.FormatInt(peer.UserID, 10)
 		m.ChatName = chatTitle(e, peer.UserID)
 		m.ChatKind = sources.ChatPerson
-		if u, ok := e.Users[peer.UserID]; ok && u.Username != "" {
+		if known && u.Username != "" {
 			m.Link = "https://t.me/" + u.Username
 		}
 	case *tg.PeerChat:

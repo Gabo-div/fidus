@@ -62,6 +62,7 @@ type ChatSyncer interface {
 type Deps struct {
 	Auth          *auth.Service
 	Limiter       *auth.Limiter
+	OAuthLimiter  *auth.Limiter
 	Tasks         *tasks.Store
 	Memory        *memory.Store
 	Modes         *modes.Store
@@ -91,7 +92,8 @@ func NewHandler(d Deps) http.Handler {
 
 	engine := gin.New()
 	engine.Use(gin.Recovery(), limitBody)
-	// Clients connect directly or through tailscale serve on loopback; never trust forwarded headers.
+	// Clients connect directly or through tailscale serve on loopback; Gin never trusts forwarded headers,
+	// and only the login limiter reads them, for loopback requests (clientIdentity).
 	if err := engine.SetTrustedProxies(nil); err != nil {
 		panic(err)
 	}
@@ -99,9 +101,9 @@ func NewHandler(d Deps) http.Handler {
 	h := &handlers{d: d, cookie: cookieName(d.SecureCookies)}
 	api := engine.Group("/api")
 	api.GET("/health", h.health)
-	api.POST("/auth/login", h.rateLimitLogin, h.login)
+	api.POST("/auth/login", rateLimit(d.Limiter), h.login)
 	// Google redirects here without the SameSite=Strict session cookie; the single-use state authenticates it.
-	api.GET("/oauth/google/callback", h.rateLimitLogin, h.googleCallback)
+	api.GET("/oauth/google/callback", rateLimit(d.OAuthLimiter), h.googleCallback)
 
 	private := api.Group("", h.requireSession)
 	private.GET("/auth/me", h.me)

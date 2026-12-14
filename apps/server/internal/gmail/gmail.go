@@ -105,6 +105,10 @@ type Client struct {
 
 const API = "https://gmail.googleapis.com/gmail/v1/users/me"
 
+const maxResponse = 16 << 20
+
+var errTooLarge = errors.New("gmail: response too large")
+
 func (c Client) get(ctx context.Context, path string, q url.Values, out any) error {
 	u := c.Base + path
 	if len(q) > 0 {
@@ -119,12 +123,15 @@ func (c Client) get(ctx context.Context, path string, q url.Values, out any) err
 		return err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
 		return err
 	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("gmail answered %d", resp.StatusCode)
+	}
+	if len(body) > maxResponse {
+		return errTooLarge
 	}
 	return json.Unmarshal(body, out)
 }
@@ -311,8 +318,19 @@ func (c Client) Fetch(ctx context.Context, account string, since time.Time) ([]i
 	budget := int64(media.MaxFetchBytes)
 	for _, id := range ids {
 		var m message
+		tooLarge := false
 		if err := c.get(ctx, "/messages/"+url.PathEscape(id), url.Values{"format": {"full"}}, &m); err != nil {
-			return nil, since, err
+			if !errors.Is(err, errTooLarge) {
+				return nil, since, err
+			}
+			// A mail that can never be read in full must not stop the source; its headers stand in for it.
+			slog.Warn("gmail: message too large to read", "id", id)
+			m, tooLarge = message{}, true
+			q := url.Values{"format": {"metadata"}, "metadataHeaders": {"From", "Subject"}}
+			if err := c.get(ctx, "/messages/"+url.PathEscape(id), q, &m); err != nil {
+				return nil, since, err
+			}
+			m.ID = id
 		}
 		ms, _ := strconv.ParseInt(m.InternalDate, 10, 64)
 		at := time.UnixMilli(ms)
@@ -322,6 +340,9 @@ func (c Client) Fetch(ctx context.Context, account string, since time.Time) ([]i
 		body := plainText(m.Payload)
 		if body == "" {
 			body = m.Snippet
+		}
+		if tooLarge {
+			body = "[message too large to read]"
 		}
 		msg := ingest.Message{
 			ExternalID: m.ID,

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/inbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
+	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
@@ -344,6 +346,10 @@ func (m *Manager) handler(id int64, cli *whatsmeow.Client) whatsmeow.EventHandle
 			if !ok {
 				return true
 			}
+			// The push name is whatever the sender chose; the saved contact or the number tells who it really is.
+			if !msg.FromOwner && msg.ChatKind != sources.ChatChannel {
+				msg.Author = personName(ctx, cli, evt.Info.Sender.ToNonAD(), evt.Info.PushName)
+			}
 			if chat := evt.Info.Chat.ToNonAD(); chat.Server == types.HiddenUserServer && cli.Store.LIDs != nil {
 				if pn, err := cli.Store.LIDs.GetPNForLID(ctx, chat); err == nil {
 					msg = onPhone(msg, pn)
@@ -479,6 +485,11 @@ func (m *Manager) attach(id int64, cli *whatsmeow.Client, evt *events.Message, m
 	data, err := cli.Download(ctx, file)
 	if err != nil {
 		slog.Warn("whatsapp: media not downloaded", "source", id, "err", err)
+		return msg
+	}
+	if !fits(f.Kind, data) {
+		slog.Warn("whatsapp: media larger than declared", "source", id, "kind", f.Kind, "bytes", len(data))
+		msg.Body = strings.TrimSpace(msg.Body + "\n" + media.NotRead(1))
 		return msg
 	}
 	f.Data = data

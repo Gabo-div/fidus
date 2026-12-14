@@ -39,6 +39,26 @@ class ExportTest(unittest.TestCase):
             instance.export(RAW, {"TELEGRAM_CHAT_ID": "123456789"})
         self.assertIn("me@gmail.com", str(stop.exception.code))
 
+    def test_non_ascii_values_become_placeholders(self):
+        raw = {**RAW, "nodes": [{"name": "Greet", "parameters": {"owner": "Zoë Müller-Ñúñez"}}]}
+        text = instance.export(raw, {**VALUES, "OWNER_NAME": "Zoë Müller-Ñúñez"})
+        self.assertNotIn("Zoë", text)
+        self.assertNotIn("Zo\\u00eb", text)
+        self.assertEqual(json.loads(text)["nodes"][0]["parameters"]["owner"], "__OWNER_NAME__")
+
+    def test_a_value_left_in_the_output_stops_the_export_naming_only_its_key(self):
+        values = {"OWNER_NAME": "Zoë Müller", "BOT_TOKEN": "dummy:token\\value"}
+        for leaked in ('{"a": "Zoë Müller"}', '{"a": "Zo\\u00eb M\\u00fcller"}', '{"a": "x dummy:token\\\\value"}', '{"a": "dummy:token\\value"}'):
+            with self.subTest(leaked=leaked), self.assertRaises(SystemExit) as stop:
+                instance.check_redacted(leaked, values)
+            message = str(stop.exception.code)
+            self.assertTrue("OWNER_NAME" in message or "BOT_TOKEN" in message, message)
+            self.assertNotIn("Zo", message)
+            self.assertNotIn("dummy", message)
+
+    def test_placeholders_and_short_values_do_not_count_as_leftovers(self):
+        instance.check_redacted('{"a": "__CHAT_ID__", "b": "id 12"}', {"CHAT_ID": "CHAT", "SHORT": "12"})
+
     def test_import_restores_the_original_values(self):
         restored = json.loads(instance.restore(instance.export(RAW, VALUES), VALUES))
         self.assertEqual(restored["nodes"], RAW["nodes"])

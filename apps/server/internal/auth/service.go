@@ -26,11 +26,16 @@ const (
 	MinPasswordLength = 12
 	totpPeriod        = 30
 	totpContext       = "owner:totp"
+
+	// Each argon2id check takes 64 MiB, so only a few run at once.
+	maxPasswordChecks = 2
+	passwordCheckWait = 2 * time.Second
 )
 
 var (
 	ErrInvalidCredentials = errors.New("auth: invalid credentials")
 	ErrNoSession          = errors.New("auth: no session")
+	ErrThrottled          = errors.New("auth: too many attempts")
 )
 
 type Enrollment struct {
@@ -49,10 +54,13 @@ type Service struct {
 
 	dummyOnce sync.Once
 	dummyHash string
+
+	slots      chan struct{}
+	verifyWait time.Duration
 }
 
 func NewService(db *sql.DB, box *secretbox.Box, now func() time.Time) *Service {
-	return &Service{db: db, box: box, now: now}
+	return &Service{db: db, box: box, now: now, slots: make(chan struct{}, maxPasswordChecks), verifyWait: passwordCheckWait}
 }
 
 // PasswordRules is shown before the owner types a password.
@@ -184,14 +192,16 @@ func (s *Service) Login(ctx context.Context, username, password, code string) (s
 	err := s.db.QueryRowContext(ctx, `SELECT username, password_hash, totp_secret, last_totp_step FROM owner WHERE id = 1`).
 		Scan(&storedUser, &hash, &sealed, &lastStep)
 	if errors.Is(err, sql.ErrNoRows) {
-		_, _ = VerifyPassword(password, s.dummy())
+		if _, err := s.verify(ctx, password, s.dummy()); errors.Is(err, ErrThrottled) {
+			return "", err
+		}
 		return "", ErrInvalidCredentials
 	}
 	if err != nil {
 		return "", err
 	}
 
-	passwordOK, err := VerifyPassword(password, hash)
+	passwordOK, err := s.verify(ctx, password, hash)
 	if err != nil {
 		return "", err
 	}
@@ -216,6 +226,20 @@ func (s *Service) Login(ctx context.Context, username, password, code string) (s
 		return "", ErrInvalidCredentials
 	}
 	return s.createSession(ctx)
+}
+
+func (s *Service) verify(ctx context.Context, password, hash string) (bool, error) {
+	timer := time.NewTimer(s.verifyWait)
+	defer timer.Stop()
+	select {
+	case s.slots <- struct{}{}:
+	case <-ctx.Done():
+		return false, ErrThrottled
+	case <-timer.C:
+		return false, ErrThrottled
+	}
+	defer func() { <-s.slots }()
+	return VerifyPassword(password, hash)
 }
 
 func matchStep(secret, code string, now time.Time) (int64, bool) {

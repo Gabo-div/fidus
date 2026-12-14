@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -79,6 +80,11 @@ type Pipeline struct {
 	modes     *modes.Store
 	media     *media.Reader
 	now       func() time.Time
+
+	// readToday counts the attachments each source had read on day; it lives in memory, so a restart resets it.
+	readMu    sync.Mutex
+	day       string
+	readToday map[int64]int
 }
 
 func New(db *sql.DB, s *sources.Store, t *tasks.Store, m *memory.Store, p *providers.Store, client ClientFor, now func() time.Time) *Pipeline {
@@ -304,27 +310,67 @@ func toAgent(m Message) agents.Message {
 	return out
 }
 
-var urlPattern = regexp.MustCompile(`https?://[^\s<>"')\]]+`)
+var urlPattern = regexp.MustCompile(`(?i)https?://[^\s<>"')\]]+|\b(?:[a-z0-9-]+\.)+([a-z]{2,})\b(?::\d+)?(?:/[^\s<>"')\]]*)?`)
 
-// keepLinks removes URLs the agent wrote that do not appear in the messages it was given.
+// countryDomains are the two-letter top-level domains in use. Any other two-letter ending ("EE.UU.", "p.ej.",
+// "Node.js") is ordinary text, while every longer one counts as a domain so that new ones are never missed.
+var countryDomains = func() map[string]bool {
+	set := map[string]bool{}
+	for _, d := range strings.Fields(`ac ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bm bn bo br bs bt bw by bz
+		ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg er es et eu fi fj fk fm fo fr
+		ga gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp
+		ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mg mh mk ml mm mn mo mp mq mr ms mt
+		mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru
+		rw sa sb sc sd se sg sh si sk sl sm sn so sr ss st su sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz
+		ua ug uk us uy uz va vc ve vg vi vn vu wf ws ye yt za zm zw`) {
+		set[d] = true
+	}
+	return set
+}()
+
+// keepLinks removes links the agent wrote, with or without a scheme, that do not appear in the messages it was given.
 func keepLinks(text string, batch []Message) string {
-	return urlPattern.ReplaceAllStringFunc(text, func(u string) string {
-		for _, m := range batch {
-			if strings.Contains(m.Body, u) || strings.Contains(m.Subject, u) || m.Link == u {
-				return u
+	var seen []string
+	for _, m := range batch {
+		seen = append(seen, strings.ToLower(m.Body), strings.ToLower(m.Subject), strings.ToLower(m.Link))
+	}
+	return urlPattern.ReplaceAllStringFunc(text, func(match string) string {
+		link := strings.TrimRight(match, ".,;:!?")
+		if parts := urlPattern.FindStringSubmatch(link); parts != nil && len(parts[1]) == 2 && !countryDomains[strings.ToLower(parts[1])] {
+			return match
+		}
+		for _, s := range seen {
+			if strings.Contains(s, strings.ToLower(link)) {
+				return match
 			}
 		}
-		return "[link removed]"
+		return "[link removed]" + match[len(link):]
 	})
 }
 
+// allow grants up to want attachment reads to a source within its daily cap and returns how many it may read.
+func (p *Pipeline) allow(sourceID int64, want int) int {
+	p.readMu.Lock()
+	defer p.readMu.Unlock()
+	if day := p.now().Format(time.DateOnly); day != p.day || p.readToday == nil {
+		p.day, p.readToday = day, map[int64]int{}
+	}
+	n := min(want, max(media.MaxPerDay-p.readToday[sourceID], 0))
+	p.readToday[sourceID] += n
+	return n
+}
+
 // read appends a line of text for each picture, voice note and document, and drops the bytes.
-func (p *Pipeline) read(ctx context.Context, client agents.Client, batch []Message) []Message {
+func (p *Pipeline) read(ctx context.Context, sourceID int64, client agents.Client, batch []Message) []Message {
 	d, _ := client.(agents.Describer)
 	out := make([]Message, len(batch))
 	for i, m := range batch {
-		if extra := len(m.Media) - media.MaxPerMessage; extra > 0 {
-			m.Media = m.Media[:media.MaxPerMessage]
+		keep := min(len(m.Media), media.MaxPerMessage)
+		if len(m.Media) > 0 {
+			keep = p.allow(sourceID, keep)
+		}
+		if extra := len(m.Media) - keep; extra > 0 {
+			m.Media = m.Media[:keep]
 			m.Body = strings.TrimSpace(m.Body + "\n" + media.NotRead(extra))
 		}
 		for _, f := range m.Media {
@@ -347,7 +393,7 @@ func (p *Pipeline) read(ctx context.Context, client agents.Client, batch []Messa
 }
 
 func (p *Pipeline) process(ctx context.Context, src sources.Source, agent providers.Provider, client agents.Client, batch []Message) (Result, error) {
-	batch = p.read(ctx, client, batch)
+	batch = p.read(ctx, src.ID, client, batch)
 	open, known, confirmed, err := p.context(ctx, src, agent.Areas)
 	if err != nil {
 		return Result{}, err
@@ -408,7 +454,7 @@ func (p *Pipeline) process(ctx context.Context, src sources.Source, agent provid
 		if res.Facts == MaxFacts {
 			break
 		}
-		text := strings.TrimSpace(f.Text)
+		text := strings.TrimSpace(keepLinks(f.Text, batch))
 		if text == "" || utf8.RuneCountInString(text) > 500 || known[strings.ToLower(text)] || len(evidence(f.Evidence, len(batch))) == 0 {
 			continue
 		}
@@ -448,7 +494,7 @@ func parseDue(s string) *time.Time {
 
 // guardTask keeps a suggestion only if it is a new, well-formed task backed by messages from this batch.
 func guardTask(t agents.Task, src sources.Source, areas []string, batch []Message, titles map[string]bool) (tasks.New, bool) {
-	title := strings.TrimSpace(t.Title)
+	title := strings.TrimSpace(keepLinks(t.Title, batch))
 	ev := evidence(t.Evidence, len(batch))
 	if title == "" || utf8.RuneCountInString(title) > 200 || titles[strings.ToLower(title)] || len(ev) == 0 {
 		return tasks.New{}, false

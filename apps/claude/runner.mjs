@@ -1,5 +1,6 @@
 import http from 'node:http'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 
 export function claudeArgs({ system, schema, model }) {
   const args = [
@@ -48,6 +49,8 @@ export function parseResult(stdout) {
 
 class Timeout extends Error {}
 
+class TooLarge extends Error {}
+
 // The agent's token, when the request carries one, is given to Claude Code for that run only.
 function bearer(request) {
   const match = /^Bearer (\S+)$/.exec(request.headers.authorization ?? '')
@@ -55,7 +58,7 @@ function bearer(request) {
 }
 
 function claudeEnv(token) {
-  return token ? { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token } : process.env
+  return { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token }
 }
 
 function authStatus(bin, token) {
@@ -104,19 +107,46 @@ function runClaude({ bin, args, input, token, timeoutMs }) {
   })
 }
 
-function readJson(request) {
+function readJson(request, maxBytes) {
   return new Promise((resolve, reject) => {
-    let body = ''
-    request.on('data', (chunk) => (body += chunk))
+    if (Number(request.headers['content-length']) > maxBytes) return reject(new TooLarge())
+    const chunks = []
+    let size = 0
+    request.on('data', (chunk) => {
+      size += chunk.length
+      if (size > maxBytes) {
+        request.removeAllListeners('data')
+        request.pause()
+        return reject(new TooLarge())
+      }
+      chunks.push(chunk)
+    })
     request.on('end', () => {
       try {
-        resolve(JSON.parse(body || '{}'))
+        resolve(JSON.parse(Buffer.concat(chunks).toString() || '{}'))
       } catch (error) {
         reject(error)
       }
     })
     request.on('error', reject)
   })
+}
+
+// Concurrent checks for one token share a single `claude auth status`, and the answer is kept briefly.
+function healthChecker({ bin, cacheMs }) {
+  const cache = new Map()
+  return (token) => {
+    const now = Date.now()
+    for (const [key, entry] of cache) if (entry.expires <= now) cache.delete(key)
+    const key = createHash('sha256').update(token).digest('hex')
+    let entry = cache.get(key)
+    if (!entry) {
+      entry = { expires: Infinity, result: authStatus(bin, token) }
+      entry.result.then(() => (entry.expires = Date.now() + cacheMs))
+      cache.set(key, entry)
+    }
+    return entry.result
+  }
 }
 
 // MODELS are what --model accepts: the aliases follow the newest model of each family, the IDs pin one.
@@ -133,16 +163,31 @@ export const MODELS = [
 // A model name goes straight into Claude Code's arguments, so only a plain name is accepted.
 const MODEL_NAME = /^[a-z0-9][a-z0-9.-]{0,63}$/i
 
-export function createServer({ bin = 'claude', model, timeoutMs }) {
+export function createServer({
+  bin = 'claude',
+  model,
+  timeoutMs,
+  serviceToken,
+  maxBodyBytes = 16 * 1024 * 1024,
+  maxQueue = 20,
+  healthCacheMs = 30000,
+  log = console.warn,
+}) {
+  // The service's own token is only for the legacy n8n workflow, which sends none.
+  if (serviceToken) log('CLAUDE_CODE_OAUTH_TOKEN is set: requests without a token run on the service subscription')
+  const tokenOf = (request) => bearer(request) || serviceToken || undefined
+  const health = healthChecker({ bin, cacheMs: healthCacheMs })
   let queue = Promise.resolve()
-  const send = (response, status, body) => {
-    response.writeHead(status, { 'content-type': 'application/json' })
+  let pending = 0
+  const send = (response, status, body, headers = {}) => {
+    response.writeHead(status, { 'content-type': 'application/json', ...headers })
     response.end(JSON.stringify(body))
   }
 
   return http.createServer(async (request, response) => {
     if (request.method === 'GET' && request.url === '/health') {
-      const logged_in = await authStatus(bin, bearer(request))
+      const token = tokenOf(request)
+      const logged_in = token ? await health(token) : false
       return send(response, logged_in ? 200 : 503, { ok: logged_in, logged_in })
     }
     if (request.method === 'GET' && request.url === '/models') {
@@ -150,34 +195,43 @@ export function createServer({ bin = 'claude', model, timeoutMs }) {
     }
     if (request.method !== 'POST' || request.url !== '/run') return send(response, 404, { error: 'not found' })
 
-    let job
+    const token = tokenOf(request)
+    if (!token) return send(response, 401, { error: 'a Bearer token is required' })
+    if (pending >= maxQueue) return send(response, 429, { error: 'too many runs queued, try again later' })
+    pending++
     try {
-      job = await readJson(request)
-    } catch {
-      return send(response, 400, { error: 'body must be JSON' })
-    }
-    if (typeof job.system !== 'string' || typeof job.prompt !== 'string') return send(response, 400, { error: 'system and prompt are required' })
-    if (job.model !== undefined && (typeof job.model !== 'string' || !MODEL_NAME.test(job.model))) {
-      return send(response, 400, { error: 'model must be a model name such as sonnet or claude-sonnet-5-5' })
-    }
+      let job
+      try {
+        job = await readJson(request, maxBodyBytes)
+      } catch (error) {
+        if (error instanceof TooLarge) return send(response, 413, { error: `body is over ${maxBodyBytes} bytes` }, { connection: 'close' })
+        return send(response, 400, { error: 'body must be JSON' })
+      }
+      if (typeof job.system !== 'string' || typeof job.prompt !== 'string') return send(response, 400, { error: 'system and prompt are required' })
+      if (job.model !== undefined && (typeof job.model !== 'string' || !MODEL_NAME.test(job.model))) {
+        return send(response, 400, { error: 'model must be a model name such as sonnet or claude-sonnet-5-5' })
+      }
 
-    // One run at a time keeps the subscription from being hit in parallel.
-    const run = queue.then(() =>
-      runClaude({
-        bin,
-        args: claudeArgs({ system: job.system, schema: job.schema, model: job.model ?? model }),
-        input: userMessage(job.prompt, job.images),
-        token: bearer(request),
-        timeoutMs,
-      }),
-    )
-    queue = run.catch(() => {})
-    try {
-      send(response, 200, await run)
-    } catch (error) {
-      // Only the failure reason is returned or logged, never the prompt.
-      console.error(error.message)
-      send(response, error instanceof Timeout ? 504 : 502, { error: error.message })
+      // One run at a time keeps the subscription from being hit in parallel.
+      const run = queue.then(() =>
+        runClaude({
+          bin,
+          args: claudeArgs({ system: job.system, schema: job.schema, model: job.model ?? model }),
+          input: userMessage(job.prompt, job.images),
+          token,
+          timeoutMs,
+        }),
+      )
+      queue = run.catch(() => {})
+      try {
+        send(response, 200, await run)
+      } catch (error) {
+        // Only the failure reason is returned or logged, never the prompt.
+        console.error(error.message)
+        send(response, error instanceof Timeout ? 504 : 502, { error: error.message })
+      }
+    } finally {
+      pending--
     }
   })
 }

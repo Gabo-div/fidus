@@ -15,8 +15,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/ledongthuc/pdf"
-
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
 )
 
@@ -38,10 +36,11 @@ const (
 	maxPages         = 20
 )
 
-// A message has at most MaxPerMessage attachments read, and one Gmail run downloads at most MaxFetchBytes, so a
-// mail full of pictures costs neither memory nor paid agent calls without bound.
+// A message has at most MaxPerMessage attachments read, a source at most MaxPerDay a day, and one Gmail run
+// downloads at most MaxFetchBytes, so a mail full of pictures costs neither memory nor paid agent calls without bound.
 const (
 	MaxPerMessage = 5
+	MaxPerDay     = 100
 	MaxFetchBytes = 64 << 20
 )
 
@@ -65,6 +64,7 @@ type Transcriber interface {
 
 type Reader struct {
 	Transcriber Transcriber
+	PDF         PDFParser
 }
 
 func clip(s string) string {
@@ -98,7 +98,7 @@ func (r Reader) Text(ctx context.Context, d agents.Describer, f File) string {
 		}
 		return "[voice note transcript: " + text + "]"
 	case Document:
-		text, err := pdfText(f)
+		text, err := r.pdfText(ctx, f)
 		if text = clip(text); err != nil || text == "" {
 			return fmt.Sprintf("[document %s not read]", f.Name)
 		}
@@ -107,34 +107,15 @@ func (r Reader) Text(ctx context.Context, d agents.Describer, f File) string {
 	return ""
 }
 
-func pdfText(f File) (text string, err error) {
+func (r Reader) pdfText(ctx context.Context, f File) (string, error) {
 	if f.MIME != "application/pdf" {
 		return "", errors.New("not a PDF")
 	}
-	// The PDF parser panics on some malformed files.
-	defer func() {
-		if recover() != nil {
-			text, err = "", errors.New("unreadable PDF")
-		}
-	}()
-	r, err := pdf.NewReader(bytes.NewReader(f.Data), int64(len(f.Data)))
-	if err != nil {
-		return "", err
+	p := r.PDF
+	if p == nil {
+		p = Self()
 	}
-	var b strings.Builder
-	for i := 1; i <= min(r.NumPage(), maxPages) && b.Len() < MaxText*4; i++ {
-		page := r.Page(i)
-		if page.V.IsNull() {
-			continue
-		}
-		t, err := page.GetPlainText(nil)
-		if err != nil {
-			continue
-		}
-		b.WriteString(t)
-		b.WriteString("\n")
-	}
-	return b.String(), nil
+	return p.Parse(ctx, f.Data)
 }
 
 // Whisper calls the /inference endpoint of a whisper.cpp server started with --convert, so any audio format works.

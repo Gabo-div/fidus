@@ -59,7 +59,7 @@ func TestARepliedMessageIsQuoted(t *testing.T) {
 	}}
 	names := func(j types.JID) string { return "Ana" }
 	r := quote(msg, func(j types.JID) bool { return j.User == me.User }, names)
-	if r == nil || !r.FromOwner || r.Author != "Me" || r.Body != "¿Compro los pasajes?" {
+	if r == nil || r.FromOwner || r.Author != "Me (as quoted by the sender)" || r.Body != "¿Compro los pasajes?" {
 		t.Fatalf("reply %+v", r)
 	}
 	other := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{ContextInfo: &waE2E.ContextInfo{

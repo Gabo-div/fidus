@@ -74,6 +74,10 @@ func Serve() fx.Option {
 		fx.Module("http",
 			fx.Provide(
 				func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(5, time.Minute, now) },
+				fx.Annotate(
+					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(10, time.Minute, now) },
+					fx.ResultTags(`name:"oauth"`),
+				),
 				func(p *providers.Store) *providers.Checker {
 					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second})
 				},
@@ -111,23 +115,24 @@ func openDB(lc fx.Lifecycle, cfg config.Config) (*sql.DB, error) {
 
 type handlerDeps struct {
 	fx.In
-	Config    config.Config
-	Auth      *auth.Service
-	Limiter   *auth.Limiter
-	Tasks     *tasks.Store
-	Memory    *memory.Store
-	Modes     *modes.Store
-	Providers *providers.Store
-	Sources   *sources.Store
-	Activity  *activity.Store
-	Checker   *providers.Checker
-	Box       *secretbox.Box
-	OAuth     *gmail.OAuth `optional:"true"`
-	Syncer    *syncer.Syncer
-	WhatsApp  *whatsapp.Manager
-	Telegram  *telegram.Manager
-	Outputs   *outputs.Service
-	Health    *health.Checker
+	Config       config.Config
+	Auth         *auth.Service
+	Limiter      *auth.Limiter
+	OAuthLimiter *auth.Limiter `name:"oauth"`
+	Tasks        *tasks.Store
+	Memory       *memory.Store
+	Modes        *modes.Store
+	Providers    *providers.Store
+	Sources      *sources.Store
+	Activity     *activity.Store
+	Checker      *providers.Checker
+	Box          *secretbox.Box
+	OAuth        *gmail.OAuth `optional:"true"`
+	Syncer       *syncer.Syncer
+	WhatsApp     *whatsapp.Manager
+	Telegram     *telegram.Manager
+	Outputs      *outputs.Service
+	Health       *health.Checker
 }
 
 func newHandler(d handlerDeps) http.Handler {
@@ -141,6 +146,7 @@ func newHandler(d handlerDeps) http.Handler {
 		PictureCache:  &pictures.Cache{Dir: filepath.Join(d.Config.DataDir, "pictures"), TTL: 7 * 24 * time.Hour, Now: time.Now},
 		Auth:          d.Auth,
 		Limiter:       d.Limiter,
+		OAuthLimiter:  d.OAuthLimiter,
 		Tasks:         d.Tasks,
 		Memory:        d.Memory,
 		Modes:         d.Modes,

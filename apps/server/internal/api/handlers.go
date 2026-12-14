@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -88,16 +90,38 @@ func (h *handlers) requireSession(c *gin.Context) {
 	c.Next()
 }
 
-func (h *handlers) rateLimitLogin(c *gin.Context) {
-	host, _, err := net.SplitHostPort(c.Request.RemoteAddr)
+// clientIdentity names who is signing in. Only a request from loopback came through tailscale serve,
+// so only then are its identity and forwarding headers trusted.
+func clientIdentity(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		host = c.Request.RemoteAddr
+		host = r.RemoteAddr
 	}
-	if !h.d.Limiter.Allow(host) {
-		fail(c, http.StatusTooManyRequests, "too many attempts, try again later")
-		return
+	if addr, err := netip.ParseAddr(host); err != nil || !addr.Unmap().IsLoopback() {
+		return host
 	}
-	c.Next()
+	if user := strings.TrimSpace(r.Header.Get("Tailscale-User-Login")); user != "" {
+		return user
+	}
+	first, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ",")
+	if addr, err := netip.ParseAddr(strings.TrimSpace(first)); err == nil {
+		return addr.String()
+	}
+	return host
+}
+
+func rateLimit(l *auth.Limiter) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !l.Allow(clientIdentity(c.Request)) {
+			tooManyAttempts(c)
+			return
+		}
+		c.Next()
+	}
+}
+
+func tooManyAttempts(c *gin.Context) {
+	fail(c, http.StatusTooManyRequests, "too many attempts, try again later")
 }
 
 func (h *handlers) setSessionCookie(c *gin.Context, value string, maxAge int) {
@@ -124,7 +148,12 @@ func (h *handlers) login(c *gin.Context) {
 		return
 	}
 	token, err := h.d.Auth.Login(c.Request.Context(), req.Username, req.Password, req.Code)
+	if errors.Is(err, auth.ErrThrottled) {
+		tooManyAttempts(c)
+		return
+	}
 	if errors.Is(err, auth.ErrInvalidCredentials) {
+		h.d.Limiter.Fail()
 		fail(c, http.StatusUnauthorized, "wrong username, password or code")
 		return
 	}

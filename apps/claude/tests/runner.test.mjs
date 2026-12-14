@@ -58,7 +58,7 @@ function fakeClaude(script) {
 }
 
 async function withServer(options, run) {
-  const server = createServer({ model: 'opus', timeoutMs: 5000, ...options })
+  const server = createServer({ model: 'opus', timeoutMs: 5000, serviceToken: 'sk-ant-oat-service', log: () => {}, ...options })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const url = `http://127.0.0.1:${server.address().port}`
   try {
@@ -202,4 +202,108 @@ if (process.argv[2] === 'auth') {
     if (previous === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN
     else process.env.CLAUDE_CODE_OAUTH_TOKEN = previous
   }
+})
+
+function spawnCounter() {
+  const { bin, dir } = fakeClaude(`
+const fs = require('fs');
+fs.appendFileSync(process.env.FAKE_SPAWNS, (process.argv[2] === 'auth' ? 'auth' : 'run') + '\\n');
+const token = process.env.CLAUDE_CODE_OAUTH_TOKEN || '';
+if (process.argv[2] === 'auth') {
+  console.log(JSON.stringify({ loggedIn: token.startsWith('sk-ant-oat-') }));
+} else {
+  process.stdin.resume();
+  process.stdin.on('end', () => setTimeout(() => console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, structured_output: { token } })), Number(process.env.FAKE_DELAY || 0)));
+}`)
+  const log = path.join(dir, 'spawns')
+  process.env.FAKE_SPAWNS = log
+  return { bin, spawns: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []) }
+}
+
+const authorized = (token) => ({ 'content-type': 'application/json', authorization: `Bearer ${token}` })
+
+test('a body over the limit gets 413 and runs nothing', async () => {
+  const { bin, spawns } = spawnCounter()
+  await withServer({ bin, maxBodyBytes: 1024 }, async (url) => {
+    assert.equal((await post(url, { system: 's', prompt: 'x'.repeat(4096) })).status, 413)
+    const chunks = new ReadableStream({
+      start(controller) {
+        for (let i = 0; i < 8; i++) controller.enqueue(new TextEncoder().encode('x'.repeat(512)))
+        controller.close()
+      },
+    })
+    const chunked = await fetch(url + '/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: chunks, duplex: 'half' })
+    assert.equal(chunked.status, 413)
+    assert.equal((await post(url, { system: 's', prompt: 'x' })).status, 200)
+  })
+  assert.deepEqual(spawns(), ['run'])
+})
+
+test('the default body limit fits a 5 MiB picture with its prompt', async () => {
+  const { bin } = spawnCounter()
+  await withServer({ bin }, async (url) => {
+    const data = Buffer.alloc(5 * 1024 * 1024).toString('base64')
+    const response = await post(url, { system: 's', prompt: 'x', images: [{ media_type: 'image/png', data }] })
+    assert.equal(response.status, 200)
+  })
+})
+
+test('runs beyond the queue limit get 429 instead of waiting', async () => {
+  const { bin, spawns } = spawnCounter()
+  process.env.FAKE_DELAY = '300'
+  try {
+    await withServer({ bin, maxQueue: 2 }, async (url) => {
+      const responses = await Promise.all([1, 2, 3, 4].map(() => post(url, { system: 's', prompt: 'x' })))
+      assert.deepEqual(responses.map((response) => response.status).sort(), [200, 200, 429, 429])
+      assert.equal((await post(url, { system: 's', prompt: 'x' })).status, 200)
+    })
+  } finally {
+    delete process.env.FAKE_DELAY
+  }
+  assert.equal(spawns().length, 3)
+})
+
+test('concurrent GET /health calls for one token share one check, cached briefly', async () => {
+  const { bin, spawns } = spawnCounter()
+  await withServer({ bin, healthCacheMs: 200 }, async (url) => {
+    const health = (token) => fetch(url + '/health', { headers: { authorization: `Bearer ${token}` } })
+    const statuses = await Promise.all([1, 2, 3, 4, 5].map(() => health('sk-ant-oat-a').then((response) => response.status)))
+    assert.deepEqual(statuses, [200, 200, 200, 200, 200])
+    assert.equal((await health('sk-ant-oat-a')).status, 200)
+    assert.equal(spawns().length, 1)
+    assert.equal((await health('bad-token')).status, 503)
+    assert.equal(spawns().length, 2)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal((await health('sk-ant-oat-a')).status, 200)
+    assert.equal(spawns().length, 3)
+  })
+})
+
+test('without a service token, a request with no token of its own gets 401 and runs nothing', async () => {
+  const { bin, spawns } = spawnCounter()
+  await withServer({ bin, serviceToken: '' }, async (url) => {
+    const response = await post(url, { system: 's', prompt: 'x' })
+    assert.equal(response.status, 401)
+    assert.doesNotMatch(await response.text(), /sk-ant/)
+    const health = await fetch(url + '/health')
+    assert.equal(health.status, 503)
+    assert.deepEqual(await health.json(), { ok: false, logged_in: false })
+    assert.deepEqual(spawns(), [])
+    const own = await fetch(url + '/run', { method: 'POST', headers: authorized('sk-ant-oat-agent'), body: JSON.stringify({ system: 's', prompt: 'x' }) })
+    assert.deepEqual((await own.json()).output, { token: 'sk-ant-oat-agent' })
+  })
+})
+
+test('a request with no token uses the service token, and the server says so once at startup without the value', async () => {
+  const { bin } = spawnCounter()
+  const lines = []
+  await withServer({ bin, serviceToken: 'sk-ant-oat-service-secret', log: (line) => lines.push(line) }, async (url) => {
+    assert.deepEqual((await (await post(url, { system: 's', prompt: 'x' })).json()).output, { token: 'sk-ant-oat-service-secret' })
+  })
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /without a token/)
+  assert.doesNotMatch(lines[0], /sk-ant/)
+  const quiet = []
+  createServer({ model: 'opus', timeoutMs: 1000, serviceToken: '', log: (line) => quiet.push(line) })
+  assert.deepEqual(quiet, [])
 })

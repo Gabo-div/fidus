@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -155,7 +156,11 @@ var Schema = object(map[string]any{
 	"facts": array(object(map[string]any{"text": str, "area": str, "evidence": evidence}, "text", "evidence")),
 }, "tasks", "updates", "facts")
 
-var fence = strings.NewReplacer("<message", "‹message", "</message", "‹/message", "<reply_to", "‹reply_to", "</reply_to", "‹/reply_to")
+type fencer struct{ tag *regexp.Regexp }
+
+func (f fencer) Replace(s string) string { return f.tag.ReplaceAllString(s, "‹$1") }
+
+var fence = fencer{regexp.MustCompile(`(?i)<(\s*/?\s*(?:message|reply_to))`)}
 
 func list(title string, items []string) string {
 	if len(items) == 0 {
@@ -198,7 +203,11 @@ func Prompt(r Request) string {
 			fmt.Fprintf(&b, "- %s\n", fence.Replace(m))
 		}
 	}
-	b.WriteString(list("Known facts", r.Facts))
+	facts := make([]string, len(r.Facts))
+	for i, f := range r.Facts {
+		facts[i] = fence.Replace(f)
+	}
+	b.WriteString(list("Known facts", facts))
 	b.WriteString(list("Open tasks", openTasks(r.OpenTasks)))
 	b.WriteString("\nMessages:\n")
 	for i, m := range r.Messages {
