@@ -12,6 +12,13 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/bitbucket"
+	"github.com/Gabo-div/n8n-assistant/server/internal/connect"
+	"github.com/Gabo-div/n8n-assistant/server/internal/discord"
+	"github.com/Gabo-div/n8n-assistant/server/internal/github"
+	"github.com/Gabo-div/n8n-assistant/server/internal/jira"
+	"github.com/Gabo-div/n8n-assistant/server/internal/slack"
+
 	"go.uber.org/fx"
 	"go.uber.org/fx/fxevent"
 
@@ -60,6 +67,7 @@ func Core() fx.Option {
 			outputs.NewStore,
 			modes.NewStore,
 			newGoogle,
+			newConnectors,
 			newClients,
 			newPipeline,
 			compaction.New,
@@ -134,6 +142,19 @@ type handlerDeps struct {
 	Telegram     *telegram.Manager
 	Outputs      *outputs.Service
 	Health       *health.Checker
+	Connectors   map[sources.Kind]connect.Connector
+}
+
+// newConnectors reads the sources that sign in with a token or key the owner pastes.
+func newConnectors(now func() time.Time) map[sources.Kind]connect.Connector {
+	client := &http.Client{Timeout: 30 * time.Second}
+	return map[sources.Kind]connect.Connector{
+		sources.KindGitHub:    github.New(client, now),
+		sources.KindJira:      jira.New(client, now),
+		sources.KindBitbucket: bitbucket.New(client, now),
+		sources.KindSlack:     slack.New(client, now),
+		sources.KindDiscord:   discord.New(client, now),
+	}
 }
 
 func newHandler(d handlerDeps) http.Handler {
@@ -144,6 +165,7 @@ func newHandler(d handlerDeps) http.Handler {
 	return api.NewHandler(api.Deps{
 		Pictures:      pics,
 		ChatSync:      map[sources.Kind]api.ChatSyncer{sources.KindWhatsApp: d.WhatsApp},
+		Connectors:    d.Connectors,
 		PictureCache:  &pictures.Cache{Dir: filepath.Join(d.Config.DataDir, "pictures"), TTL: 7 * 24 * time.Hour, Now: time.Now},
 		Auth:          d.Auth,
 		Limiter:       d.Limiter,
@@ -364,16 +386,20 @@ func telegramLink(m *telegram.Manager) api.TelegramLink {
 
 type syncerDeps struct {
 	fx.In
-	Sources  *sources.Store
-	Box      *secretbox.Box
-	Pipeline *ingest.Pipeline
-	Inbox    *inbox.Store
-	OAuth    *gmail.OAuth `optional:"true"`
-	Now      func() time.Time
+	Connectors map[sources.Kind]connect.Connector
+	Sources    *sources.Store
+	Box        *secretbox.Box
+	Pipeline   *ingest.Pipeline
+	Inbox      *inbox.Store
+	OAuth      *gmail.OAuth `optional:"true"`
+	Now        func() time.Time
 }
 
 func newSyncer(d syncerDeps) *syncer.Syncer {
 	pollers := map[sources.Kind]syncer.Poller{sources.KindWhatsApp: d.Inbox, sources.KindTelegram: d.Inbox}
+	for kind, c := range d.Connectors {
+		pollers[kind] = c
+	}
 	if d.OAuth != nil {
 		pollers[sources.KindGmail] = gmail.Poller{OAuth: d.OAuth, API: gmail.API, Now: d.Now}
 	}

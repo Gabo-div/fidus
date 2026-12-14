@@ -338,9 +338,10 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 		return Source{}, err
 	}
 	var taken bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources WHERE kind = ? AND id != ?
-		AND ((lower(account) = lower(?) AND account != '') OR (account_id = ? AND account_id != '' AND account != '')))`,
-		kind, id, account, identity).Scan(&taken); err != nil {
+	// With a stable identity only the identity counts: two places can show the same person under the same name.
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources WHERE kind = ? AND id != ? AND account != ''
+		AND ((? = '' AND lower(account) = lower(?)) OR (account_id = ? AND account_id != '')))`,
+		kind, id, identity, account, identity).Scan(&taken); err != nil {
 		return Source{}, err
 	}
 	if taken {

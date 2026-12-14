@@ -122,7 +122,7 @@ export function NewSourceDialog({ providers, onClose, onLink }: { providers: Pro
           <>
             <Button onClick={onClose}>Later</Button>
             <Button variant="primary" onClick={() => onLink(created)}>
-              {kind === 'whatsapp' ? 'Link WhatsApp' : 'Sign in to Telegram'}
+              {kind === 'whatsapp' ? 'Link WhatsApp' : kind === 'telegram' ? 'Sign in to Telegram' : `Connect ${SOURCE_KINDS[kind].label}`}
             </Button>
           </>
         ) : (
@@ -192,7 +192,11 @@ export function NewSourceDialog({ providers, onClose, onLink }: { providers: Pro
             <Field
               id="ns-every"
               label="Read every"
-              hint={kind === 'gmail' ? 'How often Fidus checks the inbox.' : 'Messages arrive live; this is how often they go to the agent.'}
+              hint={
+                kind === 'whatsapp' || kind === 'telegram'
+                  ? 'Messages arrive live; this is how often they go to the agent.'
+                  : `How often Fidus checks ${SOURCE_KINDS[kind].label}.`
+              }
             >
               <Select id="ns-every" label="Read every" value={every} onChange={setEvery} options={syncOptions(defaultSync)} />
             </Field>
@@ -213,7 +217,9 @@ export function NewSourceDialog({ providers, onClose, onLink }: { providers: Pro
                 ? 'Connect it with Google to start reading. You will be asked for read-only access.'
                 : kind === 'whatsapp'
                   ? 'Link it by scanning a QR code from WhatsApp › Linked devices. Then choose which chats it reads.'
-                  : 'Sign in with your number and the code Telegram sends you. Then choose which chats it reads.'}
+                  : kind === 'telegram'
+                    ? 'Sign in with your number and the code Telegram sends you. Then choose which chats it reads.'
+                    : `Connect it with the details ${SOURCE_KINDS[kind].label} gives you. Then choose what it reads.`}
             </p>
           </div>
         )}

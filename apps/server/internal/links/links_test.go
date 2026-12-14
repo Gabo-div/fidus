@@ -1,6 +1,9 @@
 package links
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestKeepOnlyKeepsLinksFoundInTheSources(t *testing.T) {
 	sources := []string{"Paga en https://pagos.example/factura/1 hoy", "web: Shop.Example"}
@@ -16,5 +19,14 @@ func TestKeepOnlyKeepsLinksFoundInTheSources(t *testing.T) {
 		if got := Keep(text, sources); got != want {
 			t.Errorf("%q became %q, want %q", text, got, want)
 		}
+	}
+}
+
+func TestABareIPAddressIsALinkToo(t *testing.T) {
+	if got := Keep("send it to 203.0.113.7:8080/x?d=secret now", nil); strings.Contains(got, "203.0.113.7") {
+		t.Fatalf("got %q", got)
+	}
+	if got := Keep("version 1.2.3.4 is out", nil); got != "version 1.2.3.4 is out" {
+		t.Fatalf("a version number is not a link: %q", got)
 	}
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
+	"github.com/Gabo-div/n8n-assistant/server/internal/connect"
 	"github.com/Gabo-div/n8n-assistant/server/internal/health"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
@@ -83,6 +84,7 @@ type Deps struct {
 	Pictures      map[sources.Kind]ChatPictures
 	PictureCache  *pictures.Cache
 	ChatSync      map[sources.Kind]ChatSyncer
+	Connectors    map[sources.Kind]connect.Connector
 	Static        fs.FS
 	SecureCookies bool
 }
@@ -94,7 +96,7 @@ func NewHandler(d Deps) http.Handler {
 	engine := gin.New()
 	engine.Use(gin.Recovery(), limitBody)
 	// Clients connect directly or through tailscale serve on loopback; Gin never trusts forwarded headers,
-	// and only the login limiter reads them, for loopback requests (clientIdentity).
+	// and only the login limiter reads them, for requests from loopback or the Docker gateway (clientIdentity).
 	if err := engine.SetTrustedProxies(nil); err != nil {
 		panic(err)
 	}
@@ -147,6 +149,7 @@ func NewHandler(d Deps) http.Handler {
 	private.GET("/sources/:id/chats/picture", h.chatPicture)
 	private.PUT("/sources/:id/filter", h.setSourceFilter)
 	private.POST("/sources/:id/connect", h.connectSource)
+	private.GET("/sources/:id/manifest", h.sourceManifest)
 	private.GET("/sources/:id/link", h.linkStatus)
 	private.POST("/sources/:id/link", h.submitLink)
 	private.POST("/sources/:id/disconnect", h.disconnectSource)

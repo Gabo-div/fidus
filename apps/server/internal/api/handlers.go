@@ -1,10 +1,13 @@
 package api
 
 import (
+	"encoding/hex"
 	"errors"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,29 +93,77 @@ func (h *handlers) requireSession(c *gin.Context) {
 	c.Next()
 }
 
-// clientIdentity names who is signing in. Only a request from loopback came through tailscale serve,
-// so only then are its identity and forwarding headers trusted.
+// proxyPeer is the address a request has when Docker forwards it from a published port: the container's default
+// gateway. Fidus is published only on the host's loopback, where tailscale serve is the client. Outside a container
+// the default gateway is a router, which is never trusted.
+var proxyPeer = func() netip.Addr {
+	_, err := os.Stat("/.dockerenv")
+	routes, _ := os.ReadFile("/proc/net/route")
+	return containerGateway(err == nil, string(routes))
+}()
+
+func containerGateway(inContainer bool, routes string) netip.Addr {
+	if !inContainer {
+		return netip.Addr{}
+	}
+	return defaultGateway(routes)
+}
+
+// defaultGateway reads the default route's gateway from a /proc/net/route table.
+func defaultGateway(routes string) netip.Addr {
+	for _, line := range strings.Split(routes, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[1] != "00000000" {
+			continue
+		}
+		gw, err := hex.DecodeString(f[2])
+		if err != nil || len(gw) != 4 || slices.Equal(gw, []byte{0, 0, 0, 0}) {
+			continue
+		}
+		return netip.AddrFrom4([4]byte{gw[3], gw[2], gw[1], gw[0]})
+	}
+	return netip.Addr{}
+}
+
+// clientIdentity names who is signing in. Only a request from loopback or from the Docker gateway came through
+// tailscale serve, so only then are its identity and forwarding headers trusted.
 func clientIdentity(r *http.Request) string {
+	key, _ := identityBehind(r, proxyPeer)
+	return key
+}
+
+// identityBehind names the client and says whether the proxy vouches for it as a tailnet user. tailscale serve
+// replaces Tailscale-User-Login and X-Forwarded-For, so neither can be set by the client.
+func identityBehind(r *http.Request, proxy netip.Addr) (string, bool) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if addr, err := netip.ParseAddr(host); err != nil || !addr.Unmap().IsLoopback() {
-		return host
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host, false
+	}
+	if addr = addr.Unmap(); !addr.IsLoopback() && (!proxy.IsValid() || addr != proxy) {
+		return host, false
 	}
 	if user := strings.TrimSpace(r.Header.Get("Tailscale-User-Login")); user != "" {
-		return user
+		return user, true
 	}
 	first, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ",")
 	if addr, err := netip.ParseAddr(strings.TrimSpace(first)); err == nil {
-		return addr.String()
+		return addr.String(), false
 	}
-	return host
+	return host, false
 }
 
 func rateLimit(l *auth.Limiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if !l.Allow(clientIdentity(c.Request)) {
+		key, member := identityBehind(c.Request, proxyPeer)
+		allow := l.Allow
+		if member {
+			allow = l.AllowMember
+		}
+		if !allow(key) {
 			tooManyAttempts(c)
 			return
 		}

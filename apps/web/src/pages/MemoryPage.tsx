@@ -1,6 +1,6 @@
 import { ArrowUp, Check, Pencil, Trash2 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
-import type { Fact } from '@/api/client'
+import type { Fact, Source } from '@/api/client'
 import { useAreas, useConfirmFact, useCreateFact, useDeleteFact, useFacts, useProviders, useSources } from '@/api/queries'
 import { BrandIcon } from '@/components/brand/Brand'
 import { EditFactDialog } from '@/components/memory/EditFactDialog'
@@ -82,7 +82,7 @@ function FactRow({
   onEdit,
 }: {
   fact: Fact
-  sourceName?: { name: string; kind: 'gmail' | 'telegram' | 'whatsapp' }
+  sourceName?: { name: string; kind: Source['kind'] }
   replaced?: Fact[]
   onEdit: () => void
 }) {

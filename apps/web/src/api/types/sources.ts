@@ -6,7 +6,23 @@
 export const KindGmail = 'gmail'
 export const KindTelegram = 'telegram'
 export const KindWhatsApp = 'whatsapp'
-export type Kind = typeof KindGmail | typeof KindTelegram | typeof KindWhatsApp
+/**
+ * These sign in with a token or key the owner pastes in the app.
+ */
+export const KindGitHub = 'github'
+export const KindJira = 'jira'
+export const KindBitbucket = 'bitbucket'
+export const KindSlack = 'slack'
+export const KindDiscord = 'discord'
+export type Kind =
+  | typeof KindGmail
+  | typeof KindTelegram
+  | typeof KindWhatsApp
+  | typeof KindGitHub
+  | typeof KindJira
+  | typeof KindBitbucket
+  | typeof KindSlack
+  | typeof KindDiscord
 export type FilterMode = string
 export const FilterAll: FilterMode = 'all'
 export const FilterAllow: FilterMode = 'allow'

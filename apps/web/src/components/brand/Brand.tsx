@@ -1,14 +1,19 @@
-import { siClaude, siGmail, siOllama, siOpenrouter, siTelegram, siWhatsapp } from 'simple-icons'
-import { Bot } from 'lucide-react'
+import { siBitbucket, siClaude, siDiscord, siGithub, siGmail, siJira, siOllama, siOpenrouter, siTelegram, siWhatsapp } from 'simple-icons'
+import { Bot, Hash } from 'lucide-react'
+import type { Source } from '@/api/client'
 import type { AgentBrand } from '@/lib/agents'
 import { cn } from '@/lib/utils'
 
-export type Brand = 'gmail' | 'telegram' | 'whatsapp' | AgentBrand
+export type Brand = Source['kind'] | AgentBrand
 
 const ICONS = {
   gmail: siGmail,
   telegram: siTelegram,
   whatsapp: siWhatsapp,
+  github: { ...siGithub, hex: 'F2F2F2' },
+  jira: siJira,
+  bitbucket: siBitbucket,
+  discord: siDiscord,
   claude: siClaude,
   openrouter: siOpenrouter,
   ollama: { ...siOllama, hex: 'F2F2F2' },
@@ -18,6 +23,8 @@ const ICONS = {
 export function BrandIcon({ brand, size = 18, label }: { brand: Brand; size?: number; label?: string }) {
   const a11y = label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true }
   if (brand === 'generic') return <Bot {...a11y} style={{ width: size, height: size }} className="text-ink-2" />
+  // Slack asked to be left out of the icon set, so it gets a plain mark.
+  if (brand === 'slack') return <Hash {...a11y} style={{ width: size, height: size }} className="text-[#E01E5A]" />
   const icon = ICONS[brand]
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" {...a11y}>

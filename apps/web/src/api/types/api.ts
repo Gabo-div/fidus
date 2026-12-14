@@ -151,6 +151,18 @@ export interface SetFilterRequest {
   mode: sources.FilterMode
   chats?: string[]
 }
+/**
+ * ConnectRequest carries what the owner pasted for a source that signs in with a token or key.
+ */
+export interface ConnectRequest {
+  fields: { [key: string]: string }
+}
+/**
+ * ManifestResponse is the app definition the owner pastes into a service before connecting, such as Slack's.
+ */
+export interface ManifestResponse {
+  manifest: string
+}
 export interface ConnectResponse {
   auth_url?: string
   step?: string

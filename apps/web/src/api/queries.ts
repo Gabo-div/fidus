@@ -319,6 +319,19 @@ export function useConnectSource() {
   return useMutation({ mutationFn: (id: number) => api.connectSource(id) })
 }
 
+export function useSourceManifest(id: number, enabled: boolean) {
+  return useQuery({ queryKey: ['sources', id, 'manifest'], queryFn: ({ signal }) => api.sourceManifest(id, signal), enabled, staleTime: Infinity })
+}
+
+// useConnectWithFields sends what the owner pasted for a source that signs in with a token or key.
+export function useConnectWithFields() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, fields }: { id: number; fields: Record<string, string> }) => api.connectSource(id, fields),
+    onSettled: refresh(client, keys.sources),
+  })
+}
+
 // useLinkStatus polls while a WhatsApp QR code is waiting to be scanned; codes rotate every 20 seconds or so.
 export function useLinkStatus(id: number, enabled: boolean) {
   return useQuery({

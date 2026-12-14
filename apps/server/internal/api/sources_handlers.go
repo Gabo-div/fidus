@@ -3,12 +3,16 @@ package api
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Gabo-div/n8n-assistant/server/internal/connect"
 
 	"github.com/gin-gonic/gin"
 	"github.com/skip2/go-qrcode"
@@ -284,8 +288,84 @@ func (h *handlers) connectSource(c *gin.Context) {
 		}
 		c.JSON(http.StatusOK, ConnectResponse{Step: string(login.Step)})
 	default:
-		fail(c, http.StatusNotImplemented, "connecting this kind of source is not available yet")
+		connector, ok := h.d.Connectors[src.Kind]
+		if !ok {
+			fail(c, http.StatusNotImplemented, "connecting this kind of source is not available yet")
+			return
+		}
+		h.connectWithFields(c, src, connector)
 	}
+}
+
+func (h *handlers) sourceManifest(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	src, err := h.d.Sources.Get(c.Request.Context(), id)
+	if err != nil {
+		sourceFailed(c, err)
+		return
+	}
+	m, ok := h.d.Connectors[src.Kind].(connect.Manifester)
+	if !ok {
+		fail(c, http.StatusNotFound, "this kind of source needs no app manifest")
+		return
+	}
+	c.JSON(http.StatusOK, ManifestResponse{Manifest: m.Manifest()})
+}
+
+// connectWithFields checks what the owner pasted with the service before keeping it, sealed for this source.
+func (h *handlers) connectWithFields(c *gin.Context, src sources.Source, connector connect.Connector) {
+	var req ConnectRequest
+	if err := c.ShouldBindJSON(&req); errors.Is(err, io.EOF) {
+		fail(c, http.StatusUnprocessableEntity, "paste the details this source signs in with")
+		return
+	} else if err != nil {
+		bindFailed(c, err)
+		return
+	}
+	for name, value := range req.Fields {
+		req.Fields[name] = strings.TrimSpace(value)
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	account, err := connector.Verify(ctx, connect.Fields(req.Fields))
+	if connect.IsRefused(err) {
+		fail(c, http.StatusUnprocessableEntity, err.Error())
+		return
+	} else if err != nil {
+		slog.Warn("could not check a source's credentials", "source", src.ID, "err", err)
+		fail(c, http.StatusBadGateway, "could not reach the service to check these details; try again")
+		return
+	}
+	raw, err := json.Marshal(req.Fields)
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	sealed, err := syncer.Seal(h.d.Box, src.ID, raw)
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	if _, err := h.d.Sources.ConnectIdentity(c.Request.Context(), src.ID, account.Identity(), account.Name, sealed); errors.Is(err, sources.ErrAccountInUse) {
+		fail(c, http.StatusConflict, "another source already reads this account")
+		return
+	} else if err != nil {
+		internal(c, err)
+		return
+	}
+	if h.d.Syncer != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			if _, err := h.d.Syncer.SyncSource(ctx, src.ID); err != nil {
+				slog.Warn("first sync failed", "source", src.ID, "err", err)
+			}
+		}()
+	}
+	c.JSON(http.StatusOK, ConnectResponse{Step: "connected"})
 }
 
 func pairingStatus(p whatsapp.Pairing) LinkStatus {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"testing"
 )
@@ -101,5 +102,45 @@ func TestFailedLoginsAreCappedAcrossClients(t *testing.T) {
 	}
 	if rec := h.from("100.64.2.1:5555", "POST", "/api/auth/login", wrongLogin); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("a fresh client after many failures everywhere: %d", rec.Code)
+	}
+}
+
+func TestTheDockerGatewayIsTheProxyThatForwardsTailscaleRequests(t *testing.T) {
+	routes := "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n" +
+		"eth0\t00000000\t010012AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n" +
+		"eth0\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+	if got := defaultGateway(routes); got.String() != "172.18.0.1" {
+		t.Fatalf("gateway %v", got)
+	}
+	if got := defaultGateway("Iface\tDestination\tGateway\n"); got.IsValid() {
+		t.Fatalf("no default route gives no gateway, got %v", got)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "172.18.0.1:40000"
+	req.Header.Set("Tailscale-User-Login", "alice@example.com")
+	if got, member := identityBehind(req, netip.MustParseAddr("172.18.0.1")); got != "alice@example.com" || !member {
+		t.Fatalf("a request through the gateway is the proxy's: %q %v", got, member)
+	}
+	if got, member := identityBehind(req, netip.Addr{}); got != "172.18.0.1" || member {
+		t.Fatalf("without a known gateway only loopback is trusted: %q %v", got, member)
+	}
+	if got := containerGateway(false, routes); got.IsValid() {
+		t.Fatalf("outside a container the default gateway is a router, not the proxy: %v", got)
+	}
+	if got := containerGateway(true, routes); got.String() != "172.18.0.1" {
+		t.Fatalf("inside a container it is the proxy: %v", got)
+	}
+}
+
+func TestATailnetUserCanStillSignInAfterTheSharedCapIsSpent(t *testing.T) {
+	h := newHarness(t)
+	for i := 0; i < 20; i++ {
+		h.from("100.64.1."+strconv.Itoa(i/5)+":5555", "POST", "/api/auth/login", wrongLogin)
+	}
+	if rec := h.from("127.0.0.1:40000", "POST", "/api/auth/login", wrongLogin, "X-Forwarded-For", "203.0.113.9"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("an anonymous client through the proxy after the cap: %d", rec.Code)
+	}
+	if rec := h.from("127.0.0.1:40000", "POST", "/api/auth/login", wrongLogin, "Tailscale-User-Login", "owner@example.com"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("a tailnet user is still let in to try after the cap: %d", rec.Code)
 	}
 }

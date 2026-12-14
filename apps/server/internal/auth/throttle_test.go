@@ -112,3 +112,22 @@ func TestLimiterGroupsIPv6ClientsByTheir64(t *testing.T) {
 		t.Fatal("an IPv4 client was blocked")
 	}
 }
+
+func TestAMemberKeepsItsOwnBudgetWhenTheSharedCapIsSpent(t *testing.T) {
+	clock := testutil.NewClock()
+	l := NewLimiter(5, time.Minute, clock.Now)
+	for i := 0; i < globalFailuresPerMinute; i++ {
+		l.Fail()
+	}
+	if l.Allow("8.8.8.8") {
+		t.Fatal("an anonymous client was allowed after the shared cap")
+	}
+	for i := 0; i < 5; i++ {
+		if !l.AllowMember("owner@example.com") {
+			t.Fatalf("a member was refused on attempt %d", i+1)
+		}
+	}
+	if l.AllowMember("owner@example.com") {
+		t.Fatal("a member still has its own per-client limit")
+	}
+}

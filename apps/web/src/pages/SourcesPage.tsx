@@ -8,6 +8,8 @@ import { PageHeader } from '@/components/layout/PageHeader'
 import { ChatsDialog } from '@/components/sources/ChatsDialog'
 import { EditSourceDialog } from '@/components/sources/EditSourceDialog'
 import { LinkDialog } from '@/components/sources/LinkDialog'
+import { TokenDialog } from '@/components/sources/TokenDialog'
+import { isTokenKind } from '@/lib/tokenSources'
 import { NewSourceDialog } from '@/components/sources/NewSourceDialog'
 import { SOURCE_KINDS } from '@/components/tasks/sourceMeta'
 import { Button } from '@/components/ui/Button'
@@ -272,7 +274,12 @@ export default function SourcesPage() {
         />
       )}
       {chats && <ChatsDialog source={chats} onClose={() => setChats(null)} />}
-      {linking && <LinkDialog source={linking} onClose={() => setLinking(null)} />}
+      {linking &&
+        (isTokenKind(linking.kind) ? (
+          <TokenDialog source={{ ...linking, kind: linking.kind }} onClose={() => setLinking(null)} />
+        ) : (
+          <LinkDialog source={linking} onClose={() => setLinking(null)} />
+        ))}
       {editing && <EditSourceDialog key={editing.id} source={editing} onClose={() => setEditing(null)} />}
       {deleting && (
         <Dialog

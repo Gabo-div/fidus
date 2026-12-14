@@ -28,7 +28,7 @@ const WAIT_MS = 3 * 60_000
 function ChatAvatar({ source, chat }: { source: Source; chat: Chat }) {
   const [broken, setBroken] = useState(false)
   const [loaded, setLoaded] = useState(false)
-  const pictures = source.kind !== 'gmail' && !broken
+  const pictures = (source.kind === 'whatsapp' || source.kind === 'telegram') && !broken
   return (
     <span
       aria-busy={pictures ? !loaded : undefined}

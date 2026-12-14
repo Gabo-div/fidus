@@ -8,6 +8,12 @@ const (
 	KindGmail    Kind = "gmail"
 	KindTelegram Kind = "telegram"
 	KindWhatsApp Kind = "whatsapp"
+	// These sign in with a token or key the owner pastes in the app.
+	KindGitHub    Kind = "github"
+	KindJira      Kind = "jira"
+	KindBitbucket Kind = "bitbucket"
+	KindSlack     Kind = "slack"
+	KindDiscord   Kind = "discord"
 )
 
 type FilterMode string

@@ -6,7 +6,8 @@ import (
 	"strings"
 )
 
-var pattern = regexp.MustCompile(`(?i)https?://[^\s<>"')\]]+|\b(?:[a-z0-9-]+\.)+([a-z]{2,})\b(?::\d+)?(?:/[^\s<>"')\]]*)?`)
+// A bare IPv4 address counts as a link only with a port or a path, so a version such as 1.2.3.4 stays.
+var pattern = regexp.MustCompile(`(?i)https?://[^\s<>"')\]]+|\b(?:[a-z0-9-]+\.)+([a-z]{2,})\b(?::\d+)?(?:/[^\s<>"')\]]*)?|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+(?:/[^\s<>"')\]]*)?|/[^\s<>"')\]]*)`)
 
 // countryDomains are the two-letter top-level domains in use. Any other two-letter ending ("EE.UU.", "p.ej.",
 // "Node.js") is ordinary text, while every longer one counts as a domain so that new ones are never missed.

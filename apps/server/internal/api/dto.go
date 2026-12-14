@@ -110,7 +110,7 @@ type SourceList struct {
 
 type CreateSourceRequest struct {
 	Name         string       `json:"name" binding:"required,max=100"`
-	Kind         sources.Kind `json:"kind" binding:"required,oneof=gmail telegram whatsapp"`
+	Kind         sources.Kind `json:"kind" binding:"required,oneof=gmail telegram whatsapp github jira bitbucket slack discord"`
 	Enabled      bool         `json:"enabled,omitempty"`
 	ProviderID   *int64       `json:"provider_id,omitempty" binding:"omitempty,min=1"`
 	SyncMinutes  *int         `json:"sync_minutes,omitempty" binding:"omitempty,min=1,max=1440"`
@@ -166,6 +166,16 @@ type ChatList struct {
 type SetFilterRequest struct {
 	Mode  sources.FilterMode `json:"mode" binding:"required,oneof=all allow block"`
 	Chats []string           `json:"chats,omitempty" binding:"max=2000,dive,min=1,max=256"`
+}
+
+// ConnectRequest carries what the owner pasted for a source that signs in with a token or key.
+type ConnectRequest struct {
+	Fields map[string]string `json:"fields" binding:"required,min=1,max=6,dive,keys,max=40,endkeys,max=4096"`
+}
+
+// ManifestResponse is the app definition the owner pastes into a service before connecting, such as Slack's.
+type ManifestResponse struct {
+	Manifest string `json:"manifest"`
 }
 
 type ConnectResponse struct {

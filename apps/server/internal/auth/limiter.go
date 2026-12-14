@@ -40,11 +40,22 @@ func NewLimiter(burst int, per time.Duration, now func() time.Time) *Limiter {
 	}
 }
 
+// Allow lets an anonymous client try, within its own budget and the cap on failures shared by every client.
 func (l *Limiter) Allow(key string) bool {
+	return l.allow(key, false)
+}
+
+// AllowMember is Allow for a client the proxy vouches for (a tailnet user): only its own budget applies, so failures
+// from anonymous clients never lock the owner out, while those clients still meet the shared cap.
+func (l *Limiter) AllowMember(key string) bool {
+	return l.allow(key, true)
+}
+
+func (l *Limiter) allow(key string, member bool) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	if l.failures.TokensAt(now) < 1 {
+	if !member && l.failures.TokensAt(now) < 1 {
 		return false
 	}
 	key = clientKey(key)
