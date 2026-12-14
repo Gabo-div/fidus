@@ -20,6 +20,7 @@ import { useFacts, useHealth, useLogout, useMe, useTasks } from '@/api/queries'
 import { Logo } from '@/components/brand/Logo'
 import { Count, Kbd } from '@/components/ui/Tag'
 import { cn } from '@/lib/utils'
+import { DesktopAlerts } from './DesktopAlerts'
 
 type Item = { to: string; label: string; icon: LucideIcon; count?: number; tone?: 'accent' | 'neutral' }
 
@@ -144,6 +145,7 @@ export function Sidebar({ collapsed, onToggle, onSearch, drawer, onNavigate }: P
             <span className="text-xs text-muted">Owner</span>
           </span>
         )}
+        <DesktopAlerts />
         <button
           type="button"
           aria-label="Sign out"

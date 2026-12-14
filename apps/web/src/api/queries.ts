@@ -78,7 +78,12 @@ const refresh =
 const sideEffects = [keys.activity, ['stats']]
 
 export function useTasks() {
-  return useQuery({ queryKey: keys.tasks, queryFn: async ({ signal }) => (await api.listTasks(signal)).tasks })
+  return useQuery({
+    queryKey: keys.tasks,
+    queryFn: async ({ signal }) => (await api.listTasks(signal)).tasks,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: true,
+  })
 }
 
 export function useTaskDetail(id: number | null) {

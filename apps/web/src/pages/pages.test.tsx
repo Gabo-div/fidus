@@ -208,6 +208,154 @@ describe('BoardPage', () => {
     expect(within(dialog).getByRole('link', { name: /Open original/ })).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
+  it('puts the original context last, so the fields stay at the top however long it is', async () => {
+    mockApi({
+      ...routes,
+      'GET /api/tasks/1': {
+        task: tasks[0],
+        context: [{ id: 9, kind: 'message', author: 'Laura', subject: '', body: 'antes del viernes', link: '', sent_at: '2026-12-11T13:14:00Z', source_id: 1 }],
+        updates: [{ id: 3, detail: 'Laura confirmó el monto', at: '2026-12-12T10:00:00Z', source_id: 1 }],
+      },
+    })
+    renderAt('/board?task=1', '/board', <BoardPage />)
+    const dialog = await screen.findByRole('dialog', { name: 'Revisar presupuesto' })
+    const context = await within(dialog).findByRole('heading', { name: 'Original context' })
+    const follows = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    expect(follows(within(dialog).getByLabelText('Title'), context)).toBe(true)
+    expect(follows(within(dialog).getByText('Created'), context)).toBe(true)
+    expect(follows(within(dialog).getByRole('heading', { name: 'Updates' }), context)).toBe(true)
+  })
+
+  it('folds the updates and the context, the context closed at first with how many messages it holds', async () => {
+    mockApi({
+      ...routes,
+      'GET /api/tasks/1': {
+        task: tasks[0],
+        context: [
+          { id: 9, kind: 'message', author: 'Laura', subject: '', body: 'antes del viernes', link: '', sent_at: '2026-12-11T13:14:00Z', source_id: 1 },
+          { id: 10, kind: 'message', author: 'Laura', subject: '', body: 'gracias', link: '', sent_at: '2026-12-11T13:15:00Z', source_id: 1 },
+        ],
+        updates: [{ id: 3, detail: 'Laura confirmó el monto', at: '2026-12-12T10:00:00Z', source_id: 1 }],
+      },
+    })
+    renderAt('/board?task=1', '/board', <BoardPage />)
+    const dialog = await screen.findByRole('dialog', { name: 'Revisar presupuesto' })
+    const context = (await within(dialog).findByText('Original context')).closest('details')!
+    const updates = within(dialog).getByText('Updates').closest('details')!
+    expect(context).not.toHaveAttribute('open')
+    expect(within(context).getByText('2')).toBeInTheDocument()
+    expect(updates).toHaveAttribute('open')
+    await userEvent.click(within(context).getByText('Original context'))
+    expect(context).toHaveAttribute('open')
+    await userEvent.click(within(updates).getByText('Updates'))
+    expect(updates).not.toHaveAttribute('open')
+  })
+
+  it('wraps long links inside a context card and folds a long one behind Read more', async () => {
+    const long = [
+      'New comment on pull request:',
+      'https://bitbucket.org/team/services/pull-requests/24567?link_source=email#comment-925673478',
+      ...Array.from({ length: 20 }, (_, i) => `line ${i}`),
+    ].join('\n')
+    mockApi({
+      ...routes,
+      'GET /api/tasks/1': {
+        task: tasks[0],
+        context: [
+          {
+            id: 9,
+            kind: 'email',
+            author: 'Miguel',
+            subject: 'Re: [Bitbucket] Pull request #24567',
+            body: long,
+            link: '',
+            sent_at: '2026-12-14T15:32:00Z',
+            source_id: 1,
+          },
+          { id: 10, kind: 'message', author: 'Laura', subject: '', body: 'gracias', link: '', sent_at: '2026-12-14T15:33:00Z', source_id: 1 },
+        ],
+        updates: [],
+      },
+    })
+    renderAt('/board?task=1', '/board', <BoardPage />)
+    const dialog = await screen.findByRole('dialog', { name: 'Revisar presupuesto' })
+    await userEvent.click(await within(dialog).findByText('Original context'))
+    const [email, chat] = within(dialog).getAllByRole('article')
+    const body = within(email)
+      .getByText(/New comment on pull request/)
+      .closest('[data-body]')!
+    expect(body).toHaveClass('[overflow-wrap:anywhere]')
+    expect(body).toHaveClass('line-clamp-[8]')
+    const more = within(email).getByRole('button', { name: 'Read more' })
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(more)
+    expect(body).not.toHaveClass('line-clamp-[8]')
+    expect(within(email).getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true')
+    expect(within(chat).queryByRole('button', { name: 'Read more' })).not.toBeInTheDocument()
+    expect(within(chat).getByText('gracias').closest('[data-body]')).toHaveClass('[overflow-wrap:anywhere]')
+  })
+
+  it('renders the context as markdown without running or loading anything from it', async () => {
+    const body = [
+      '**bold** and `code` and [docs](https://example.com/docs)',
+      'second line',
+      '<script>alert(1)</script><b>raw</b>',
+      '![pixel](https://tracker.example.com/p.png)',
+      '[bad](javascript:alert(1)) [local](/settings)',
+      '- one',
+      '- two',
+    ].join('\n')
+    mockApi({
+      ...routes,
+      'GET /api/tasks/1': {
+        task: tasks[0],
+        context: [{ id: 9, kind: 'message', author: 'Ana', subject: '', body, link: '', sent_at: '2026-12-14T15:32:00Z', source_id: 1 }],
+        updates: [],
+      },
+    })
+    renderAt('/board?task=1', '/board', <BoardPage />)
+    const dialog = await screen.findByRole('dialog', { name: 'Revisar presupuesto' })
+    await userEvent.click(await within(dialog).findByText('Original context'))
+    const card = within(dialog).getByRole('article')
+    expect(within(card).getByText('bold').tagName).toBe('STRONG')
+    expect(within(card).getByText('code').tagName).toBe('CODE')
+    const docs = within(card).getByRole('link', { name: 'docs' })
+    expect(docs).toHaveAttribute('href', 'https://example.com/docs')
+    expect(docs).toHaveAttribute('target', '_blank')
+    expect(docs).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(card.querySelector('br')).not.toBeNull()
+    expect(card.querySelector('script, img')).toBeNull()
+    expect(within(card).queryByText('raw')).toBeNull()
+    expect(within(card).getByRole('link', { name: /pixel/ })).toHaveAttribute('href', 'https://tracker.example.com/p.png')
+    expect(within(card).queryByRole('link', { name: 'bad' })).toBeNull()
+    expect(within(card).queryByRole('link', { name: 'local' })).toBeNull()
+    expect(within(card).getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('lets a long title wrap, keeps it one line of text, and still saves with Enter', async () => {
+    const long = 'Address Miguel review comments on PR #24567 (HMA-8985: show setup guide links for every integration)'
+    const calls = mockApi({
+      ...routes,
+      'GET /api/tasks/2': { task: tasks[1], context: [], updates: [] },
+      'PATCH /api/tasks/2': tasks[1],
+    })
+    renderAt('/board?task=2', '/board', <BoardPage />)
+    const dialog = await screen.findByRole('dialog', { name: 'Pagar factura' })
+    const title = within(dialog).getByLabelText('Title')
+    expect(title.tagName).toBe('TEXTAREA')
+    expect(title).toHaveClass('field-sizing-content')
+    await userEvent.clear(title)
+    await userEvent.click(title)
+    await userEvent.paste(long + '\nsecond')
+    expect(title).toHaveValue(long + ' second')
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(calls).toContainEqual(
+        expect.objectContaining({ method: 'PATCH', path: '/api/tasks/2', body: expect.objectContaining({ title: long + ' second' }) }),
+      ),
+    )
+  })
+
   it('creates a task from the dialog', async () => {
     const calls = mockApi({ ...routes, 'POST /api/tasks': task({ id: 9, title: 'Nueva' }) })
     renderAt('/board?new=1&status=doing', '/board', <BoardPage />)

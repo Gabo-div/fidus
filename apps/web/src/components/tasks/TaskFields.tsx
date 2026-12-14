@@ -27,15 +27,22 @@ export function TaskFields({ values, onChange, areas, statuses = STATUSES, autoF
       <label htmlFor={`${id}-title`} className="sr-only">
         Title
       </label>
-      <input
+      <textarea
         id={`${id}-title`}
         data-autofocus={autoFocus || undefined}
         required
+        rows={1}
         maxLength={500}
         value={values.title}
-        onChange={(e) => set('title', e.target.value)}
+        onChange={(e) => set('title', e.target.value.replace(/\s*\n\s*/g, ' '))}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            e.currentTarget.form?.requestSubmit()
+          }
+        }}
         placeholder="What needs doing?"
-        className="h-12 w-full bg-transparent text-[22px] font-semibold tracking-[-0.02em] text-ink outline-none placeholder:text-faint"
+        className="field-sizing-content min-h-12 w-full resize-none bg-transparent py-1.5 text-[22px] leading-[30px] font-semibold tracking-[-0.02em] text-ink outline-none placeholder:text-faint"
       />
       <div className="grid gap-3.5 sm:grid-cols-2">
         <Field id={`${id}-status`} label="Status">

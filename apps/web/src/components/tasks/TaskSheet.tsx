@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, FileText, Trash2, Undo2 } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronRight, FileText, Trash2, Undo2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import type { Context, Source } from '@/api/client'
 import { useAcceptTask, useDeleteTask, useDiscardTask, useMoveTask, useReopenTask, useTaskDetail, useUpdateTask } from '@/api/queries'
@@ -11,14 +11,33 @@ import { StatusIcon } from '@/components/ui/Icons'
 import { useToast } from '@/components/ui/toast-context'
 import { STATUS_LABELS, STATUS_STYLE } from '@/lib/board'
 import { fromLocalInput, timeAgo, toLocalInput } from '@/lib/dates'
+import { MessageMarkdown } from './MessageMarkdown'
 import { TaskFields, type TaskValues } from './TaskFields'
 
 const dateTime = new Intl.DateTimeFormat('en-US', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
+// Fold is the clickable title of a section the owner can close, with how many items it holds.
+function Fold({ id, label, count }: { id: string; label: string; count: number }) {
+  return (
+    <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg py-1 text-[13px] font-medium text-ink-3 select-none hover:text-ink [&::-webkit-details-marker]:hidden">
+      <ChevronRight aria-hidden className="size-3.5 transition-transform group-open:rotate-90" />
+      <h3 id={id}>{label}</h3>
+      <span className="rounded-full bg-hover px-1.5 text-[11.5px] text-muted">{count}</span>
+    </summary>
+  )
+}
+
+// A body past these folds behind Read more; the layout cannot be measured before it renders, so the text decides.
+const FOLD_LINES = 8
+const FOLD_CHARS = 600
+
 function ContextCard({ item, source }: { item: Context; source?: Source }) {
   const brand = source?.kind ?? (item.kind === 'email' ? 'gmail' : 'whatsapp')
+  const long = item.body.split('\n').length > FOLD_LINES || item.body.length > FOLD_CHARS
+  const [open, setOpen] = useState(false)
+  const clamp = long && !open ? 'line-clamp-[8]' : ''
   return (
-    <article className="flex flex-col gap-2.5 rounded-2xl border border-[#2A2A2A] bg-surface p-3.5">
+    <article className="flex min-w-0 flex-col gap-2.5 rounded-2xl border border-[#2A2A2A] bg-surface p-3.5">
       <div className="flex items-center gap-2.5">
         <BrandTile brand={brand} size={32} />
         <span className="flex min-w-0 flex-1 flex-col">
@@ -38,13 +57,28 @@ function ContextCard({ item, source }: { item: Context; source?: Source }) {
           </a>
         )}
       </div>
-      {item.subject && <span className="text-sm leading-5 font-semibold">{item.subject}</span>}
+      {item.subject && <span className="text-sm leading-5 font-semibold [overflow-wrap:anywhere]">{item.subject}</span>}
       {item.kind === 'email' ? (
-        <p className="text-[13.5px] leading-5 whitespace-pre-line text-ink-3">{item.body}</p>
+        <div data-body className={`text-[13.5px] leading-5 text-ink-3 [overflow-wrap:anywhere] ${clamp}`}>
+          <MessageMarkdown text={item.body} />
+        </div>
       ) : (
-        <span className="max-w-[85%] self-start rounded-[4px_14px_14px_14px] bg-raised px-3 py-2 text-[13.5px] leading-[19px] whitespace-pre-line">
-          {item.body}
-        </span>
+        <div
+          data-body
+          className={`max-w-[85%] min-w-0 self-start rounded-[4px_14px_14px_14px] bg-raised px-3 py-2 text-[13.5px] leading-[19px] [overflow-wrap:anywhere] ${clamp}`}
+        >
+          <MessageMarkdown text={item.body} />
+        </div>
+      )}
+      {long && (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className="self-start rounded-md text-[12.5px] font-medium text-ink-3 underline underline-offset-2 hover:text-ink"
+        >
+          {open ? 'Show less' : 'Read more'}
+        </button>
       )}
     </article>
   )
@@ -248,39 +282,6 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
             </div>
           )}
 
-          {(detail.data?.updates?.length ?? 0) > 0 && (
-            <section aria-labelledby="updates" className="flex flex-col gap-2">
-              <h3 id="updates" className="text-[13px] font-medium text-ink-3">
-                Updates
-              </h3>
-              <ol className="flex flex-col gap-1.5">
-                {detail.data?.updates?.map((u) => {
-                  const from = sources.find((s) => s.id === u.source_id)
-                  return (
-                    <li key={u.id} className="flex flex-col gap-0.5 rounded-xl bg-surface px-3 py-2.5">
-                      <span className="text-[13.5px] leading-5">{u.detail}</span>
-                      <span className="text-xs text-muted">
-                        {from ? `${from.name} · ` : ''}
-                        {timeAgo(u.at)}
-                      </span>
-                    </li>
-                  )
-                })}
-              </ol>
-            </section>
-          )}
-
-          {(detail.data?.context.length ?? 0) > 0 && (
-            <section aria-labelledby="ctx" className="flex flex-col gap-2.5">
-              <h3 id="ctx" className="text-[13px] font-medium text-ink-3">
-                Original context
-              </h3>
-              {detail.data?.context.map((c) => (
-                <ContextCard key={c.id} item={c} source={sources.find((s) => s.id === c.source_id)} />
-              ))}
-            </section>
-          )}
-
           <form id="task-sheet" onSubmit={save} className="flex flex-col gap-[18px]">
             <TaskFields
               values={values}
@@ -316,6 +317,41 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
             <dt className="text-muted">Created</dt>
             <dd>{timeAgo(task.created_at)}</dd>
           </dl>
+
+          {(detail.data?.updates?.length ?? 0) > 0 && (
+            <section aria-labelledby="updates">
+              <details open className="group flex flex-col">
+                <Fold id="updates" label="Updates" count={detail.data?.updates?.length ?? 0} />
+                <ol className="mt-2 flex flex-col gap-1.5">
+                  {detail.data?.updates?.map((u) => {
+                    const from = sources.find((s) => s.id === u.source_id)
+                    return (
+                      <li key={u.id} className="flex flex-col gap-0.5 rounded-xl bg-surface px-3 py-2.5">
+                        <span className="text-[13.5px] leading-5">{u.detail}</span>
+                        <span className="text-xs text-muted">
+                          {from ? `${from.name} · ` : ''}
+                          {timeAgo(u.at)}
+                        </span>
+                      </li>
+                    )
+                  })}
+                </ol>
+              </details>
+            </section>
+          )}
+
+          {(detail.data?.context.length ?? 0) > 0 && (
+            <section aria-labelledby="ctx">
+              <details className="group flex flex-col">
+                <Fold id="ctx" label="Original context" count={detail.data?.context.length ?? 0} />
+                <div className="mt-2.5 flex flex-col gap-2.5">
+                  {detail.data?.context.map((c) => (
+                    <ContextCard key={c.id} item={c} source={sources.find((s) => s.id === c.source_id)} />
+                  ))}
+                </div>
+              </details>
+            </section>
+          )}
         </>
       )}
     </Dialog>
