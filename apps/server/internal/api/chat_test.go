@@ -11,6 +11,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
 	"github.com/Gabo-div/n8n-assistant/server/internal/chat"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
 )
 
@@ -169,5 +170,21 @@ func TestTheConversationPanelHasItsContext(t *testing.T) {
 	}
 	if code := h.do("GET", "/api/chats/999/context", nil).Code; code != http.StatusNotFound {
 		t.Fatalf("unknown: %d", code)
+	}
+}
+
+func TestTheOwnerChoosesHowLongASourceKeepsWhatItReads(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	src := decode[sources.Source](t, h.do("POST", "/api/sources", map[string]any{"name": "WhatsApp", "kind": "whatsapp"}))
+	if src.ArchiveDays != 30 {
+		t.Fatalf("default %d", src.ArchiveDays)
+	}
+	rec := h.do("PATCH", "/api/sources/"+itoa(src.ID), map[string]any{"archive_days": 0})
+	if rec.Code != http.StatusOK || decode[sources.Source](t, rec).ArchiveDays != 0 {
+		t.Fatalf("off: %d %s", rec.Code, rec.Body)
+	}
+	if code := h.do("PATCH", "/api/sources/"+itoa(src.ID), map[string]any{"archive_days": 400}).Code; code != http.StatusUnprocessableEntity {
+		t.Fatalf("too long: %d", code)
 	}
 }

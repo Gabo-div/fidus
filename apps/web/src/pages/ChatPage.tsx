@@ -191,6 +191,7 @@ function ContextPanel({ id }: { id: number }) {
             {c.lane.review > 0 && <Stat to="/board">{c.lane.review} to review</Stat>}
             {c.lane.likely_done > 0 && <Stat to="/board">{c.lane.likely_done} probably done</Stat>}
             {c.lane.proposed_dates > 0 && <Stat to="/board">{c.lane.proposed_dates} new dates proposed</Stat>}
+            {c.lane.messages > 0 && <Stat>{c.lane.messages} messages it can search</Stat>}
             <Stat to="/memory">
               {c.lane.facts} facts{c.lane.proposed_facts > 0 && `, ${c.lane.proposed_facts} to confirm`}
             </Stat>

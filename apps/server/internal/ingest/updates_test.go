@@ -1,13 +1,16 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
+	"github.com/Gabo-div/n8n-assistant/server/internal/archive"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
+	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
 )
@@ -126,5 +129,23 @@ func TestAnUpdateMayProposeANewDateButNeverSetsIt(t *testing.T) {
 	}
 	if got, _ := w.tasks.Get(ctx, rent.ID); got.ProposedDue != nil {
 		t.Fatalf("an unreadable date was proposed: %v", got.ProposedDue)
+	}
+}
+
+func TestWhatASourceReadsIsArchivedForItsChatButNotWhatItsFilterSkips(t *testing.T) {
+	w := setup(t, sources.KindWhatsApp)
+	ctx := context.Background()
+	box, _ := secretbox.New(bytes.Repeat([]byte{1}, secretbox.KeySize))
+	w.p.Archive = archive.New(w.db, box, w.clock.Now)
+	w.sources.UpsertChats(ctx, w.src.ID, []sources.Chat{{Ref: "laura", Name: "laura", Kind: sources.ChatPerson}, {Ref: "spam", Name: "spam", Kind: sources.ChatGroup}})
+	w.sources.SetFilter(ctx, w.src.ID, sources.FilterBlock, []string{"spam"})
+	m := msg("a", "laura", "el asado es el sábado")
+	m.Link = "https://example.com/a"
+	if _, err := w.p.Ingest(ctx, w.src.ID, []Message{m, msg("b", "spam", "compre ya")}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := w.p.Archive.Search(ctx, []archive.Scope{{SourceID: w.src.ID, Days: 30}}, archive.Query{})
+	if len(got) != 1 || got[0].ExternalID != "a" || got[0].ChatName != "laura" || got[0].Link != "https://example.com/a" {
+		t.Fatalf("archived %+v", got)
 	}
 }

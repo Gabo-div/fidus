@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
+	"github.com/Gabo-div/n8n-assistant/server/internal/archive"
 	"github.com/Gabo-div/n8n-assistant/server/internal/links"
 	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
@@ -72,6 +73,9 @@ type Result struct {
 type ClientFor func(p providers.Provider, key string) agents.Client
 
 type Pipeline struct {
+	// Archive keeps what each source read for its agent's chat; nil keeps nothing.
+	Archive *archive.Store
+
 	db        *sql.DB
 	sources   *sources.Store
 	tasks     *tasks.Store
@@ -373,6 +377,15 @@ func (p *Pipeline) read(ctx context.Context, sourceID int64, client agents.Clien
 
 func (p *Pipeline) process(ctx context.Context, src sources.Source, agent providers.Provider, client agents.Client, batch []Message) (Result, error) {
 	batch = p.read(ctx, src.ID, client, batch)
+	if p.Archive != nil {
+		entries := make([]archive.Entry, len(batch))
+		for i, m := range batch {
+			entries[i] = archive.Entry{ExternalID: m.ExternalID, ChatRef: m.ChatRef, ChatName: m.ChatName, Author: m.Author, Subject: m.Subject, Body: m.Body, Link: m.Link, SentAt: m.SentAt, FromOwner: m.FromOwner}
+		}
+		if err := p.Archive.Add(ctx, src.ID, src.ArchiveDays, entries); err != nil {
+			return Result{}, err
+		}
+	}
 	open, known, confirmed, err := p.context(ctx, src, agent.Areas)
 	if err != nil {
 		return Result{}, err

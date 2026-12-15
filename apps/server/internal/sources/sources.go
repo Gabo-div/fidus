@@ -37,7 +37,13 @@ type Patch struct {
 	// ClearSyncMinutes goes back to the server default.
 	ClearSyncMinutes bool
 	Instructions     *string
+	ArchiveDays      *int
 }
+
+// DefaultArchiveDays is how long a new source keeps what it reads for the chat.
+const DefaultArchiveDays = 30
+
+var ErrBadArchive = errors.New("sources: keep messages between 0 and 365 days")
 
 type Store struct {
 	db  *sql.DB
@@ -48,7 +54,7 @@ func NewStore(db *sql.DB, now func() time.Time) *Store {
 	return &Store{db: db, now: now}
 }
 
-const columns = `id, name, kind, enabled, provider_id, sync_minutes, instructions, filter_mode, status, last_read_at, account, last_error,
+const columns = `id, name, kind, enabled, provider_id, sync_minutes, archive_days, instructions, filter_mode, status, last_read_at, account, last_error,
 	(SELECT COUNT(*) FROM source_chats c WHERE c.source_id = sources.id AND c.selected = 1), created_at, updated_at`
 
 type scanner interface{ Scan(...any) error }
@@ -57,7 +63,7 @@ func scan(row scanner) (Source, error) {
 	var s Source
 	var provider, lastRead, every sql.NullInt64
 	var created, updated int64
-	err := row.Scan(&s.ID, &s.Name, &s.Kind, &s.Enabled, &provider, &every, &s.Instructions, &s.FilterMode, &s.Status, &lastRead, &s.Account, &s.LastError, &s.SelectedChats, &created, &updated)
+	err := row.Scan(&s.ID, &s.Name, &s.Kind, &s.Enabled, &provider, &every, &s.ArchiveDays, &s.Instructions, &s.FilterMode, &s.Status, &lastRead, &s.Account, &s.LastError, &s.SelectedChats, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Source{}, ErrNotFound
 	}
@@ -161,6 +167,12 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Source, error) {
 	if p.Instructions != nil {
 		current.Instructions = *p.Instructions
 	}
+	if p.ArchiveDays != nil {
+		if *p.ArchiveDays < 0 || *p.ArchiveDays > 365 {
+			return Source{}, ErrBadArchive
+		}
+		current.ArchiveDays = *p.ArchiveDays
+	}
 	if err := s.check(ctx, current.Enabled, current.ProviderID); err != nil {
 		return Source{}, err
 	}
@@ -173,8 +185,8 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Source, error) {
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE sources SET name = ?, enabled = ?, provider_id = ?, sync_minutes = ?, instructions = ?, updated_at = ? WHERE id = ?`,
-		current.Name, current.Enabled, current.ProviderID, current.SyncMinutes, current.Instructions, s.now().Unix(), id); err != nil {
+		UPDATE sources SET name = ?, enabled = ?, provider_id = ?, sync_minutes = ?, archive_days = ?, instructions = ?, updated_at = ? WHERE id = ?`,
+		current.Name, current.Enabled, current.ProviderID, current.SyncMinutes, current.ArchiveDays, current.Instructions, s.now().Unix(), id); err != nil {
 		return Source{}, err
 	}
 	// Nothing drains the buffer of a source that is off, so what live connections kept for it goes.

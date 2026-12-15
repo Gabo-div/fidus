@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
+	"github.com/Gabo-div/n8n-assistant/server/internal/archive"
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
@@ -36,6 +37,9 @@ var (
 )
 
 type Service struct {
+	// Archive holds the messages the agent's sources read; nil means the chat cannot search them.
+	Archive *archive.Store
+
 	db        *sql.DB
 	tasks     *tasks.Store
 	memory    *memory.Store
@@ -204,6 +208,8 @@ func (s *Service) add(ctx context.Context, conversation int64, role Role, text s
 type lane struct {
 	agent   providers.Provider
 	visible func(sourceID, agentID *int64, area string) bool
+	// sources are the agent's own, with the days each keeps what it reads.
+	sources []sources.Source
 }
 
 func (s *Service) laneOf(ctx context.Context, agent providers.Provider) (lane, error) {
@@ -211,7 +217,13 @@ func (s *Service) laneOf(ctx context.Context, agent providers.Provider) (lane, e
 	if err != nil {
 		return lane{}, err
 	}
-	return lane{agent: agent, visible: ingest.Visible(list, agent.ID, agent.Areas)}, nil
+	var own []sources.Source
+	for _, src := range list {
+		if src.ProviderID != nil && *src.ProviderID == agent.ID {
+			own = append(own, src)
+		}
+	}
+	return lane{agent: agent, visible: ingest.Visible(list, agent.ID, agent.Areas), sources: own}, nil
 }
 
 func (l lane) task(t tasks.Task) bool { return l.visible(t.SourceID, t.AgentID, t.Area) }
@@ -478,9 +490,16 @@ func (s *Service) Context(ctx context.Context, id int64) (Context, error) {
 	if err != nil {
 		return Context{}, err
 	}
+	var own []int64
 	for _, src := range list {
 		if src.ProviderID != nil && *src.ProviderID == agent.ID {
 			out.Sources = append(out.Sources, ContextSource{ID: src.ID, Name: src.Name, Kind: string(src.Kind), Enabled: src.Enabled, Status: string(src.Status)})
+			own = append(own, src.ID)
+		}
+	}
+	if s.Archive != nil {
+		if out.Lane.Messages, err = s.Archive.Count(ctx, own); err != nil {
+			return Context{}, err
 		}
 	}
 	if s.modes != nil {

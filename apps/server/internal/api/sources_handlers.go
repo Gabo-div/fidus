@@ -135,6 +135,8 @@ func sourceFailed(c *gin.Context, err error) {
 		fail(c, http.StatusUnprocessableEntity, "an enabled source needs a provider")
 	case errors.Is(err, sources.ErrUnknownProvider):
 		fail(c, http.StatusUnprocessableEntity, "unknown provider")
+	case errors.Is(err, sources.ErrBadArchive):
+		fail(c, http.StatusUnprocessableEntity, "keep messages between 0 and 365 days")
 	case errors.Is(err, sources.ErrBadInterval):
 		fail(c, http.StatusUnprocessableEntity, "sync interval must be 1 to 1440 minutes")
 	case errors.Is(err, sources.ErrUnknownChat):
@@ -181,7 +183,7 @@ func (h *handlers) updateSource(c *gin.Context) {
 	}
 	s, err := h.d.Sources.Update(c.Request.Context(), id, sources.Patch{
 		Name: req.Name, Enabled: req.Enabled, ProviderID: req.ProviderID, ClearProvider: req.ClearProvider,
-		SyncMinutes: req.SyncMinutes, ClearSyncMinutes: req.ClearSyncMinutes, Instructions: req.Instructions,
+		SyncMinutes: req.SyncMinutes, ClearSyncMinutes: req.ClearSyncMinutes, Instructions: req.Instructions, ArchiveDays: req.ArchiveDays,
 	})
 	if err != nil {
 		sourceFailed(c, err)

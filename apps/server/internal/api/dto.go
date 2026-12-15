@@ -148,6 +148,8 @@ type UpdateSourceRequest struct {
 	SyncMinutes      *int    `json:"sync_minutes,omitempty" binding:"omitempty,min=1,max=1440"`
 	ClearSyncMinutes bool    `json:"clear_sync_minutes,omitempty"`
 	Instructions     *string `json:"instructions,omitempty" binding:"omitempty,max=2000"`
+	// ArchiveDays is how long what the source reads is kept for its agent's chat; 0 keeps nothing.
+	ArchiveDays *int `json:"archive_days,omitempty" binding:"omitempty,min=0,max=365"`
 }
 
 type TaskDetail struct {

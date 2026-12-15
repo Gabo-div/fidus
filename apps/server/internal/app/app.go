@@ -26,6 +26,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
 	"github.com/Gabo-div/n8n-assistant/server/internal/api"
+	"github.com/Gabo-div/n8n-assistant/server/internal/archive"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
 	"github.com/Gabo-div/n8n-assistant/server/internal/chat"
 	"github.com/Gabo-div/n8n-assistant/server/internal/compaction"
@@ -72,7 +73,8 @@ func Core() fx.Option {
 			newConnectors,
 			newClients,
 			newPipeline,
-			chat.New,
+			archive.New,
+			newChat,
 			compaction.New,
 			newSyncer,
 		),
@@ -270,12 +272,20 @@ func newClients() ingest.ClientFor {
 	}
 }
 
-func newPipeline(cfg config.Config, conn *sql.DB, s *sources.Store, t *tasks.Store, m *memory.Store, p *providers.Store, md *modes.Store, clients ingest.ClientFor, now func() time.Time) *ingest.Pipeline {
+func newChat(conn *sql.DB, t *tasks.Store, m *memory.Store, s *sources.Store, p *providers.Store, md *modes.Store, clients ingest.ClientFor, a *archive.Store, now func() time.Time) *chat.Service {
+	svc := chat.New(conn, t, m, s, p, md, clients, now)
+	svc.Archive = a
+	return svc
+}
+
+func newPipeline(cfg config.Config, conn *sql.DB, s *sources.Store, t *tasks.Store, m *memory.Store, p *providers.Store, md *modes.Store, clients ingest.ClientFor, a *archive.Store, now func() time.Time) *ingest.Pipeline {
 	var reader media.Reader
 	if cfg.WhisperURL != "" {
 		reader.Transcriber = media.Whisper{URL: cfg.WhisperURL, HTTP: &http.Client{Timeout: 6 * time.Minute}}
 	}
-	return ingest.New(conn, s, t, m, p, clients, now).WithModes(md).WithMedia(reader)
+	pipeline := ingest.New(conn, s, t, m, p, clients, now).WithModes(md).WithMedia(reader)
+	pipeline.Archive = a
+	return pipeline
 }
 
 // newWhatsApp runs only with the HTTP server so a one-off command never opens a second session for the same device.

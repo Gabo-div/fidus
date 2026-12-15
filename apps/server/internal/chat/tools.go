@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
+	"github.com/Gabo-div/n8n-assistant/server/internal/archive"
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
@@ -144,6 +145,50 @@ func (s *Service) readOne(ctx context.Context, l lane, r agents.ToolCall) (strin
 			fmt.Fprintf(&b, "\nmessage from %s at %s: %s", c.Author, c.SentAt.Format("2006-01-02 15:04"), clip(c.Body, maxQuoted))
 		}
 		return b.String(), nil
+	case "search_messages":
+		if s.Archive == nil || len(l.sources) == 0 {
+			return "no messages are kept for this agent's sources", nil
+		}
+		query, _ := text(r.Args, "query")
+		chatName, _ := text(r.Args, "chat")
+		days := 0
+		if d, ok := r.Args["days"].(float64); ok && d > 0 {
+			days = int(min(d, 365))
+		}
+		scopes := make([]archive.Scope, 0, len(l.sources))
+		names := map[int64]string{}
+		for _, src := range l.sources {
+			scopes = append(scopes, archive.Scope{SourceID: src.ID, Days: src.ArchiveDays})
+			names[src.ID] = src.Name
+		}
+		found, err := s.Archive.Search(ctx, scopes, archive.Query{Words: query, Chat: chatName, Days: days, Limit: 30})
+		if err != nil {
+			return "", err
+		}
+		if len(found) == 0 {
+			return "no kept messages match", nil
+		}
+		lines := make([]string, len(found))
+		for i, f := range found {
+			where := names[f.SourceID]
+			if f.ChatName != "" {
+				where += " · " + f.ChatName
+			}
+			origin := "id " + f.ExternalID
+			if f.Link != "" {
+				origin += ", link " + f.Link
+			}
+			author := f.Author
+			if f.FromOwner {
+				author += " (the person)"
+			}
+			body := f.Body
+			if f.Subject != "" {
+				body = f.Subject + ": " + body
+			}
+			lines[i] = fmt.Sprintf("- [%s] %s, %s (%s): %s", where, author, f.SentAt.Format("2006-01-02 15:04"), origin, clip(body, maxQuoted))
+		}
+		return strings.Join(lines, "\n"), nil
 	case "list_facts":
 		query, _ := text(r.Args, "query")
 		facts, err := s.memory.List(ctx, memory.Filter{})

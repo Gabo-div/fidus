@@ -135,6 +135,10 @@ export interface UpdateSourceRequest {
   sync_minutes?: number /* int */
   clear_sync_minutes?: boolean
   instructions?: string
+  /**
+   * ArchiveDays is how long what the source reads is kept for its agent's chat; 0 keeps nothing.
+   */
+  archive_days?: number /* int */
 }
 export interface TaskDetail {
   task: tasks.Task

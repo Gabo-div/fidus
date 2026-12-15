@@ -53,12 +53,14 @@ type Chat struct {
 }
 
 type Source struct {
-	ID            int64      `json:"id"`
-	Name          string     `json:"name"`
-	Kind          Kind       `json:"kind"`
-	Enabled       bool       `json:"enabled"`
-	ProviderID    *int64     `json:"provider_id" tstype:"number | null"`
-	SyncMinutes   *int       `json:"sync_minutes" tstype:"number | null"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Kind        Kind   `json:"kind"`
+	Enabled     bool   `json:"enabled"`
+	ProviderID  *int64 `json:"provider_id" tstype:"number | null"`
+	SyncMinutes *int   `json:"sync_minutes" tstype:"number | null"`
+	// ArchiveDays is how long the messages it reads are kept for its agent's chat; 0 keeps none.
+	ArchiveDays   int        `json:"archive_days,omitempty"`
 	Instructions  string     `json:"instructions"`
 	FilterMode    FilterMode `json:"filter_mode"`
 	SelectedChats int        `json:"selected_chats"`

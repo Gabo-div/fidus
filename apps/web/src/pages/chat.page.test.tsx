@@ -38,7 +38,7 @@ const context = {
     { id: 2, name: 'Jira', kind: 'jira', enabled: false, status: 'error' },
   ],
   modes: ['On call this week'],
-  lane: { open: 12, review: 3, likely_done: 1, proposed_dates: 2, facts: 40, proposed_facts: 5 },
+  lane: { open: 12, review: 3, likely_done: 1, proposed_dates: 2, facts: 40, proposed_facts: 5, messages: 180 },
   talk: { messages: 2, pending: 1, applied: 0, dismissed: 0 },
 }
 
@@ -178,6 +178,7 @@ describe('Chat', () => {
     expect(within(panel).getByText('Own instructions')).toBeInTheDocument()
     expect(within(panel).getByRole('link', { name: /3 to review/ })).toHaveAttribute('href', '/board')
     expect(within(panel).getByText(/1 waiting for you/)).toBeInTheDocument()
+    expect(within(panel).getByText('180 messages it can search')).toBeInTheDocument()
   })
 
   it('fills the space with a start screen when no conversation is open', async () => {

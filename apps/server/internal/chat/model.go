@@ -81,6 +81,8 @@ type LaneCounts struct {
 	ProposedDates int `json:"proposed_dates"`
 	Facts         int `json:"facts"`
 	ProposedFacts int `json:"proposed_facts"`
+	// Messages are what its sources keep for it to search.
+	Messages int `json:"messages"`
 }
 
 type TalkCounts struct {

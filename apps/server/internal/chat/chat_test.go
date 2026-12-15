@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
+	"github.com/Gabo-div/n8n-assistant/server/internal/archive"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
@@ -407,5 +408,44 @@ func TestThePanelAlwaysSendsListsEvenWhenNothingIsOn(t *testing.T) {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("missing %s in %s", want, raw)
 		}
+	}
+}
+
+func TestTheAgentSearchesOnlyItsOwnSourcesMessagesAndCitesTheOriginal(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	box, _ := secretbox.New(bytes.Repeat([]byte{4}, secretbox.KeySize))
+	w.svc.Archive = archive.New(w.db, box, time.Now)
+	now := time.Now()
+	w.svc.Archive.Add(ctx, w.mine.ID, 30, []archive.Entry{
+		{ExternalID: "slack-1", ChatRef: "C1", ChatName: "general", Author: "Ana", Body: "The demo moved to Friday", Link: "https://slack.example/archives/C1/p1", SentAt: now},
+	})
+	w.svc.Archive.Add(ctx, w.theirs.ID, 30, []archive.Entry{
+		{ExternalID: "wa-9", ChatRef: "fam", ChatName: "Familia", Author: "Mamá", Body: "The demo of the oven is on Friday", SentAt: now},
+	})
+	c, _ := w.svc.Create(ctx, w.work.ID)
+	w.agent.replies = []agents.ChatReply{
+		{Reads: []agents.ToolCall{{Tool: "search_messages", Args: map[string]any{"query": "demo friday"}}}},
+		{Reply: "Ana said it moved."},
+	}
+	if _, err := w.svc.Send(ctx, c.ID, "When is the demo?"); err != nil {
+		t.Fatal(err)
+	}
+	turns := w.agent.requests[1].Turns
+	result := turns[len(turns)-1].Text
+	for _, want := range []string{"Slack", "general", "Ana", "The demo moved to Friday", "https://slack.example/archives/C1/p1", "slack-1"} {
+		if !strings.Contains(result, want) {
+			t.Errorf("missing %q in %s", want, result)
+		}
+	}
+	if strings.Contains(result, "oven") || strings.Contains(result, "wa-9") {
+		t.Fatalf("another agent's source leaked: %s", result)
+	}
+	if !strings.Contains(agents.ChatSystemFor(w.agent.requests[0]), "search_messages") {
+		t.Fatal("the agent is not told it can search messages")
+	}
+	ctxInfo, _ := w.svc.Context(ctx, c.ID)
+	if ctxInfo.Lane.Messages != 1 {
+		t.Fatalf("kept messages in the panel: %d", ctxInfo.Lane.Messages)
 	}
 }

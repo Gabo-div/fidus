@@ -60,6 +60,10 @@ export interface Source {
   enabled: boolean
   provider_id?: number | null
   sync_minutes?: number | null
+  /**
+   * ArchiveDays is how long the messages it reads are kept for its agent's chat; 0 keeps none.
+   */
+  archive_days?: number /* int */
   instructions: string
   filter_mode: FilterMode
   selected_chats: number /* int */

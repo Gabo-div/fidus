@@ -14,13 +14,24 @@ import { syncOptions } from '@/lib/intervals'
 
 const agentValue = (s: Source) => (s.provider_id ? String(s.provider_id) : 'none')
 const syncValue = (s: Source) => (s.sync_minutes ? String(s.sync_minutes) : 'default')
+const keepValue = (s: Source) => String(s.archive_days ?? 0)
+
+const KEEP = [
+  { value: '0', label: 'Keep nothing' },
+  { value: '7', label: '7 days' },
+  { value: '30', label: '30 days' },
+  { value: '90', label: '90 days' },
+  { value: '180', label: '180 days' },
+  { value: '365', label: '1 year' },
+]
 
 // changes turns the form into a patch with only the fields that differ from the saved source.
-function changes(source: Source, f: { name: string; agent: string; sync: string; instructions: string }): UpdateSourceRequest {
+function changes(source: Source, f: { name: string; agent: string; sync: string; keep: string; instructions: string }): UpdateSourceRequest {
   const body: UpdateSourceRequest = {}
   if (f.name.trim() !== source.name) body.name = f.name.trim()
   if (f.agent !== agentValue(source)) Object.assign(body, f.agent === 'none' ? { clear_provider: true, enabled: false } : { provider_id: Number(f.agent) })
   if (f.sync !== syncValue(source)) Object.assign(body, f.sync === 'default' ? { clear_sync_minutes: true } : { sync_minutes: Number(f.sync) })
+  if (f.keep !== keepValue(source)) body.archive_days = Number(f.keep)
   if (f.instructions.trim() !== source.instructions) body.instructions = f.instructions.trim()
   return body
 }
@@ -34,6 +45,7 @@ export function EditSourceDialog({ source, onClose }: { source: Source; onClose:
     name: source.name,
     agent: agentValue(source),
     sync: syncValue(source),
+    keep: keepValue(source),
     instructions: source.instructions,
   })
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }))
@@ -92,6 +104,19 @@ export function EditSourceDialog({ source, onClose }: { source: Source; onClose:
             <Select id="src-sync" label="Read every" value={form.sync} onChange={(v) => set('sync', v)} options={syncOptions(defaultSync)} />
           </Field>
         </div>
+        <Field
+          id="src-keep"
+          label="Keep messages for the chat"
+          hint="Encrypted, and only this source's agent can search them in a chat. Older ones are deleted, and so are all when you delete the source."
+        >
+          <Select
+            id="src-keep"
+            label="Keep messages for the chat"
+            value={form.keep}
+            onChange={(v) => set('keep', v)}
+            options={KEEP.some((k) => k.value === form.keep) ? KEEP : [...KEEP, { value: form.keep, label: `${form.keep} days` }]}
+          />
+        </Field>
         <Field
           id="src-instructions"
           label="Instructions"

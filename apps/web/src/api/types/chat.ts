@@ -76,6 +76,10 @@ export interface LaneCounts {
   proposed_dates: number /* int */
   facts: number /* int */
   proposed_facts: number /* int */
+  /**
+   * Messages are what its sources keep for it to search.
+   */
+  messages: number /* int */
 }
 export interface TalkCounts {
   messages: number /* int */
