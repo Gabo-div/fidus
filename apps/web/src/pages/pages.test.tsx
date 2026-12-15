@@ -356,6 +356,28 @@ describe('BoardPage', () => {
     )
   })
 
+  it('offers a date an agent proposed, and only the owner moves the task to it', async () => {
+    const proposed = { ...tasks[1], due: '2026-12-18T17:00:00Z', proposed_due: '2026-12-23T17:00:00Z' }
+    const calls = mockApi({
+      ...routes,
+      'GET /api/tasks': { tasks: [tasks[0], proposed, tasks[2]] },
+      'GET /api/tasks/2': { task: proposed, context: [], updates: [] },
+      'POST /api/tasks/2/due/accept': { ...proposed, due: proposed.proposed_due, proposed_due: undefined },
+      'POST /api/tasks/2/due/dismiss': { ...proposed, proposed_due: undefined },
+    })
+    renderAt('/board?task=2', '/board', <BoardPage />)
+    const card = await screen.findByRole('article', { name: 'Pagar factura' })
+    expect(within(card).getByText(/New date\?/)).toBeInTheDocument()
+    const dialog = await screen.findByRole('dialog', { name: 'Pagar factura' })
+    const banner = within(dialog).getByRole('region', { name: /New date proposed/ })
+    expect(banner).toHaveTextContent(/Dec 23/)
+    expect(banner).toHaveTextContent(/Dec 18/)
+    await userEvent.click(within(banner).getByRole('button', { name: 'Use this date' }))
+    expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/tasks/2/due/accept' }))
+    await userEvent.click(within(banner).getByRole('button', { name: 'Keep current' }))
+    expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/tasks/2/due/dismiss' }))
+  })
+
   it('creates a task from the dialog', async () => {
     const calls = mockApi({ ...routes, 'POST /api/tasks': task({ id: 9, title: 'Nueva' }) })
     renderAt('/board?new=1&status=doing', '/board', <BoardPage />)

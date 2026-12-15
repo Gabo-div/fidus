@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { useMemo } from 'react'
-import { api, ApiError, type Fact, type Mode, type Output, type Provider, type Source, type Task } from './client'
+import { api, ApiError, type StreamEvent, type Fact, type Mode, type Output, type Provider, type Source, type Task } from './client'
 import type * as T from './types/api'
 
 export const keys = {
@@ -19,6 +19,9 @@ export const keys = {
   activity: ['activity'] as const,
   health: ['health'] as const,
   stats: (days: number) => ['stats', days] as const,
+  conversations: ['conversations'] as const,
+  conversation: (id: number) => ['conversation', id] as const,
+  conversationContext: (id: number) => ['conversation-context', id] as const,
 }
 
 export function useMe() {
@@ -139,6 +142,15 @@ export function useDiscardTask() {
   return useMutation({
     mutationFn: (id: number) => api.discardTask(id),
     ...optimistic<number, Task[]>(keys.tasks, (old, id) => old.filter((t) => t.id !== id), sideEffects)(client),
+  })
+}
+
+// useSettleDue takes or dismisses the date an agent proposed for a task.
+export function useSettleDue() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, accept }: { id: number; accept: boolean }) => api.settleDue(id, accept),
+    onSettled: (_d, _e, v) => refresh(client, keys.tasks, keys.task(v.id), ...sideEffects)(),
   })
 }
 
@@ -444,4 +456,66 @@ export function useOutputLink(id: number) {
 // usePromptDefaults are the prompts every agent starts from; they only change with a new version of Fidus.
 export function usePromptDefaults() {
   return useQuery({ queryKey: ['prompt-defaults'], queryFn: ({ signal }) => api.promptDefaults(signal), staleTime: Infinity })
+}
+
+export function useConversations() {
+  return useQuery({ queryKey: keys.conversations, queryFn: async ({ signal }) => (await api.listConversations(signal)).conversations })
+}
+
+export function useConversation(id: number | null) {
+  return useQuery({ queryKey: keys.conversation(id ?? 0), queryFn: ({ signal }) => api.conversation(id!, signal), enabled: id != null })
+}
+
+export function useCreateConversation() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: (providerID: number) => api.createConversation(providerID), onSettled: refresh(client, keys.conversations) })
+}
+
+export function useRenameConversation() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, title }: { id: number; title: string }) => api.renameConversation(id, title),
+    onSettled: (_d, _e, v) => refresh(client, keys.conversations, keys.conversation(v.id))(),
+  })
+}
+
+export function useDeleteConversation() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: (id: number) => api.deleteConversation(id), onSettled: refresh(client, keys.conversations) })
+}
+
+// useSendChat streams a turn: each kept message lands in the cache as it comes, and onEvent sees the rest (the reply
+// being written, what the agent reads).
+export function useSendChat() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, text, onEvent }: { id: number; text: string; onEvent: (e: StreamEvent) => void }) =>
+      api.streamChat(id, text, (e) => {
+        if (e.type === 'message')
+          client.setQueryData<T.ConversationDetail>(
+            keys.conversation(id),
+            (old) => old && (old.messages.some((m) => m.id === e.message.id) ? old : { ...old, messages: [...old.messages, e.message] }),
+          )
+        onEvent(e)
+      }),
+    onSettled: (_d, _e, v) => refresh(client, keys.conversations, keys.conversationContext(v.id))(),
+  })
+}
+
+export function useConversationContext(id: number) {
+  return useQuery({ queryKey: keys.conversationContext(id), queryFn: ({ signal }) => api.conversationContext(id, signal) })
+}
+
+// useSettleChatAction applies or dismisses what an agent proposed; an applied one changes tasks or memory.
+export function useSettleChatAction() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, action, apply }: { id: number; action: number; apply: boolean }) => api.settleChatAction(id, action, apply),
+    onSuccess: (done, v) =>
+      client.setQueryData<T.ConversationDetail>(
+        keys.conversation(v.id),
+        (old) => old && { ...old, messages: old.messages.map((m) => ({ ...m, actions: m.actions?.map((a) => (a.id === done.id ? done : a)) })) },
+      ),
+    onSettled: (_d, _e, v) => refresh(client, keys.tasks, keys.facts, keys.conversationContext(v.id), ...sideEffects)(),
+  })
 }

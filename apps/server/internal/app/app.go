@@ -27,6 +27,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
 	"github.com/Gabo-div/n8n-assistant/server/internal/api"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
+	"github.com/Gabo-div/n8n-assistant/server/internal/chat"
 	"github.com/Gabo-div/n8n-assistant/server/internal/compaction"
 	"github.com/Gabo-div/n8n-assistant/server/internal/config"
 	"github.com/Gabo-div/n8n-assistant/server/internal/db"
@@ -71,6 +72,7 @@ func Core() fx.Option {
 			newConnectors,
 			newClients,
 			newPipeline,
+			chat.New,
 			compaction.New,
 			newSyncer,
 		),
@@ -144,6 +146,7 @@ type handlerDeps struct {
 	Outputs      *outputs.Service
 	Health       *health.Checker
 	Connectors   map[sources.Kind]connect.Connector
+	Chat         *chat.Service
 }
 
 // newConnectors reads the sources that sign in with a token or key the owner pastes.
@@ -186,6 +189,7 @@ func newHandler(d handlerDeps) http.Handler {
 		WhatsApp:      d.WhatsApp,
 		Telegram:      telegramLink(d.Telegram),
 		Outputs:       d.Outputs,
+		Chat:          d.Chat,
 		Health:        d.Health,
 		Syncer:        d.Syncer,
 		Static:        web.Files(),

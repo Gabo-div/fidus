@@ -1,5 +1,6 @@
 import type * as A from './types/activity'
 import type * as T from './types/api'
+import type * as C from './types/chat'
 import type { Report as HealthReport } from './types/health'
 import type { Fact } from './types/memory'
 import type { CheckResult, ModelList, Provider } from './types/providers'
@@ -44,7 +45,58 @@ async function request<R = void>(method: string, path: string, body?: unknown, s
   return (response.status === 204 ? undefined : await response.json()) as R
 }
 
+// StreamEvent is one step of a chat turn as the server sends it.
+export type StreamEvent = { type: 'message'; message: C.Message } | { type: 'delta'; text: string } | { type: 'reading'; tools: string[] } | { type: 'reset' }
+
+const TURN_MS = 6 * 60_000
+
+// streamChat sends one message and reads the turn as server-sent events; an older server that answers JSON is read the
+// same way, all at once.
+async function streamChat(id: number, text: string, onEvent: (e: StreamEvent) => void): Promise<void> {
+  const response = await fetch(
+    new Request(new URL(`/api/chats/${id}/messages`, window.location.origin), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(TURN_MS),
+    }),
+  )
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => null)) as T.ErrorResponse | null
+    throw new ApiError(response.status, detail?.error ?? response.statusText)
+  }
+  if (!response.headers.get('Content-Type')?.includes('text/event-stream') || !response.body) {
+    const res = (await response.json()) as T.SendChatResponse
+    for (const message of res.messages) onEvent({ type: 'message', message })
+    return
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) return
+    buffer += value
+    const blocks = buffer.split('\n\n')
+    buffer = blocks.pop() ?? ''
+    for (const block of blocks) {
+      let event = 'message'
+      let data = ''
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim()
+        else if (line.startsWith('data:')) data += line.slice(5).trim()
+      }
+      const payload = data ? JSON.parse(data) : {}
+      if (event === 'done') return
+      if (event === 'error') throw new ApiError(502, payload.error ?? 'The agent did not answer.')
+      onEvent(payload as StreamEvent)
+    }
+  }
+}
+
 export const api = {
+  streamChat,
+  conversationContext: (id: number, signal?: AbortSignal) => request<C.Context>('GET', `/api/chats/${id}/context`, undefined, signal),
   me: (signal?: AbortSignal) => request<T.Me>('GET', '/api/auth/me', undefined, signal),
   login: (body: T.LoginRequest) => request('POST', '/api/auth/login', body),
   logout: () => request('POST', '/api/auth/logout'),
@@ -56,7 +108,16 @@ export const api = {
   moveTask: (id: number, body: T.MoveTaskRequest) => request<Task>('POST', `/api/tasks/${id}/move`, body),
   acceptTask: (id: number) => request<Task>('POST', `/api/tasks/${id}/accept`),
   discardTask: (id: number) => request('POST', `/api/tasks/${id}/discard`),
+  listConversations: (signal?: AbortSignal) => request<T.ConversationList>('GET', '/api/chats', undefined, signal),
+  conversation: (id: number, signal?: AbortSignal) => request<T.ConversationDetail>('GET', `/api/chats/${id}`, undefined, signal),
+  createConversation: (providerID: number) => request<C.Conversation>('POST', '/api/chats', { provider_id: providerID }),
+  renameConversation: (id: number, title: string) => request<C.Conversation>('PATCH', `/api/chats/${id}`, { title }),
+  deleteConversation: (id: number) => request<void>('DELETE', `/api/chats/${id}`),
+  sendChat: (id: number, text: string) => request<T.SendChatResponse>('POST', `/api/chats/${id}/messages`, { text }),
+  settleChatAction: (id: number, action: number, apply: boolean) =>
+    request<C.Action>('POST', `/api/chats/${id}/actions/${action}/${apply ? 'apply' : 'dismiss'}`),
   reopenTask: (id: number) => request<Task>('POST', `/api/tasks/${id}/reopen`),
+  settleDue: (id: number, accept: boolean) => request<Task>('POST', `/api/tasks/${id}/due/${accept ? 'accept' : 'dismiss'}`),
   deleteTask: (id: number) => request('DELETE', `/api/tasks/${id}`),
 
   listFacts: (signal?: AbortSignal) => request<T.FactList>('GET', '/api/memory', undefined, signal),

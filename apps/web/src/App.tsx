@@ -14,6 +14,7 @@ const AgentsPage = lazy(() => import('@/pages/AgentsPage'))
 const OutputsPage = lazy(() => import('@/pages/OutputsPage'))
 const ModesPage = lazy(() => import('@/pages/ModesPage'))
 const HealthPage = lazy(() => import('@/pages/HealthPage'))
+const ChatPage = lazy(() => import('@/pages/ChatPage'))
 
 function Gate({ signedIn }: { signedIn: boolean }) {
   const me = useMe()
@@ -42,6 +43,7 @@ export function App() {
           <Route index element={<SummaryPage />} />
           <Route path="/board" element={<BoardPage />} />
           <Route path="/memory" element={<MemoryPage />} />
+          <Route path="/chat/:id?" element={<ChatPage />} />
           <Route path="/flow" element={<FlowPage />} />
           <Route path="/sources" element={<SourcesPage />} />
           <Route path="/agents" element={<AgentsPage />} />

@@ -1,7 +1,7 @@
-import { ArrowUpRight, Check, ChevronRight, FileText, Trash2, Undo2 } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, Check, ChevronRight, FileText, Trash2, Undo2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import type { Context, Source } from '@/api/client'
-import { useAcceptTask, useDeleteTask, useDiscardTask, useMoveTask, useReopenTask, useTaskDetail, useUpdateTask } from '@/api/queries'
+import { useAcceptTask, useDeleteTask, useDiscardTask, useMoveTask, useReopenTask, useSettleDue, useTaskDetail, useUpdateTask } from '@/api/queries'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
 import { LogoMark } from '@/components/brand/Logo'
 import { Button } from '@/components/ui/Button'
@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/ui/Empty'
 import { StatusIcon } from '@/components/ui/Icons'
 import { useToast } from '@/components/ui/toast-context'
 import { STATUS_LABELS, STATUS_STYLE } from '@/lib/board'
-import { fromLocalInput, timeAgo, toLocalInput } from '@/lib/dates'
+import { dueLabel, fromLocalInput, timeAgo, toLocalInput } from '@/lib/dates'
 import { MessageMarkdown } from './MessageMarkdown'
 import { TaskFields, type TaskValues } from './TaskFields'
 
@@ -91,6 +91,7 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
   const discard = useDiscardTask()
   const remove = useDeleteTask()
   const move = useMoveTask()
+  const settleDue = useSettleDue()
   const reopen = useReopenTask()
   const toast = useToast()
   const [edited, setValues] = useState<TaskValues | null>(null)
@@ -237,6 +238,31 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
                 </Button>
               </div>
             </div>
+          )}
+
+          {task.proposed_due && task.status !== 'done' && (
+            <section aria-labelledby="new-date" className="flex flex-col gap-3 rounded-2xl border border-warn/25 bg-warn-soft p-4">
+              <span id="new-date" className="flex items-center gap-2 text-[13px] font-medium text-warn">
+                <CalendarClock aria-hidden className="size-4" />
+                New date proposed · only you can change it
+              </span>
+              <p className="text-[13.5px] leading-5 text-ink-2">
+                {dueLabel(task.proposed_due)} instead of {task.due ? dueLabel(task.due) : 'no date'}. The update below says why.
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  variant="primary"
+                  className="flex-1 justify-center"
+                  disabled={settleDue.isPending}
+                  onClick={() => settleDue.mutate({ id: task.id, accept: true })}
+                >
+                  <Check aria-hidden className="size-4" strokeWidth={2.4} /> Use this date
+                </Button>
+                <Button className="flex-1 justify-center" disabled={settleDue.isPending} onClick={() => settleDue.mutate({ id: task.id, accept: false })}>
+                  Keep current
+                </Button>
+              </div>
+            </section>
           )}
 
           {task.status === 'likely_done' && (

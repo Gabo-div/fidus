@@ -2,7 +2,7 @@ import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 
-export function claudeArgs({ system, schema, model }) {
+export function claudeArgs({ system, schema, model, stream }) {
   const args = [
     '-p',
     // Email text is untrusted: Claude gets no tools, no MCP servers and no memory between runs.
@@ -21,6 +21,7 @@ export function claudeArgs({ system, schema, model }) {
     system,
   ]
   if (schema) args.push('--json-schema', JSON.stringify(schema))
+  if (stream) args.push('--include-partial-messages')
   return args
 }
 
@@ -79,16 +80,41 @@ function authStatus(bin, token) {
   })
 }
 
-function runClaude({ bin, args, input, token, timeoutMs }) {
+// deltaOf is the piece of the answer a partial event carries: text, or the JSON of a structured output as it is written.
+export function deltaOf(line) {
+  let message
+  try {
+    message = JSON.parse(line)
+  } catch {
+    return undefined
+  }
+  const event = message?.type === 'stream_event' ? message.event : undefined
+  if (event?.type !== 'content_block_delta') return undefined
+  const text = event.delta?.partial_json ?? event.delta?.text
+  return typeof text === 'string' && text ? text : undefined
+}
+
+function runClaude({ bin, args, input, token, timeoutMs, onDelta }) {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: claudeEnv(token) })
     let stdout = ''
+    let partial = ''
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
       child.kill('SIGKILL')
     }, timeoutMs)
-    child.stdout.on('data', (chunk) => (stdout += chunk))
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk
+      if (!onDelta) return
+      partial += chunk
+      const lines = partial.split('\n')
+      partial = lines.pop()
+      for (const line of lines) {
+        const text = deltaOf(line)
+        if (text) onDelta(text)
+      }
+    })
     child.stderr.resume()
     child.on('error', (error) => {
       clearTimeout(timer)
@@ -257,17 +283,31 @@ export function createServer({
         return send(response, 400, { error: 'model must be a model name such as sonnet or claude-sonnet-5-5' })
       }
 
+      const stream = job.stream === true
+      const line = (body) => response.write(JSON.stringify(body) + '\n')
       // One run at a time keeps the subscription from being hit in parallel.
-      const run = queue.then(() =>
-        runClaude({
+      const run = queue.then(() => {
+        if (stream) response.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' })
+        return runClaude({
           bin,
-          args: claudeArgs({ system: job.system, schema: job.schema, model: job.model ?? model }),
+          args: claudeArgs({ system: job.system, schema: job.schema, model: job.model ?? model, stream }),
           input: userMessage(job.prompt, job.images),
           token,
           timeoutMs,
-        }),
-      )
+          onDelta: stream ? (text) => line({ type: 'delta', text }) : undefined,
+        })
+      })
       queue = run.catch(() => {})
+      if (stream) {
+        try {
+          line({ type: 'result', ...(await run) })
+        } catch (error) {
+          // Only the failure reason is sent or logged, never the prompt.
+          console.error(error.message)
+          line({ type: 'error', error: error.message })
+        }
+        return response.end()
+      }
       try {
         send(response, 200, await run)
       } catch (error) {

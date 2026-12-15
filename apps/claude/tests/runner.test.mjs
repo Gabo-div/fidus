@@ -360,3 +360,56 @@ test('GET /health that cannot get a check slot in time answers 503 without start
     assert.equal(started(), 3)
   })
 })
+
+test('asks Claude Code for partial events only when the job streams', () => {
+  assert.ok(claudeArgs({ system: 's', model: 'opus', stream: true }).includes('--include-partial-messages'))
+  assert.ok(!claudeArgs({ system: 's', model: 'opus' }).includes('--include-partial-messages'))
+})
+
+test('a streaming run sends each piece of the answer as it comes, then the result, as NDJSON', async () => {
+  const { bin } = fakeClaude(`
+process.stdin.resume();
+process.stdin.on('end', () => {
+  const args = process.argv.slice(2);
+  const line = (o) => console.log(JSON.stringify(o));
+  line({ type: 'system', subtype: 'init' });
+  if (args.includes('--include-partial-messages')) {
+    line({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"reply": "Ho' } } });
+    line({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: 'la"}' } } });
+    line({ type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'ignored?' } } });
+    line({ type: 'stream_event', event: { type: 'message_stop' } });
+  }
+  line({ type: 'result', subtype: 'success', is_error: false, structured_output: { reply: 'Hola' }, total_cost_usd: 0 });
+});`)
+  await withServer({ bin }, async (url) => {
+    const response = await post(url, { system: 's', prompt: 'hi', schema: { type: 'object' }, stream: true })
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get('content-type'), /application\/x-ndjson/)
+    const lines = (await response.text())
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+    assert.deepEqual(lines, [
+      { type: 'delta', text: '{"reply": "Ho' },
+      { type: 'delta', text: 'la"}' },
+      { type: 'delta', text: 'ignored?' },
+      { type: 'result', output: { reply: 'Hola' }, cost_usd: 0 },
+    ])
+  })
+})
+
+test('a streaming run that fails ends with an error line, without the prompt', async () => {
+  const { bin } = fakeClaude(
+    `process.stdin.resume(); process.stdin.on('end', () => { console.log(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true })); process.exit(1); });`,
+  )
+  await withServer({ bin }, async (url) => {
+    const response = await post(url, { system: 's', prompt: 'secret prompt', stream: true })
+    const lines = (await response.text())
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+    assert.equal(lines.at(-1).type, 'error')
+    assert.match(lines.at(-1).error, /error_during_execution/)
+    assert.ok(!JSON.stringify(lines).includes('secret prompt'))
+  })
+})

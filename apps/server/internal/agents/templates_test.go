@@ -86,3 +86,13 @@ func TestTemplatesAreCheckedBeforeTheyAreKept(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentsAreToldTheyMayProposeANewDate(t *testing.T) {
+	if !strings.Contains(System, "due") || !strings.Contains(AnswerFormat, `"updates": [{"task", "note", "done", "due", "evidence"}]`) {
+		t.Fatal("the prompt does not ask for a proposed date")
+	}
+	updates := Schema["properties"].(map[string]any)["updates"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := updates["due"]; !ok {
+		t.Fatal("the schema has no due for updates")
+	}
+}

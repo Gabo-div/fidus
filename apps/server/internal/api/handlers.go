@@ -241,6 +241,8 @@ func taskFailed(c *gin.Context, err error) {
 		fail(c, http.StatusConflict, "only proposals can be accepted or discarded")
 	case errors.Is(err, tasks.ErrNotLikelyDone):
 		fail(c, http.StatusConflict, "only tasks marked as probably done can be reopened")
+	case errors.Is(err, tasks.ErrNoProposedDue):
+		fail(c, http.StatusConflict, "no new date was proposed for this task")
 	default:
 		internal(c, err)
 	}

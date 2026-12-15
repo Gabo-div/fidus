@@ -1,18 +1,19 @@
 import {
   BookMarked,
-  HeartPulse,
+  Bot,
   Cable,
+  HeartPulse,
   LayoutGrid,
   LogOut,
+  MessagesSquare,
   PanelLeft,
-  X,
   Search,
+  Send,
   ShieldCheck,
   SquareKanban,
-  Workflow,
-  Bot,
-  Send,
   ToggleRight,
+  Workflow,
+  X,
   type LucideIcon,
 } from 'lucide-react'
 import { NavLink } from 'react-router'
@@ -21,6 +22,7 @@ import { Logo } from '@/components/brand/Logo'
 import { Count, Kbd } from '@/components/ui/Tag'
 import { cn } from '@/lib/utils'
 import { DesktopAlerts } from './DesktopAlerts'
+import { waitsForOwner } from '@/lib/board'
 
 type Item = { to: string; label: string; icon: LucideIcon; count?: number; tone?: 'accent' | 'neutral' }
 
@@ -55,13 +57,14 @@ export function Sidebar({ collapsed, onToggle, onSearch, drawer, onNavigate }: P
   const tasks = useTasks()
   const facts = useFacts()
   const health = useHealth()
-  const review = tasks.data?.filter((t) => t.status === 'review' || t.status === 'likely_done').length ?? 0
+  const review = tasks.data?.filter(waitsForOwner).length ?? 0
   const proposed = facts.data?.filter((f) => f.status === 'proposed').length ?? 0
 
   const space: Item[] = [
     { to: '/', label: 'Overview', icon: LayoutGrid },
     { to: '/board', label: 'Board', icon: SquareKanban, count: review, tone: 'accent' },
     { to: '/memory', label: 'Memory', icon: BookMarked, count: proposed },
+    { to: '/chat', label: 'Chat', icon: MessagesSquare },
     { to: '/modes', label: 'Modes', icon: ToggleRight },
   ]
   const config: Item[] = [

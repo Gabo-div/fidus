@@ -70,3 +70,7 @@ export const STATUS_STYLE: Record<Status, { column: string; card: string; border
   likely_done: { column: '#1A1C24', card: '#232633', border: '#30354A', label: '#3A3F66', labelInk: '#DCE0FF', accent: '#A9B2F5', muted: '#A2A7C9' },
   done: { column: '#17201A', card: '#1E2A22', border: '#28382D', label: '#24503A', labelInk: '#D2F0DD', accent: '#7FD3A1', muted: '#8DAF98' },
 }
+
+// waitsForOwner is what an agent brought that only the owner can settle: a proposal, a task it thinks is done, or a
+// new date it read.
+export const waitsForOwner = (t: Task) => t.status === 'review' || t.status === 'likely_done' || (!!t.proposed_due && t.status !== 'done')

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
+	"github.com/Gabo-div/n8n-assistant/server/internal/chat"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
@@ -278,4 +279,30 @@ type SyncResponse struct {
 	Tasks  int            `json:"tasks"`
 	Facts  int            `json:"facts"`
 	Source sources.Source `json:"source"`
+}
+
+type CreateChatRequest struct {
+	ProviderID int64 `json:"provider_id" binding:"required,min=1"`
+}
+
+type RenameChatRequest struct {
+	Title string `json:"title" binding:"max=120"`
+}
+
+type SendChatRequest struct {
+	Text string `json:"text" binding:"required,max=8000"`
+}
+
+type ConversationList struct {
+	Conversations []chat.Conversation `json:"conversations"`
+}
+
+type ConversationDetail struct {
+	Conversation chat.Conversation `json:"conversation"`
+	Messages     []chat.Message    `json:"messages"`
+}
+
+// SendChatResponse holds the messages one turn added: the owner's, what the agent read, and its answer.
+type SendChatResponse struct {
+	Messages []chat.Message `json:"messages"`
 }

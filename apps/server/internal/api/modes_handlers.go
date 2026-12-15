@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -8,6 +9,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
+	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
 )
 
 func modeFailed(c *gin.Context, err error) {
@@ -100,6 +102,22 @@ func (h *handlers) deleteMode(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+func (h *handlers) acceptDue(c *gin.Context)  { h.settleDue(c, h.d.Tasks.AcceptDue) }
+func (h *handlers) dismissDue(c *gin.Context) { h.settleDue(c, h.d.Tasks.DismissDue) }
+
+func (h *handlers) settleDue(c *gin.Context, settle func(context.Context, int64) (tasks.Task, error)) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	t, err := settle(c.Request.Context(), id)
+	if err != nil {
+		taskFailed(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, t)
 }
 
 func (h *handlers) reopenTask(c *gin.Context) {

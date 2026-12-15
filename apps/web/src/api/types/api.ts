@@ -6,6 +6,7 @@ import type * as sources from './sources'
 import type * as activity from './activity'
 import type * as outputs from './outputs'
 import type * as modes from './modes'
+import type * as chat from './chat'
 
 //////////
 // source: dto.go
@@ -261,4 +262,26 @@ export interface SyncResponse {
   tasks: number /* int */
   facts: number /* int */
   source: sources.Source
+}
+export interface CreateChatRequest {
+  provider_id: number /* int64 */
+}
+export interface RenameChatRequest {
+  title: string
+}
+export interface SendChatRequest {
+  text: string
+}
+export interface ConversationList {
+  conversations: chat.Conversation[]
+}
+export interface ConversationDetail {
+  conversation: chat.Conversation
+  messages: chat.Message[]
+}
+/**
+ * SendChatResponse holds the messages one turn added: the owner's, what the agent read, and its answer.
+ */
+export interface SendChatResponse {
+  messages: chat.Message[]
 }

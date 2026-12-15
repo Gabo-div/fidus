@@ -22,8 +22,10 @@ type Task struct {
 	Area     string     `json:"area"`
 	Priority string     `json:"priority"`
 	Due      *time.Time `json:"due,omitempty"`
-	Position float64    `json:"position"`
-	SourceID *int64     `json:"source_id" tstype:"number | null"`
+	// ProposedDue is a new date an agent read in later messages; only the owner moves it to Due.
+	ProposedDue *time.Time `json:"proposed_due,omitempty"`
+	Position    float64    `json:"position"`
+	SourceID    *int64     `json:"source_id" tstype:"number | null"`
 	// AgentID is the agent of the deleted source that made the task, which keeps it in that agent's lane.
 	AgentID   *int64    `json:"agent_id,omitempty"`
 	CreatedAt time.Time `json:"created_at"`

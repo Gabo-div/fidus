@@ -212,6 +212,12 @@ func (p *Pipeline) lane(ctx context.Context, src sources.Source, areas []string)
 	if err != nil {
 		return nil, err
 	}
+	return Visible(list, *src.ProviderID, areas), nil
+}
+
+// Visible is the lane rule: what an agent may see is what its own sources brought, what was kept for it, and
+// hand-made items in one of its areas or with no area. Ingest and the chat both use it.
+func Visible(list []sources.Source, agent int64, areas []string) func(sourceID, agentID *int64, area string) bool {
 	agentOf := map[int64]int64{}
 	for _, s := range list {
 		if s.ProviderID != nil {
@@ -220,15 +226,15 @@ func (p *Pipeline) lane(ctx context.Context, src sources.Source, areas []string)
 	}
 	return func(sourceID, agentID *int64, area string) bool {
 		if sourceID != nil {
-			agent, ok := agentOf[*sourceID]
-			return ok && agent == *src.ProviderID
+			owner, ok := agentOf[*sourceID]
+			return ok && owner == agent
 		}
 		if agentID != nil {
-			return *agentID == *src.ProviderID
+			return *agentID == agent
 		}
 		area = strings.TrimSpace(area)
 		return area == "" || slices.ContainsFunc(areas, func(a string) bool { return strings.EqualFold(a, area) })
-	}, nil
+	}
 }
 
 // pickArea maps the area an agent wrote to one of its own: the same name in any case, the only one it abbreviates
@@ -455,6 +461,12 @@ func evidence(idx []int, n int) []int {
 	return out
 }
 
+// ParseDue reads a date an agent wrote, as for a task's due; a bare date means 17:00.
+func ParseDue(s string) *time.Time { return parseDue(s) }
+
+// PickArea maps an area an agent wrote to one of its own, or empty.
+func PickArea(written string, areas []string) string { return pickArea(written, areas) }
+
 func parseDue(s string) *time.Time {
 	s = strings.TrimSpace(s)
 	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04", time.DateOnly} {
@@ -501,7 +513,7 @@ func guardUpdate(u agents.Update, src sources.Source, batch []Message, offered m
 	if !offered[u.Task] || note == "" || len(ev) == 0 {
 		return tasks.Update{}, false
 	}
-	return tasks.Update{Note: note, LikelyDone: u.Done, SourceID: &src.ID, Context: contextOf(batch, ev)}, true
+	return tasks.Update{Note: note, LikelyDone: u.Done, ProposedDue: parseDue(u.Due), SourceID: &src.ID, Context: contextOf(batch, ev)}, true
 }
 
 func (p *Pipeline) markSeen(ctx context.Context, sourceID int64, batch []Message) error {

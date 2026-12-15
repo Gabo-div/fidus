@@ -107,3 +107,24 @@ func TestRepliesReachTheAgent(t *testing.T) {
 		t.Fatalf("reply %+v", q)
 	}
 }
+
+func TestAnUpdateMayProposeANewDateButNeverSetsIt(t *testing.T) {
+	w := setup(t, sources.KindWhatsApp)
+	ctx := context.Background()
+	report, _ := w.tasks.Create(ctx, tasks.New{Title: "Send the report", Status: tasks.StatusDoing, SourceID: &w.src.ID})
+	rent, _ := w.tasks.Create(ctx, tasks.New{Title: "Pay rent", Status: tasks.StatusTodo, SourceID: &w.src.ID})
+	w.agent.answer = agents.Proposal{Updates: []agents.Update{
+		{Task: report.ID, Note: "Laura moved it to the 23rd", Due: "2026-12-23", Evidence: []int{0}},
+		{Task: rent.ID, Note: "Some date", Due: "next week maybe", Evidence: []int{1}},
+	}}
+	if _, err := w.p.Ingest(ctx, w.src.ID, []Message{msg("a", "laura", "lo movemos al 23"), msg("b", "laura", "la otra semana")}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := w.tasks.Get(ctx, report.ID)
+	if got.Due != nil || got.ProposedDue == nil || got.ProposedDue.Format("2006-01-02") != "2026-12-23" {
+		t.Fatalf("report %+v", got)
+	}
+	if got, _ := w.tasks.Get(ctx, rent.ID); got.ProposedDue != nil {
+		t.Fatalf("an unreadable date was proposed: %v", got.ProposedDue)
+	}
+}

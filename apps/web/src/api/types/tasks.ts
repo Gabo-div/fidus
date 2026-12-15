@@ -21,6 +21,10 @@ export interface Task {
   area: string
   priority: string
   due?: string
+  /**
+   * ProposedDue is a new date an agent read in later messages; only the owner moves it to Due.
+   */
+  proposed_due?: string
   position: number /* float64 */
   source_id?: number | null
   /**

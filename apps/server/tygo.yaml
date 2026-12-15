@@ -25,6 +25,10 @@ packages:
     output_path: "../web/src/api/types/outputs.ts"
     exclude_files: ["bot.go", "schedule.go", "service.go", "store.go", "summary.go"]
     enum_style: "union"
+  - path: "github.com/Gabo-div/n8n-assistant/server/internal/chat"
+    output_path: "../web/src/api/types/chat.ts"
+    exclude_files: ["chat.go", "tools.go", "chat_test.go"]
+    enum_style: "union"
   - path: "github.com/Gabo-div/n8n-assistant/server/internal/modes"
     output_path: "../web/src/api/types/modes.ts"
     exclude_files: ["modes.go", "modes_test.go"]
@@ -34,7 +38,7 @@ packages:
     enum_style: "union"
   - path: "github.com/Gabo-div/n8n-assistant/server/internal/api"
     output_path: "../web/src/api/types/api.ts"
-    exclude_files: ["api.go", "handlers.go", "static.go", "sources_handlers.go", "outputs_handlers.go", "modes_handlers.go", "health_handlers.go", "api_test.go"]
+    exclude_files: ["api.go", "handlers.go", "static.go", "sources_handlers.go", "outputs_handlers.go", "modes_handlers.go", "health_handlers.go", "chat_handlers.go", "api_test.go"]
     type_mappings:
       tasks.Task: "tasks.Task"
       tasks.Status: "tasks.Status"
@@ -49,6 +53,8 @@ packages:
       activity.Entry: "activity.Entry"
       outputs.Output: "outputs.Output"
       modes.Mode: "modes.Mode"
+      chat.Conversation: "chat.Conversation"
+      chat.Message: "chat.Message"
     frontmatter: |
       import type * as tasks from './tasks'
       import type * as memory from './memory'
@@ -57,3 +63,4 @@ packages:
       import type * as activity from './activity'
       import type * as outputs from './outputs'
       import type * as modes from './modes'
+      import type * as chat from './chat'

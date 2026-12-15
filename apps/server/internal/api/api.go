@@ -12,6 +12,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
+	"github.com/Gabo-div/n8n-assistant/server/internal/chat"
 	"github.com/Gabo-div/n8n-assistant/server/internal/connect"
 	"github.com/Gabo-div/n8n-assistant/server/internal/health"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
@@ -81,6 +82,7 @@ type Deps struct {
 	Telegram      TelegramLink
 	Syncer        *syncer.Syncer
 	Outputs       *outputs.Service
+	Chat          *chat.Service `optional:"true"`
 	Health        *health.Checker
 	Pictures      map[sources.Kind]ChatPictures
 	PictureCache  *pictures.Cache
@@ -122,6 +124,8 @@ func NewHandler(d Deps) http.Handler {
 	private.POST("/tasks/:id/discard", h.discardTask)
 	private.POST("/tasks/:id/move", h.moveTask)
 	private.POST("/tasks/:id/reopen", h.reopenTask)
+	private.POST("/tasks/:id/due/accept", h.acceptDue)
+	private.POST("/tasks/:id/due/dismiss", h.dismissDue)
 	private.DELETE("/tasks/:id", h.deleteTask)
 
 	private.GET("/memory", h.listFacts)
@@ -135,6 +139,15 @@ func NewHandler(d Deps) http.Handler {
 	private.PATCH("/modes/:id", h.updateMode)
 	private.DELETE("/modes/:id", h.deleteMode)
 
+	private.GET("/chats", h.listConversations)
+	private.POST("/chats", h.createConversation)
+	private.GET("/chats/:id", h.conversationDetail)
+	private.PATCH("/chats/:id", h.renameConversation)
+	private.DELETE("/chats/:id", h.deleteConversation)
+	private.GET("/chats/:id/context", h.conversationContext)
+	private.POST("/chats/:id/messages", h.sendChat)
+	private.POST("/chats/:id/actions/:action/apply", h.applyChatAction)
+	private.POST("/chats/:id/actions/:action/dismiss", h.dismissChatAction)
 	private.GET("/providers", h.listProviders)
 	private.GET("/providers/prompts", h.promptDefaults)
 	private.POST("/providers", h.createProvider)

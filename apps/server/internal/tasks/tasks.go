@@ -16,6 +16,7 @@ var (
 	ErrNotProposal   = errors.New("tasks: not a proposal")
 	ErrClosed        = errors.New("tasks: already done")
 	ErrNotLikelyDone = errors.New("tasks: not marked as probably done")
+	ErrNoProposedDue = errors.New("tasks: no proposed date")
 )
 
 type New struct {
@@ -26,7 +27,9 @@ type New struct {
 	Priority string
 	Due      *time.Time
 	SourceID *int64
-	Context  []Context
+	// AgentID keeps a task made without a source in one agent's lane, such as one it proposed in a chat.
+	AgentID *int64
+	Context []Context
 }
 
 type Patch struct {
@@ -52,15 +55,15 @@ func NewStore(db *sql.DB, now func() time.Time) *Store {
 	return &Store{db: db, now: now}
 }
 
-const columns = `id, title, notes, status, area, priority, due_at, position, source_id, agent_id, created_at, updated_at`
+const columns = `id, title, notes, status, area, priority, due_at, proposed_due_at, position, source_id, agent_id, created_at, updated_at`
 
 type scanner interface{ Scan(...any) error }
 
 func scan(row scanner) (Task, error) {
 	var t Task
-	var due, source, agent sql.NullInt64
+	var due, proposed, source, agent sql.NullInt64
 	var created, updated int64
-	err := row.Scan(&t.ID, &t.Title, &t.Notes, &t.Status, &t.Area, &t.Priority, &due, &t.Position, &source, &agent, &created, &updated)
+	err := row.Scan(&t.ID, &t.Title, &t.Notes, &t.Status, &t.Area, &t.Priority, &due, &proposed, &t.Position, &source, &agent, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, ErrNotFound
 	}
@@ -70,6 +73,10 @@ func scan(row scanner) (Task, error) {
 	if due.Valid {
 		d := time.Unix(due.Int64, 0).UTC()
 		t.Due = &d
+	}
+	if proposed.Valid {
+		p := time.Unix(proposed.Int64, 0).UTC()
+		t.ProposedDue = &p
 	}
 	if source.Valid {
 		t.SourceID = &source.Int64
@@ -136,10 +143,10 @@ func (s *Store) Create(ctx context.Context, n New) (Task, error) {
 	now := s.now()
 	var id int64
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO tasks (title, notes, status, area, priority, due_at, position, source_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM tasks WHERE status = ?), ?, ?, ?)
+		INSERT INTO tasks (title, notes, status, area, priority, due_at, position, source_id, agent_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM tasks WHERE status = ?), ?, ?, ?, ?)
 		RETURNING id`,
-		n.Title, n.Notes, n.Status, n.Area, n.Priority, dueValue(n.Due), n.Status, n.SourceID, now.Unix(), now.Unix()).Scan(&id)
+		n.Title, n.Notes, n.Status, n.Area, n.Priority, dueValue(n.Due), n.Status, n.SourceID, n.AgentID, now.Unix(), now.Unix()).Scan(&id)
 	if err != nil {
 		return Task{}, err
 	}
@@ -164,8 +171,10 @@ func (s *Store) Create(ctx context.Context, n New) (Task, error) {
 type Update struct {
 	Note       string
 	LikelyDone bool
-	SourceID   *int64
-	Context    []Context
+	// ProposedDue asks the owner to move the task's date; it never moves it.
+	ProposedDue *time.Time
+	SourceID    *int64
+	Context     []Context
 }
 
 func insertContext(ctx context.Context, tx *sql.Tx, id int64, sourceID *int64, items []Context) error {
@@ -208,7 +217,51 @@ func (s *Store) AddUpdate(ctx context.Context, id int64, u Update) (Task, error)
 			return Task{}, err
 		}
 	}
+	if p := u.ProposedDue; p != nil && (t.Due == nil || !t.Due.Equal(*p)) {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET proposed_due_at = ?, updated_at = ? WHERE id = ?`, p.Unix(), now.Unix(), id); err != nil {
+			return Task{}, err
+		}
+	}
 	if err := activity.Record(ctx, tx, now, activity.Entry{Kind: activity.KindTaskUpdated, Subject: t.Title, Detail: u.Note, TaskID: &id, SourceID: u.SourceID}); err != nil {
+		return Task{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Task{}, err
+	}
+	return s.Get(ctx, id)
+}
+
+// AcceptDue moves the task to the date an agent proposed; DismissDue keeps the current one. Both are the owner's.
+func (s *Store) AcceptDue(ctx context.Context, id int64) (Task, error) {
+	return s.settleDue(ctx, id, true)
+}
+
+func (s *Store) DismissDue(ctx context.Context, id int64) (Task, error) {
+	return s.settleDue(ctx, id, false)
+}
+
+func (s *Store) settleDue(ctx context.Context, id int64, accept bool) (Task, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Task{}, err
+	}
+	defer tx.Rollback()
+	t, err := scan(tx.QueryRowContext(ctx, `SELECT `+columns+` FROM tasks WHERE id = ?`, id))
+	if err != nil {
+		return Task{}, err
+	}
+	if t.ProposedDue == nil {
+		return Task{}, ErrNoProposedDue
+	}
+	now := s.now()
+	due, detail := dueValue(t.Due), "Kept the date"
+	if accept {
+		due, detail = t.ProposedDue.Unix(), "Moved the date to "+t.ProposedDue.Format("2006-01-02 15:04")
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET due_at = ?, proposed_due_at = NULL, updated_at = ? WHERE id = ?`, due, now.Unix(), id); err != nil {
+		return Task{}, err
+	}
+	if err := activity.Record(ctx, tx, now, activity.Entry{Kind: activity.KindTaskUpdated, Subject: t.Title, Detail: detail, TaskID: &id}); err != nil {
 		return Task{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -349,9 +402,13 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Task, error) {
 	if p.ClearDue {
 		current.Due = nil
 	}
+	// A date the owner sets answers any date an agent proposed.
+	if p.Due != nil || p.ClearDue {
+		current.ProposedDue = nil
+	}
 	if _, err := s.db.ExecContext(ctx, `
-		UPDATE tasks SET title = ?, notes = ?, area = ?, priority = ?, due_at = ?, updated_at = ? WHERE id = ?`,
-		current.Title, current.Notes, current.Area, current.Priority, dueValue(current.Due), s.now().Unix(), id); err != nil {
+		UPDATE tasks SET title = ?, notes = ?, area = ?, priority = ?, due_at = ?, proposed_due_at = ?, updated_at = ? WHERE id = ?`,
+		current.Title, current.Notes, current.Area, current.Priority, dueValue(current.Due), dueValue(current.ProposedDue), s.now().Unix(), id); err != nil {
 		return Task{}, err
 	}
 	return s.Get(ctx, id)

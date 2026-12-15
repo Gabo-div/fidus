@@ -1,5 +1,5 @@
 import { useSortable } from '@dnd-kit/react/sortable'
-import { CalendarDays, Check, Undo2 } from 'lucide-react'
+import { CalendarClock, CalendarDays, Check, Undo2 } from 'lucide-react'
 import { memo, type Ref } from 'react'
 import type { Source, Task } from '@/api/client'
 import { BrandIcon } from '@/components/brand/Brand'
@@ -82,6 +82,12 @@ function CardBody({ task, status, source, now, onOpen, onAccept, onDiscard, onCl
         <span className={cn('flex items-center gap-1.5 text-xs', dueTone(task.due, now) ? 'text-accent-ink' : 'text-[#B8B8B8]')}>
           <CalendarDays aria-hidden className="size-3" />
           {dueLabel(task.due, now)}
+        </span>
+      )}
+      {task.proposed_due && !done && (
+        <span className="flex items-center gap-1.5 self-start rounded-full bg-warn-soft px-2 py-0.5 text-xs text-warn">
+          <CalendarClock aria-hidden className="size-3" />
+          New date? {dueLabel(task.proposed_due, now)}
         </span>
       )}
       {status === 'review' && (

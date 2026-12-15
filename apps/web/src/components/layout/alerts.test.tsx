@@ -122,6 +122,15 @@ describe('Alerts while the app stays open', () => {
     expect(await screen.findByText('Probably done: Pagar')).toBeInTheDocument()
   })
 
+  it('tells about a new date an agent proposed and counts it as waiting', async () => {
+    stubNotifications('default')
+    const client = open([task(1, 'Entregar informe', 'todo')])
+    await vi.waitFor(() => expect(client.getQueryData(['tasks'])).toBeDefined())
+    await arrive(client, [{ ...task(1, 'Entregar informe', 'todo'), proposed_due: '2026-12-23T17:00:00Z' } as Task])
+    expect(await screen.findByText('New date proposed: Entregar informe')).toBeInTheDocument()
+    expect(document.title).toBe('(1) Fidus')
+  })
+
   it('sends a desktop notification only when the owner turned them on and the tab is hidden', async () => {
     const N = stubNotifications('default')
     const client = open([])

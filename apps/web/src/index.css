@@ -30,6 +30,18 @@
   --color-well: #121212;
 }
 
+@keyframes dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.3;
+    translate: 0 0;
+  }
+  40% {
+    opacity: 1;
+    translate: 0 -3px;
+  }
+}
 @keyframes fade {
   from {
     opacity: 0;
