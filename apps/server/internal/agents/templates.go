@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -11,7 +12,7 @@ import (
 var DefaultSystem = strings.TrimSuffix(strings.TrimSuffix(System, AnswerFormat), "\n")
 
 // DefaultContext writes each part as it always was; each placeholder brings its own line breaks.
-const DefaultContext = "Today is {{today}}. Source: {{source}}.\n{{areas}}{{instructions}}{{agent_instructions}}{{modes}}{{facts}}{{open_tasks}}\nMessages:\n{{messages}}"
+const DefaultContext = "Today is {{today}}. Source: {{source}}.\n{{areas}}{{instructions}}{{agent_instructions}}{{modes}}{{facts}}{{open_tasks}}{{discarded}}\nMessages:\n{{messages}}"
 
 type Placeholder struct {
 	Name        string `json:"name"`
@@ -29,6 +30,7 @@ var Placeholders = []Placeholder{
 	{"modes", "The modes switched on, with their heading; empty when none is."},
 	{"facts", "The confirmed facts this agent may see."},
 	{"open_tasks", "The open tasks this agent may update, with their ids."},
+	{"discarded", "Proposals you discarded lately, with why when you said; empty when there are none. Only in the context template."},
 	{"messages", "The messages, each fenced as untrusted text. Required once, and only in the context template."},
 }
 
@@ -42,6 +44,7 @@ func (r Request) values() map[string]string {
 		"modes":      r.modes(),
 		"facts":      r.facts(),
 		"open_tasks": list("Open tasks", openTasks(r.OpenTasks)),
+		"discarded":  r.discarded(),
 		"messages":   r.messages(),
 	}
 	if r.Instructions != "" {
@@ -80,8 +83,10 @@ func CheckTemplates(system, context string) error {
 			}
 		}
 	}
-	if placeholderCount(system, "messages") > 0 {
-		return errors.New("{{messages}} can only go in the context template: in the system prompt, untrusted text would read as your rules")
+	for _, name := range []string{"messages", "discarded"} {
+		if placeholderCount(system, name) > 0 {
+			return fmt.Errorf("{{%s}} can only go in the context template: in the system prompt, untrusted text would read as your rules", name)
+		}
 	}
 	if context != "" {
 		if n := placeholderCount(context, "messages"); n != 1 {
@@ -99,4 +104,41 @@ func placeholderCount(text, name string) int {
 		}
 	}
 	return n
+}
+
+// Discarded is a proposal the owner discarded, with why when they said.
+type Discarded struct {
+	Title  string
+	Reason string
+	Note   string
+}
+
+var reasons = map[string]string{
+	"not_mine":  "not for the person",
+	"noise":     "not worth a task",
+	"done":      "already done",
+	"duplicate": "already a task",
+}
+
+func (r Request) discarded() string {
+	if len(r.Discarded) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\nProposals the person discarded lately; do not propose the same kind of thing again unless a message clearly asks the person for it:\n")
+	for _, d := range r.Discarded {
+		var why []string
+		if label, ok := reasons[d.Reason]; ok {
+			why = append(why, label)
+		}
+		if d.Note != "" {
+			why = append(why, "the person said: "+d.Note)
+		}
+		line := strconv.Quote(d.Title)
+		if len(why) > 0 {
+			line += " (" + strings.Join(why, "; ") + ")"
+		}
+		fmt.Fprintf(&b, "- %s\n", fence.Replace(line))
+	}
+	return b.String()
 }

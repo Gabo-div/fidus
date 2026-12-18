@@ -241,6 +241,14 @@ func taskFailed(c *gin.Context, err error) {
 		fail(c, http.StatusConflict, "only proposals can be accepted or discarded")
 	case errors.Is(err, tasks.ErrNotLikelyDone):
 		fail(c, http.StatusConflict, "only tasks marked as probably done can be reopened")
+	case errors.Is(err, tasks.ErrRepeatNeedsDue):
+		fail(c, http.StatusUnprocessableEntity, "a repeating task needs a date")
+	case errors.Is(err, tasks.ErrCannotSnooze):
+		fail(c, http.StatusConflict, "only proposals and open tasks can be snoozed")
+	case errors.Is(err, tasks.ErrSnoozeInPast):
+		fail(c, http.StatusUnprocessableEntity, "until must be in the future")
+	case errors.Is(err, tasks.ErrBadRepeat):
+		fail(c, http.StatusUnprocessableEntity, "repeat must be daily, weekly, monthly or yearly")
 	case errors.Is(err, tasks.ErrNoProposedDue):
 		fail(c, http.StatusConflict, "no new date was proposed for this task")
 	default:
@@ -269,10 +277,10 @@ func (h *handlers) createTask(c *gin.Context) {
 		return
 	}
 	t, err := h.d.Tasks.Create(c.Request.Context(), tasks.New{
-		Title: req.Title, Notes: req.Notes, Status: req.Status, Area: req.Area, Priority: req.Priority, Due: req.Due,
+		Title: req.Title, Notes: req.Notes, Status: req.Status, Area: req.Area, Priority: req.Priority, Due: req.Due, Repeat: req.Repeat,
 	})
 	if err != nil {
-		internal(c, err)
+		taskFailed(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, t)
@@ -296,7 +304,32 @@ func (h *handlers) updateTask(c *gin.Context) {
 		}
 		p.Priority = &priority
 	}
+	if req.Repeat != nil {
+		repeat := tasks.Repeat(*req.Repeat)
+		if repeat == "none" {
+			repeat = tasks.RepeatNone
+		}
+		p.Repeat = &repeat
+	}
 	t, err := h.d.Tasks.Update(c.Request.Context(), id, p)
+	if err != nil {
+		taskFailed(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, t)
+}
+
+func (h *handlers) snoozeTask(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var req SnoozeTaskRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		bindFailed(c, err)
+		return
+	}
+	t, err := h.d.Tasks.Snooze(c.Request.Context(), id, req.Until)
 	if err != nil {
 		taskFailed(c, err)
 		return
@@ -456,6 +489,78 @@ func (h *handlers) discardTask(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+func (h *handlers) explainDiscard(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var req ExplainDiscardRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		bindFailed(c, err)
+		return
+	}
+	if err := h.d.Tasks.Explain(c.Request.Context(), id, req.Reason, req.Note); err != nil {
+		if errors.Is(err, tasks.ErrNotFound) {
+			fail(c, http.StatusNotFound, "no recent discard of this task")
+			return
+		}
+		internal(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *handlers) listDiscards(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	list, err := h.d.Tasks.Discards(c.Request.Context(), id, tasks.MaxDiscards)
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, DiscardList{Discards: list})
+}
+
+func (h *handlers) forgetDiscard(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	if err := h.d.Tasks.Forget(c.Request.Context(), id); err != nil {
+		if errors.Is(err, tasks.ErrNotFound) {
+			fail(c, http.StatusNotFound, "discard not found")
+			return
+		}
+		internal(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *handlers) reviewSettings(c *gin.Context) {
+	at, err := h.d.Tasks.AutoAccept(c.Request.Context())
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, ReviewSettings{AutoAccept: at})
+}
+
+func (h *handlers) setReviewSettings(c *gin.Context) {
+	var req ReviewSettings
+	if err := c.ShouldBindJSON(&req); err != nil {
+		bindFailed(c, err)
+		return
+	}
+	if err := h.d.Tasks.SetAutoAccept(c.Request.Context(), req.AutoAccept); err != nil {
+		internal(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, req)
 }
 
 func (h *handlers) listActivity(c *gin.Context) {

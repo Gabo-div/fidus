@@ -6,6 +6,10 @@
 export const KindTaskProposed = 'task_proposed'
 export const KindTaskCreated = 'task_created'
 export const KindTaskAccepted = 'task_accepted'
+/**
+ * KindTaskAutoAccepted follows the proposal of a task the agent was sure enough of to skip review.
+ */
+export const KindTaskAutoAccepted = 'task_auto_accepted'
 export const KindTaskDiscarded = 'task_discarded'
 export const KindTaskMoved = 'task_moved'
 export const KindTaskUpdated = 'task_updated'
@@ -15,6 +19,7 @@ export type Kind =
   | typeof KindTaskProposed
   | typeof KindTaskCreated
   | typeof KindTaskAccepted
+  | typeof KindTaskAutoAccepted
   | typeof KindTaskDiscarded
   | typeof KindTaskMoved
   | typeof KindTaskUpdated

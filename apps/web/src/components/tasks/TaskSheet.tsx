@@ -1,7 +1,19 @@
-import { ArrowUpRight, CalendarClock, Check, ChevronRight, FileText, Trash2, Undo2 } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, Check, ChevronRight, Copy, FileText, Moon, Trash2, Undo2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import type { Context, Source } from '@/api/client'
-import { useAcceptTask, useDeleteTask, useDiscardTask, useMoveTask, useReopenTask, useSettleDue, useTaskDetail, useUpdateTask } from '@/api/queries'
+import {
+  useAcceptTask,
+  useDeleteTask,
+  useDiscardTask,
+  useMoveTask,
+  useReopenTask,
+  useSettleDue,
+  useSnoozeTask,
+  useTaskDetail,
+  useUpdateTask,
+} from '@/api/queries'
+import { isSnoozed } from '@/lib/snooze'
+import { SnoozeMenu } from './SnoozeMenu'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
 import { LogoMark } from '@/components/brand/Logo'
 import { Button } from '@/components/ui/Button'
@@ -84,7 +96,19 @@ function ContextCard({ item, source }: { item: Context; source?: Source }) {
   )
 }
 
-export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources: Source[]; areas: string[]; onClose: () => void }) {
+export function TaskSheet({
+  id,
+  sources,
+  areas,
+  onClose,
+  onDismissed,
+}: {
+  id: number
+  sources: Source[]
+  areas: string[]
+  onClose: () => void
+  onDismissed?: (id: number) => void
+}) {
   const detail = useTaskDetail(id)
   const update = useUpdateTask()
   const accept = useAcceptTask()
@@ -93,6 +117,7 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
   const move = useMoveTask()
   const settleDue = useSettleDue()
   const reopen = useReopenTask()
+  const snooze = useSnoozeTask()
   const toast = useToast()
   const [edited, setValues] = useState<TaskValues | null>(null)
   const task = detail.data?.task
@@ -106,6 +131,7 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
           area: task.area,
           priority: task.priority as TaskValues['priority'],
           due: toLocalInput(task.due),
+          repeat: task.repeat ?? '',
         }
       : null)
 
@@ -125,6 +151,7 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
           area: values.area.trim(),
           priority: values.priority || 'none',
           ...(due ? { due } : { clear_due: true }),
+          repeat: (due && values.repeat) || 'none',
         },
       },
       {
@@ -133,6 +160,22 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
             move.mutate({ id: task.id, body: { status: values.status }, position: Number.MIN_SAFE_INTEGER }, { onError: failed })
           }
           toast.show('Changes saved')
+          onClose()
+        },
+        onError: failed,
+      },
+    )
+  }
+
+  const sleeping = !!task && isSnoozed(task, new Date(detail.dataUpdatedAt))
+  const snoozable = !!task && task.status !== 'done' && task.status !== 'likely_done' && !sleeping
+  function snoozeUntil(until: Date | null) {
+    if (!task) return
+    snooze.mutate(
+      { id: task.id, until: until && until.toISOString() },
+      {
+        onSuccess: () => {
+          toast.show(until ? `Snoozed until ${dueLabel(until.toISOString())}` : 'Back on the board')
           onClose()
         },
         onError: failed,
@@ -149,12 +192,30 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
       title={task?.title ?? 'Task'}
       header={
         task && (
-          <span
-            className="inline-flex items-center gap-1.5 self-start rounded-[7px] px-2.5 py-1 text-[13px] font-medium"
-            style={{ background: style.label, color: style.labelInk }}
-          >
-            <StatusIcon status={task.status} color={style.accent} size={12} />
-            {STATUS_LABELS[task.status]}
+          <span className="flex items-center gap-2 self-start">
+            <span
+              className="inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 text-[13px] font-medium"
+              style={{ background: style.label, color: style.labelInk }}
+            >
+              <StatusIcon status={task.status} color={style.accent} size={12} />
+              {STATUS_LABELS[task.status]}
+            </span>
+            <button
+              type="button"
+              aria-label={`Copy task id ${task.id}`}
+              title="Copy id"
+              onClick={() =>
+                navigator.clipboard.writeText(String(task.id)).then(
+                  () => toast.show('Task id copied'),
+                  () => toast.show('Could not copy the id.', { tone: 'error' }),
+                )
+              }
+              className="inline-flex items-center gap-1 rounded-[7px] bg-hover px-2 py-1 font-mono text-[12.5px] text-ink-3 tabular-nums hover:text-ink"
+            >
+              #{task.id}
+              <Copy aria-hidden className="size-3" />
+            </button>
+            {snoozable && <SnoozeMenu id="task-snooze" onSnooze={snoozeUntil} />}
           </span>
         )
       }
@@ -200,6 +261,17 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
       )}
       {task && values && (
         <>
+          {sleeping && task.snoozed_until && (
+            <div className="flex items-center gap-3 rounded-2xl border border-line-2 bg-surface p-4">
+              <span className="flex flex-1 items-center gap-2 text-[13px] font-medium text-ink-3">
+                <Moon aria-hidden className="size-3.5" />
+                Snoozed until {dueLabel(task.snoozed_until)}
+              </span>
+              <Button size="sm" onClick={() => snoozeUntil(null)}>
+                Wake now
+              </Button>
+            </div>
+          )}
           {task.status === 'review' && (
             <div className="flex flex-col gap-3 rounded-2xl border border-[#3A2526] bg-[#221919] p-4">
               <span className="flex items-center gap-2 text-[13px] font-medium text-[#FFB3AE]">
@@ -227,7 +299,8 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
                   onClick={() =>
                     discard.mutate(task.id, {
                       onSuccess: () => {
-                        toast.show('Suggestion dismissed')
+                        if (onDismissed) onDismissed(task.id)
+                        else toast.show('Suggestion dismissed')
                         onClose()
                       },
                       onError: failed,
@@ -237,6 +310,32 @@ export function TaskSheet({ id, sources, areas, onClose }: { id: number; sources
                   Dismiss
                 </Button>
               </div>
+            </div>
+          )}
+
+          {task.auto_accepted && task.status === 'todo' && (
+            <div className="flex items-center gap-3 rounded-2xl border border-line-2 bg-surface p-4">
+              <span className="flex flex-1 items-center gap-2 text-[13px] font-medium text-ink-3">
+                <LogoMark size={14} ink="#B8B8B8" tile="#1C1C1C" />
+                Added automatically{source ? ` from ${source.name}` : ''}
+                {task.confidence != null && ` · ${task.confidence}% sure`}
+              </span>
+              <Button
+                size="sm"
+                className="bg-[#3A2A2A] text-[#E8D2D0] hover:bg-[#463232]"
+                onClick={() =>
+                  discard.mutate(task.id, {
+                    onSuccess: () => {
+                      if (onDismissed) onDismissed(task.id)
+                      else toast.show('Suggestion dismissed')
+                      onClose()
+                    },
+                    onError: failed,
+                  })
+                }
+              >
+                Dismiss
+              </Button>
             </div>
           )}
 

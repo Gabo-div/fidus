@@ -33,6 +33,7 @@ func summary(now time.Time, loc *time.Location, baseURL string, list []tasks.Tas
 	var review, likely, overdue, today, week, waiting []tasks.Task
 	for _, t := range list {
 		switch {
+		case t.Snoozed(now):
 		case t.Status == tasks.StatusReview:
 			review = append(review, t)
 		case t.Status == tasks.StatusLikelyDone:

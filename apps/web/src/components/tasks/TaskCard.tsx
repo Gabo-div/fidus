@@ -1,5 +1,5 @@
 import { useSortable } from '@dnd-kit/react/sortable'
-import { CalendarClock, CalendarDays, Check, Undo2 } from 'lucide-react'
+import { CalendarClock, CalendarDays, Check, Moon, Repeat, Undo2 } from 'lucide-react'
 import { memo, type Ref } from 'react'
 import type { Source, Task } from '@/api/client'
 import { BrandIcon } from '@/components/brand/Brand'
@@ -7,6 +7,8 @@ import { PriorityIcon } from '@/components/ui/Icons'
 import { AreaTag } from '@/components/ui/Tag'
 import { STATUS_STYLE, type Status } from '@/lib/board'
 import { dueLabel } from '@/lib/dates'
+import { REPEAT_LABEL } from '@/lib/repeat'
+import { isSnoozed } from '@/lib/snooze'
 import { cn } from '@/lib/utils'
 
 type Props = {
@@ -66,22 +68,43 @@ function CardBody({ task, status, source, now, onOpen, onAccept, onDiscard, onCl
       {source && status === 'review' && (
         <span className="flex items-center gap-1.5 text-xs" style={{ color: style.muted }}>
           <BrandIcon brand={source.kind} size={13} />
-          {source.name} · suggestion
+          {source.name} · suggestion{task.confidence != null && ` · ${task.confidence}% sure`}
+        </span>
+      )}
+      {task.auto_accepted && status === 'todo' && (
+        <span className="flex items-center gap-1.5 text-xs" style={{ color: style.muted }}>
+          {source && <BrandIcon brand={source.kind} size={13} />}
+          <span className="flex-1">Added automatically{task.confidence != null && ` · ${task.confidence}% sure`}</span>
+          <button type="button" onClick={() => onDiscard(task.id)} className="rounded-md px-1.5 py-0.5 hover:bg-white/10 hover:text-ink">
+            Dismiss <span className="sr-only">“{task.title}”</span>
+          </button>
         </span>
       )}
       <button type="button" data-open className={cn('cursor-pointer pr-4 text-left text-sm leading-5 font-medium outline-none', done && 'text-[#C9D6CD]')}>
         {task.title}
       </button>
-      {(task.area || task.priority) && (
-        <div className="flex flex-wrap items-center gap-2">
-          <AreaTag area={task.area} />
-          <PriorityIcon priority={task.priority} />
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <AreaTag area={task.area} />
+        <PriorityIcon priority={task.priority} />
+        <span className="ml-auto font-mono text-[11px] tabular-nums" style={{ color: style.muted }}>
+          #{task.id}
+        </span>
+      </div>
       {task.due && !done && (
         <span className={cn('flex items-center gap-1.5 text-xs', dueTone(task.due, now) ? 'text-accent-ink' : 'text-[#B8B8B8]')}>
           <CalendarDays aria-hidden className="size-3" />
           {dueLabel(task.due, now)}
+          {task.repeat && (
+            <span role="img" aria-label={`Repeats ${REPEAT_LABEL[task.repeat].toLowerCase()}`} title={REPEAT_LABEL[task.repeat]}>
+              <Repeat aria-hidden className="size-3" />
+            </span>
+          )}
+        </span>
+      )}
+      {task.snoozed_until && isSnoozed(task, now) && (
+        <span className="flex items-center gap-1.5 text-xs text-[#B8B8B8]">
+          <Moon aria-hidden className="size-3" />
+          Until {dueLabel(task.snoozed_until, now)}
         </span>
       )}
       {task.proposed_due && !done && (

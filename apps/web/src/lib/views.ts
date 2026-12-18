@@ -1,6 +1,7 @@
 import type { Task } from '@/api/types/tasks'
+import { isSnoozed } from './snooze'
 
-export type View = 'board' | 'today' | 'week' | 'overdue' | 'waiting' | 'area'
+export type View = 'board' | 'today' | 'week' | 'overdue' | 'waiting' | 'area' | 'snoozed'
 
 export type TaskFilter = {
   view: View
@@ -31,7 +32,7 @@ export function isOverdue(task: Task, now: Date) {
 }
 
 export function overdueCount(tasks: Task[], now: Date) {
-  return tasks.filter((t) => isOverdue(t, now)).length
+  return tasks.filter((t) => isOverdue(t, now) && !isSnoozed(t, now)).length
 }
 
 export function filterTasks(tasks: Task[], filter: TaskFilter, now: Date): Task[] {
@@ -39,6 +40,7 @@ export function filterTasks(tasks: Task[], filter: TaskFilter, now: Date): Task[
   const query = filter.query?.trim() ? normalize(filter.query.trim()) : ''
   const areas = filter.areas ? new Set(filter.areas) : null
   return tasks.filter((t) => {
+    if (isSnoozed(t, now) !== (filter.view === 'snoozed')) return false
     if (areas && !areas.has(t.area)) return false
     if (query && !normalize(`${t.title} ${t.notes}`).includes(query)) return false
     switch (filter.view) {

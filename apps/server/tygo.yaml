@@ -3,7 +3,7 @@ type_mappings:
 packages:
   - path: "github.com/Gabo-div/n8n-assistant/server/internal/tasks"
     output_path: "../web/src/api/types/tasks.ts"
-    exclude_files: ["tasks.go", "tasks_test.go", "proposals_test.go"]
+    exclude_files: ["tasks.go", "tasks_test.go", "proposals_test.go", "discards.go", "discards_test.go", "repeat.go", "repeat_test.go"]
     enum_style: "union"
   - path: "github.com/Gabo-div/n8n-assistant/server/internal/memory"
     output_path: "../web/src/api/types/memory.ts"
@@ -42,6 +42,9 @@ packages:
     type_mappings:
       tasks.Task: "tasks.Task"
       tasks.Status: "tasks.Status"
+      tasks.Reason: "tasks.Reason"
+      tasks.Repeat: "tasks.Repeat"
+      tasks.Discarded: "tasks.Discarded"
       memory.Fact: "memory.Fact"
       providers.Provider: "providers.Provider"
       providers.Kind: "providers.Kind"

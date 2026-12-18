@@ -42,6 +42,8 @@ type CreateTaskRequest struct {
 	Area     string       `json:"area,omitempty" binding:"max=100"`
 	Priority string       `json:"priority,omitempty" binding:"omitempty,oneof=low medium high"`
 	Due      *time.Time   `json:"due,omitempty"`
+	// Repeat needs a date.
+	Repeat tasks.Repeat `json:"repeat,omitempty" binding:"omitempty,oneof=daily weekly monthly yearly"`
 }
 
 type UpdateTaskRequest struct {
@@ -51,6 +53,13 @@ type UpdateTaskRequest struct {
 	Priority *string    `json:"priority,omitempty" binding:"omitempty,oneof=none low medium high"`
 	Due      *time.Time `json:"due,omitempty"`
 	ClearDue bool       `json:"clear_due,omitempty"`
+	// Repeat "none" stops it; a repeating task needs a date.
+	Repeat *string `json:"repeat,omitempty" binding:"omitempty,oneof=none daily weekly monthly yearly" tstype:"tasks.Repeat | 'none'"`
+}
+
+// SnoozeTaskRequest hides a task until a time in the future; null wakes it now.
+type SnoozeTaskRequest struct {
+	Until *time.Time `json:"until" tstype:"string | null"`
 }
 
 type MoveTaskRequest struct {
@@ -307,4 +316,19 @@ type ConversationDetail struct {
 // SendChatResponse holds the messages one turn added: the owner's, what the agent read, and its answer.
 type SendChatResponse struct {
 	Messages []chat.Message `json:"messages"`
+}
+
+type ExplainDiscardRequest struct {
+	Reason tasks.Reason `json:"reason" binding:"omitempty,oneof=not_mine noise done duplicate"`
+	Note   string       `json:"note" binding:"max=300"`
+}
+
+type DiscardList struct {
+	Discards []tasks.Discarded `json:"discards"`
+}
+
+// ReviewSettings is when an agent's task skips review: at or above AutoAccept, from 50 to 100; null keeps every task
+// for review.
+type ReviewSettings struct {
+	AutoAccept *int `json:"auto_accept" binding:"omitempty,min=50,max=100" tstype:"number | null"`
 }

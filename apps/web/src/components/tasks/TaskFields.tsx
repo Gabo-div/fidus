@@ -6,8 +6,12 @@ import { Field } from '@/components/ui/Field'
 import { AreaSelect } from '@/components/ui/AreaSelect'
 import { Input, Textarea } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
+import type { Repeat } from '@/api/types/tasks'
+import { REPEAT_LABEL } from '@/lib/repeat'
 
-export type TaskValues = { title: string; notes: string; status: Status; area: string; priority: '' | 'low' | 'medium' | 'high'; due: string }
+export type TaskValues = { title: string; notes: string; status: Status; area: string; priority: '' | 'low' | 'medium' | 'high'; due: string; repeat: Repeat }
+
+const REPEATS = [{ value: 'none', label: "Doesn't repeat" }, ...Object.entries(REPEAT_LABEL).map(([value, label]) => ({ value, label }))]
 
 const PRIORITIES = [
   { value: 'none', label: 'No priority' },
@@ -67,7 +71,22 @@ export function TaskFields({ values, onChange, areas, statuses = STATUSES, autoF
           <AreaSelect id={`${id}-area`} label="Area" value={values.area} areas={areas} onChange={(v) => set('area', v)} />
         </Field>
         <Field id={`${id}-due`} label="Due">
-          <Input id={`${id}-due`} type="datetime-local" value={values.due} onChange={(e) => set('due', e.target.value)} />
+          <Input
+            id={`${id}-due`}
+            type="datetime-local"
+            value={values.due}
+            onChange={(e) => onChange({ ...values, due: e.target.value, repeat: e.target.value ? values.repeat : '' })}
+          />
+        </Field>
+        <Field id={`${id}-repeat`} label="Repeat" hint={values.due ? undefined : 'Set a date first'}>
+          <Select
+            id={`${id}-repeat`}
+            label="Repeat"
+            value={values.repeat || 'none'}
+            disabled={!values.due}
+            onChange={(v) => set('repeat', (v === 'none' ? '' : v) as Repeat)}
+            options={REPEATS}
+          />
         </Field>
       </div>
       <Field id={`${id}-notes`} label="Notes">

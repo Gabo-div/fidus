@@ -22,6 +22,8 @@ export const keys = {
   conversations: ['conversations'] as const,
   conversation: (id: number) => ['conversation', id] as const,
   conversationContext: (id: number) => ['conversation-context', id] as const,
+  discards: (agent: number) => ['discards', agent] as const,
+  reviewSettings: ['review-settings'] as const,
 }
 
 export function useMe() {
@@ -142,6 +144,18 @@ export function useDiscardTask() {
   return useMutation({
     mutationFn: (id: number) => api.discardTask(id),
     ...optimistic<number, Task[]>(keys.tasks, (old, id) => old.filter((t) => t.id !== id), sideEffects)(client),
+  })
+}
+
+export function useSnoozeTask() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, until }: { id: number; until: string | null }) => api.snoozeTask(id, until),
+    ...optimistic<{ id: number; until: string | null }, Task[]>(
+      keys.tasks,
+      (old, v) => old.map((t) => (t.id === v.id ? { ...t, snoozed_until: v.until ?? undefined } : t)),
+      sideEffects,
+    )(client),
   })
 }
 
@@ -517,5 +531,35 @@ export function useSettleChatAction() {
         (old) => old && { ...old, messages: old.messages.map((m) => ({ ...m, actions: m.actions?.map((a) => (a.id === done.id ? done : a)) })) },
       ),
     onSettled: (_d, _e, v) => refresh(client, keys.tasks, keys.facts, keys.conversationContext(v.id), ...sideEffects)(),
+  })
+}
+
+// useExplainDiscard tells the agent why the owner discarded a proposal, which it keeps in mind from the next read.
+export function useExplainDiscard() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: T.ExplainDiscardRequest }) => api.explainDiscard(id, body),
+    onSettled: () => client.invalidateQueries({ queryKey: ['discards'] }),
+  })
+}
+
+export function useDiscards(agent: number) {
+  return useQuery({ queryKey: keys.discards(agent), queryFn: ({ signal }) => api.listDiscards(agent, signal).then((r) => r.discards) })
+}
+
+export function useForgetDiscard(agent: number) {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: (id: number) => api.forgetDiscard(id), onSettled: refresh(client, keys.discards(agent)) })
+}
+
+export function useReviewSettings() {
+  return useQuery({ queryKey: keys.reviewSettings, queryFn: ({ signal }) => api.reviewSettings(signal) })
+}
+
+export function useSetReviewSettings() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (body: T.ReviewSettings) => api.setReviewSettings(body),
+    onSuccess: (saved) => client.setQueryData(keys.reviewSettings, saved),
   })
 }

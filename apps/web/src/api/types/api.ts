@@ -35,6 +35,10 @@ export interface CreateTaskRequest {
   area?: string
   priority?: string
   due?: string
+  /**
+   * Repeat needs a date.
+   */
+  repeat?: tasks.Repeat
 }
 export interface UpdateTaskRequest {
   title?: string
@@ -43,6 +47,16 @@ export interface UpdateTaskRequest {
   priority?: string
   due?: string
   clear_due?: boolean
+  /**
+   * Repeat "none" stops it; a repeating task needs a date.
+   */
+  repeat?: tasks.Repeat | 'none'
+}
+/**
+ * SnoozeTaskRequest hides a task until a time in the future; null wakes it now.
+ */
+export interface SnoozeTaskRequest {
+  until?: string | null
 }
 export interface MoveTaskRequest {
   status: tasks.Status
@@ -288,4 +302,18 @@ export interface ConversationDetail {
  */
 export interface SendChatResponse {
   messages: chat.Message[]
+}
+export interface ExplainDiscardRequest {
+  reason: tasks.Reason
+  note: string
+}
+export interface DiscardList {
+  discards: tasks.Discarded[]
+}
+/**
+ * ReviewSettings is when an agent's task skips review: at or above AutoAccept, from 50 to 100; null keeps every task
+ * for review.
+ */
+export interface ReviewSettings {
+  auto_accept?: number | null
 }

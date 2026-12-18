@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
+
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
@@ -133,7 +135,7 @@ func (s *Service) reminders(ctx context.Context, to []target) {
 	}
 	now := s.now()
 	for _, t := range list {
-		if t.Due == nil || t.Status == tasks.StatusDone || t.Status == tasks.StatusReview || t.Status == tasks.StatusLikelyDone || !t.Due.After(now) || t.Due.Sub(now) > remindBefore {
+		if t.Due == nil || t.Snoozed(now) || t.Status == tasks.StatusDone || t.Status == tasks.StatusReview || t.Status == tasks.StatusLikelyDone || !t.Due.After(now) || t.Due.Sub(now) > remindBefore {
 			continue
 		}
 		s.once(ctx, to, "remind", fmt.Sprintf("%d:%d", t.ID, t.Due.Unix()),
@@ -175,6 +177,11 @@ func (s *Service) proposals(ctx context.Context, to []target) {
 			if t, err := s.tasks.Get(ctx, it.task); err == nil && t.Status == tasks.StatusLikelyDone {
 				text = "✅ Probably done:\n<b>" + html.EscapeString(t.Title) + "</b>\n" + html.EscapeString(it.detail)
 				rows = [][]button{{taskButton("Done", "l:d", t), taskButton("Not yet", "l:r", t)}}
+			}
+		case it.kind == string(activity.KindTaskAutoAccepted):
+			if t, err := s.tasks.Get(ctx, it.task); err == nil && t.AutoAccepted && t.Status == tasks.StatusTodo {
+				text = "➕ Added to To do (" + html.EscapeString(it.detail) + "):\n<b>" + html.EscapeString(t.Title) + "</b>"
+				rows = [][]button{{taskButton("Discard", "t:d", t)}}
 			}
 		case it.task != 0:
 			if t, err := s.tasks.Get(ctx, it.task); err == nil && t.Status == tasks.StatusReview {
@@ -218,7 +225,7 @@ type pendingItem struct {
 func (s *Service) pending(ctx context.Context, mark int64) ([]pendingItem, error) {
 	rows, err := s.store.db.QueryContext(ctx, `
 		SELECT id, kind, detail, COALESCE(task_id, 0), COALESCE(fact_id, 0) FROM activity
-		WHERE id > ? AND (kind IN ('task_proposed', 'fact_proposed')
+		WHERE id > ? AND (kind IN ('task_proposed', 'task_auto_accepted', 'fact_proposed')
 			OR (kind = 'task_updated' AND task_id IN (SELECT id FROM tasks WHERE status = 'likely_done')))
 		ORDER BY id LIMIT ?`, mark, maxPerNotify+1)
 	if err != nil {

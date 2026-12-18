@@ -137,6 +137,12 @@ function activityText(e: ActivityEntry): React.ReactNode {
       return <>You created {s}</>
     case 'task_accepted':
       return <>You accepted {s}</>
+    case 'task_auto_accepted':
+      return (
+        <>
+          put {s} in To do{e.detail && `, ${e.detail}`}
+        </>
+      )
     case 'task_discarded':
       return <>You dismissed {s}</>
     case 'fact_confirmed':
@@ -153,7 +159,7 @@ function activityText(e: ActivityEntry): React.ReactNode {
 }
 
 function ActivityRow({ entry, source }: { entry: ActivityEntry; source?: Source }) {
-  const fromSource = entry.kind.endsWith('proposed') || entry.kind === 'task_updated'
+  const fromSource = entry.kind.endsWith('proposed') || entry.kind === 'task_updated' || entry.kind === 'task_auto_accepted'
   return (
     <li className="flex items-center gap-3 border-b border-[#242424] py-2.5 last:border-0">
       <span className="flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-hover">

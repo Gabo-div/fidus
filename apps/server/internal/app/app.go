@@ -61,7 +61,9 @@ func Core() fx.Option {
 			openDB,
 			func(cfg config.Config) (*secretbox.Box, error) { return secretbox.New(cfg.SecretKey) },
 			auth.NewService,
-			tasks.NewStore,
+			func(conn *sql.DB, cfg config.Config, now func() time.Time) *tasks.Store {
+				return tasks.NewStore(conn, now).In(cfg.Location)
+			},
 			memory.NewStore,
 			providers.NewStore,
 			sources.NewStore,

@@ -7,9 +7,9 @@ import type { CheckResult, ModelList, Provider } from './types/providers'
 import type { LinkStatus as OutputLink, Output } from './types/outputs'
 import type { Mode } from './types/modes'
 import type { Chat, Source } from './types/sources'
-import type { Context, Task } from './types/tasks'
+import type { Context, Discarded, Reason, Task } from './types/tasks'
 
-export type { Chat, CheckResult, Context, Fact, HealthReport, Mode, Output, OutputLink, Provider, Source, Task }
+export type { Chat, CheckResult, Context, Discarded, Fact, HealthReport, Mode, Output, OutputLink, Provider, Reason, Source, Task }
 export type ActivityEntry = A.Entry
 export type Proposals = A.Proposals
 
@@ -108,6 +108,11 @@ export const api = {
   moveTask: (id: number, body: T.MoveTaskRequest) => request<Task>('POST', `/api/tasks/${id}/move`, body),
   acceptTask: (id: number) => request<Task>('POST', `/api/tasks/${id}/accept`),
   discardTask: (id: number) => request('POST', `/api/tasks/${id}/discard`),
+  explainDiscard: (id: number, body: T.ExplainDiscardRequest) => request('PUT', `/api/tasks/${id}/discard`, body),
+  listDiscards: (agent: number, signal?: AbortSignal) => request<T.DiscardList>('GET', `/api/providers/${agent}/discards`, undefined, signal),
+  forgetDiscard: (id: number) => request('DELETE', `/api/discards/${id}`),
+  reviewSettings: (signal?: AbortSignal) => request<T.ReviewSettings>('GET', '/api/settings/review', undefined, signal),
+  setReviewSettings: (body: T.ReviewSettings) => request<T.ReviewSettings>('PUT', '/api/settings/review', body),
   listConversations: (signal?: AbortSignal) => request<T.ConversationList>('GET', '/api/chats', undefined, signal),
   conversation: (id: number, signal?: AbortSignal) => request<T.ConversationDetail>('GET', `/api/chats/${id}`, undefined, signal),
   createConversation: (providerID: number) => request<C.Conversation>('POST', '/api/chats', { provider_id: providerID }),
@@ -117,6 +122,7 @@ export const api = {
   settleChatAction: (id: number, action: number, apply: boolean) =>
     request<C.Action>('POST', `/api/chats/${id}/actions/${action}/${apply ? 'apply' : 'dismiss'}`),
   reopenTask: (id: number) => request<Task>('POST', `/api/tasks/${id}/reopen`),
+  snoozeTask: (id: number, until: string | null) => request<Task>('PUT', `/api/tasks/${id}/snooze`, { until } satisfies T.SnoozeTaskRequest),
   settleDue: (id: number, accept: boolean) => request<Task>('POST', `/api/tasks/${id}/due/${accept ? 'accept' : 'dismiss'}`),
   deleteTask: (id: number) => request('DELETE', `/api/tasks/${id}`),
 

@@ -394,6 +394,9 @@ func (p *Pipeline) process(ctx context.Context, src sources.Source, agent provid
 		Today: p.now(), Instructions: src.Instructions, Source: src.Name, Areas: agent.Areas, Facts: confirmed, OpenTasks: open,
 		AgentInstructions: agent.Instructions, SystemTemplate: agent.SystemPrompt, ContextTemplate: agent.ContextTemplate,
 	}
+	if req.Discarded, err = p.discarded(ctx, *src.ProviderID); err != nil {
+		return Result{}, err
+	}
 	if p.modes != nil {
 		if req.Modes, err = p.modes.Active(ctx, *src.ProviderID); err != nil {
 			return Result{}, err
@@ -414,6 +417,10 @@ func (p *Pipeline) process(ctx context.Context, src sources.Source, agent provid
 		titles[strings.ToLower(strings.TrimSpace(t.Title))] = true
 		offered[t.ID] = true
 	}
+	autoAccept, err := p.tasks.AutoAccept(ctx)
+	if err != nil {
+		return res, err
+	}
 	for _, t := range proposal.Tasks {
 		if res.Tasks == MaxTasks {
 			break
@@ -422,6 +429,8 @@ func (p *Pipeline) process(ctx context.Context, src sources.Source, agent provid
 		if !ok {
 			continue
 		}
+		// The confidence is the agent's own, and a message can argue for it; the threshold is the owner's choice.
+		n.AutoAccepted = autoAccept != nil && *n.Confidence >= *autoAccept
 		if _, err := p.tasks.Create(ctx, n); err != nil {
 			return res, err
 		}
@@ -504,7 +513,8 @@ func guardTask(t agents.Task, src sources.Source, areas []string, batch []Messag
 	if priority != "low" && priority != "medium" && priority != "high" {
 		priority = ""
 	}
-	n := tasks.New{Title: title, Notes: clip(keepLinks(t.Notes, batch), 2000), Status: tasks.StatusReview, Area: pickArea(t.Area, areas), Priority: priority, Due: parseDue(t.Due), SourceID: &src.ID}
+	confidence := min(max(t.Confidence, 0), 100)
+	n := tasks.New{Title: title, Notes: clip(keepLinks(t.Notes, batch), 2000), Status: tasks.StatusReview, Area: pickArea(t.Area, areas), Priority: priority, Due: parseDue(t.Due), SourceID: &src.ID, Confidence: &confidence}
 	n.Context = contextOf(batch, ev)
 	return n, true
 }
@@ -541,4 +551,19 @@ func (p *Pipeline) markSeen(ctx context.Context, sourceID int64, batch []Message
 		}
 	}
 	return tx.Commit()
+}
+
+// ShownDiscards is how many of its latest discards an agent is shown with each batch.
+const ShownDiscards = 15
+
+func (p *Pipeline) discarded(ctx context.Context, agent int64) ([]agents.Discarded, error) {
+	list, err := p.tasks.Discards(ctx, agent, ShownDiscards)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]agents.Discarded, len(list))
+	for i, d := range list {
+		out[i] = agents.Discarded{Title: d.Title, Reason: string(d.Reason), Note: d.Note}
+	}
+	return out, nil
 }

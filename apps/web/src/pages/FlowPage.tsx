@@ -1,12 +1,13 @@
 import { BookMarked, Maximize, Minus, Plus, ShieldCheck, SquareKanban, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { Link } from 'react-router'
-import { useProviders, useSources, useStats, useUpdateSource } from '@/api/queries'
+import { useProviders, useReviewSettings, useSetReviewSettings, useSources, useStats, useUpdateSource } from '@/api/queries'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
 import { LogoMark } from '@/components/brand/Logo'
 import { Button } from '@/components/ui/Button'
 import { Empty, Skeleton } from '@/components/ui/Empty'
 import { Select } from '@/components/ui/Select'
+import { Switch } from '@/components/ui/Switch'
 import { useToast } from '@/components/ui/toast-context'
 import { agentBrand } from '@/lib/agents'
 import { timeAgo } from '@/lib/dates'
@@ -74,7 +75,7 @@ function NodeBody({ node }: { node: FlowNode }) {
           </span>
           <span className="flex flex-col text-left">
             <b className="font-semibold">Review</b>
-            <span className="text-xs text-muted">Nothing changes without you</span>
+            <ReviewRule />
           </span>
         </>
       )
@@ -134,7 +135,7 @@ function Graph({ graph, selected, onSelect, zoom }: { graph: FlowGraph; selected
           })}
         </svg>
         {graph.nodes.map((n) => {
-          const clickable = n.kind === 'source' || n.kind === 'agent'
+          const clickable = n.kind === 'source' || n.kind === 'agent' || n.kind === 'review'
           const Tag = clickable ? 'button' : 'div'
           return (
             <Tag
@@ -159,6 +160,104 @@ function Graph({ graph, selected, onSelect, zoom }: { graph: FlowGraph; selected
         })}
       </div>
     </div>
+  )
+}
+
+function ReviewRule() {
+  const settings = useReviewSettings()
+  const at = settings.data?.auto_accept
+  return <span className="text-xs text-muted">{at ? `To do from ${at}% sure` : 'Nothing changes without you'}</span>
+}
+
+const DEFAULT_THRESHOLD = 85
+
+function ReviewPanel({ onClose }: { onClose: () => void }) {
+  const settings = useReviewSettings()
+  const save = useSetReviewSettings()
+  const toast = useToast()
+  const [draft, setDraft] = useState<{ on: boolean; at: number } | null>(null)
+  const saved = settings.data?.auto_accept ?? null
+  const value = draft ?? { on: saved !== null, at: saved ?? DEFAULT_THRESHOLD }
+  const changed = value.on !== (saved !== null) || (value.on && value.at !== saved)
+
+  return (
+    <aside
+      aria-label="Review"
+      className="absolute top-20 right-4 bottom-4 z-10 flex w-[360px] max-w-[calc(100%-32px)] flex-col overflow-hidden rounded-[22px] border border-[#2A2A2A] bg-[#1A1A1A]/95 shadow-[0_30px_80px_rgba(0,0,0,0.6)] backdrop-blur animate-[slide_160ms_ease-out]"
+    >
+      <div className="flex items-start gap-3 border-b border-[#262626] px-[18px] pt-[18px] pb-4">
+        <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-accent text-white">
+          <ShieldCheck aria-hidden className="size-5" />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-xs text-muted">Step</span>
+          <h2 className="text-lg leading-6 font-semibold">Review</h2>
+        </div>
+        <Button size="icon-sm" aria-label="Close" onClick={onClose}>
+          <X aria-hidden className="size-4" />
+        </Button>
+      </div>
+      <div className="flex flex-1 flex-col gap-[18px] overflow-auto px-[18px] py-4 text-sm">
+        <p className="text-[13.5px] leading-5 text-ink-3">
+          Every agent rates how sure it is of each task. By default all of them wait in To review; facts, updates and new dates always do.
+        </p>
+        <label className="flex items-center justify-between gap-3 rounded-xl bg-surface px-3.5 py-3">
+          <span className="flex flex-col gap-0.5">
+            <span className="font-medium">Skip review for sure tasks</span>
+            <span className="text-[12.5px] text-muted">They start in To do, marked as added automatically.</span>
+          </span>
+          <Switch label="Send sure tasks straight to To do" checked={value.on} disabled={!settings.isSuccess} onChange={(on) => setDraft({ ...value, on })} />
+        </label>
+        {value.on && (
+          <div className="flex flex-col gap-2.5">
+            <span className="flex items-baseline justify-between">
+              <label htmlFor="auto-accept" className="text-[13px] font-medium text-ink-3">
+                Minimum confidence
+              </label>
+              <span className="text-[15px] font-semibold tabular-nums">{value.at}%</span>
+            </span>
+            <input
+              id="auto-accept"
+              type="range"
+              min={50}
+              max={100}
+              step={5}
+              value={value.at}
+              onChange={(e) => setDraft({ ...value, at: Number(e.target.value) })}
+              className="accent-accent"
+            />
+            <p className="rounded-xl border border-warn/30 bg-warn-soft px-3 py-2.5 text-[12.5px] leading-[18px] text-warn">
+              The confidence is the agent's own guess, and anyone who writes to you can try to talk it up. You can still dismiss a task that skipped review
+              until you move or edit it, and the agent learns from it.
+            </p>
+          </div>
+        )}
+      </div>
+      <div className="flex gap-2 border-t border-[#262626] px-[18px] py-3.5">
+        <Button className="flex-1 justify-center" onClick={onClose}>
+          Close
+        </Button>
+        <Button
+          variant="primary"
+          className="flex-1 justify-center"
+          disabled={!changed || save.isPending}
+          onClick={() =>
+            save.mutate(
+              { auto_accept: value.on ? value.at : null },
+              {
+                onSuccess: () => {
+                  setDraft(null)
+                  toast.show(value.on ? `Tasks from ${value.at}% sure go to To do` : 'Every task waits for review')
+                },
+                onError: () => toast.show('Could not save the change.', { tone: 'error' }),
+              },
+            )
+          }
+        >
+          Save
+        </Button>
+      </div>
+    </aside>
   )
 }
 
@@ -385,7 +484,8 @@ export default function FlowPage() {
           )}
         </div>
       </div>
-      {selected && <Inspector key={selected} id={selected} onClose={() => setSelected(null)} />}
+      {selected === 'review' && <ReviewPanel onClose={() => setSelected(null)} />}
+      {selected && selected !== 'review' && <Inspector key={selected} id={selected} onClose={() => setSelected(null)} />}
     </div>
   )
 }

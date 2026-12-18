@@ -2,7 +2,16 @@ import { Check, CircleAlert, Lock, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { ApiError, type CheckResult, type Provider } from '@/api/client'
 import { PromptsDialog } from '@/components/agents/PromptsDialog'
-import { useCheckProvider, useCreateProvider, useDeleteProvider, useProviders, useSources, useUpdateProvider } from '@/api/queries'
+import {
+  useCheckProvider,
+  useCreateProvider,
+  useDeleteProvider,
+  useDiscards,
+  useForgetDiscard,
+  useProviders,
+  useSources,
+  useUpdateProvider,
+} from '@/api/queries'
 import { AgentFields, PresetPicker, type AgentValues } from '@/components/agents/AgentForm'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
 import { PageHeader } from '@/components/layout/PageHeader'
@@ -12,6 +21,7 @@ import { Empty, Skeleton } from '@/components/ui/Empty'
 import { AreaTag } from '@/components/ui/Tag'
 import { useToast } from '@/components/ui/toast-context'
 import { AGENT_PRESETS, agentBrand, type AgentPreset } from '@/lib/agents'
+import { REASON_LABEL } from '@/lib/discards'
 
 const KIND_LABEL = { openai: 'OpenAI-compatible', claude_code: 'Claude Code' }
 
@@ -119,6 +129,45 @@ function NewAgentDialog({ onClose, onCreated }: { onClose: () => void; onCreated
   )
 }
 
+function Learned({ agent }: { agent: number }) {
+  const discards = useDiscards(agent)
+  const forget = useForgetDiscard(agent)
+  const toast = useToast()
+  const list = discards.data ?? []
+  return (
+    <section aria-labelledby="learned-title" className="flex flex-col gap-2.5">
+      <span className="flex flex-col gap-0.5">
+        <h3 id="learned-title" className="text-[13px] font-medium text-ink-3">
+          What it learned from your dismissals
+        </h3>
+        <span className="text-[12.5px] text-muted">It sees the latest 15 with every read. Forget one if it was a mistake.</span>
+      </span>
+      {discards.isSuccess && list.length === 0 && <p className="text-[13.5px] text-muted">Nothing yet.</p>}
+      {discards.isError && <p className="text-[13.5px] text-accent-ink">Could not load what it learned.</p>}
+      {list.map((d) => {
+        const why = [d.reason && REASON_LABEL[d.reason], d.note].filter(Boolean).join(' · ')
+        return (
+          <span key={d.id} className="flex items-center gap-3 rounded-xl bg-surface px-3 py-2.5">
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="text-sm font-medium break-words">{d.title}</span>
+              {why && <span className="text-[12.5px] break-words text-muted">{why}</span>}
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={`Forget ${d.title}`}
+              disabled={forget.isPending}
+              onClick={() => forget.mutate(d.id, { onError: () => toast.show('Could not forget it.', { tone: 'error' }) })}
+            >
+              Forget
+            </Button>
+          </span>
+        )
+      })}
+    </section>
+  )
+}
+
 function AgentSheet({ agent, onClose, onPrompts }: { agent: Provider; onClose: () => void; onPrompts: () => void }) {
   const update = useUpdateProvider()
   const remove = useDeleteProvider()
@@ -209,6 +258,7 @@ function AgentSheet({ agent, onClose, onPrompts }: { agent: Provider; onClose: (
           </span>
         ))}
       </section>
+      <Learned agent={agent.id} />
       <section className="flex flex-col gap-2.5 rounded-2xl border border-accent/30 bg-accent/5 p-4">
         <h3 className="text-[13px] font-medium text-accent-ink">Delete agent</h3>
         <p className="text-[13.5px] leading-[19px] text-ink-3">

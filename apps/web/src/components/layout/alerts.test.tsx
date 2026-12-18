@@ -6,7 +6,10 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import type { Task } from '@/api/client'
 import { ToastProvider } from '@/components/ui/Toast'
 import { mockApi, stamp } from '@/test/render'
+import { chime } from '@/lib/chime'
 import { AppShell } from './AppShell'
+
+vi.mock('@/lib/chime', () => ({ chime: vi.fn() }))
 
 const task = (id: number, title: string, status: Task['status']): Task =>
   ({ id, title, status, area: '', due_at: null, position: id, source_id: 1, ...stamp }) as unknown as Task
@@ -78,6 +81,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.mocked(chime).mockClear()
   localStorage.clear()
 })
 
@@ -162,5 +166,45 @@ describe('Alerts while the app stays open', () => {
     open([])
     await screen.findByTestId('where')
     expect(screen.queryByRole('button', { name: 'Turn on desktop alerts' })).not.toBeInTheDocument()
+  })
+  it('plays a chime once per batch of news, unless the owner muted it', async () => {
+    stubNotifications('default')
+    const client = open([])
+    await vi.waitFor(() => expect(client.getQueryData(['tasks'])).toBeDefined())
+    expect(chime).not.toHaveBeenCalled()
+    await arrive(client, [task(1, 'A', 'review'), task(2, 'B', 'likely_done')])
+    expect(chime).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Mute alert sound' }))
+    expect(localStorage.getItem('fidus.sound')).toBe('false')
+    await arrive(client, [task(1, 'A', 'review'), task(2, 'B', 'likely_done'), task(3, 'C', 'review')])
+    expect(await screen.findByText('New task to review: C')).toBeInTheDocument()
+    expect(chime).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Play alert sound' }))
+    await arrive(client, [task(1, 'A', 'review'), task(2, 'B', 'likely_done'), task(3, 'C', 'review'), task(4, 'D', 'review')])
+    expect(chime).toHaveBeenCalledTimes(2)
+  })
+
+  it('tells about a task that skipped review and went straight to To do', async () => {
+    stubNotifications('default')
+    const client = open([task(1, 'Mío', 'todo')])
+    await vi.waitFor(() => expect(client.getQueryData(['tasks'])).toBeDefined())
+    await arrive(client, [task(1, 'Mío', 'todo'), { ...task(2, 'Pagar luz', 'todo'), auto_accepted: true } as Task, task(3, 'Hecho a mano', 'todo')])
+    expect(await screen.findByText('Added to To do: Pagar luz')).toBeInTheDocument()
+    expect(screen.queryByText(/Hecho a mano/)).not.toBeInTheDocument()
+    expect(chime).toHaveBeenCalledTimes(1)
+  })
+  it('tells when a snoozed task wakes up', async () => {
+    stubNotifications('default')
+    const soon = new Date(Date.now() + 150).toISOString()
+    const sleeping = { ...task(1, 'Renovar pasaporte', 'todo'), snoozed_until: soon } as Task
+    const client = open([sleeping])
+    await vi.waitFor(() => expect(client.getQueryData(['tasks'])).toBeDefined())
+    await arrive(client, [sleeping])
+    expect(screen.queryByText(/Back from snooze/)).not.toBeInTheDocument()
+    await act(() => new Promise((r) => setTimeout(r, 200)))
+    await arrive(client, [{ ...sleeping }])
+    expect(await screen.findByText('Back from snooze: Renovar pasaporte')).toBeInTheDocument()
   })
 })

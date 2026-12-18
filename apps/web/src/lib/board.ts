@@ -1,3 +1,4 @@
+import { isSnoozed } from './snooze'
 import type { Task } from '@/api/client'
 
 export type { Task }
@@ -72,5 +73,6 @@ export const STATUS_STYLE: Record<Status, { column: string; card: string; border
 }
 
 // waitsForOwner is what an agent brought that only the owner can settle: a proposal, a task it thinks is done, or a
-// new date it read.
-export const waitsForOwner = (t: Task) => t.status === 'review' || t.status === 'likely_done' || (!!t.proposed_due && t.status !== 'done')
+// new date it read. A snoozed one waits until it wakes.
+export const waitsForOwner = (t: Task) =>
+  !isSnoozed(t, new Date()) && (t.status === 'review' || t.status === 'likely_done' || (!!t.proposed_due && t.status !== 'done'))

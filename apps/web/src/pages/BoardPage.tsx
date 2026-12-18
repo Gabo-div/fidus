@@ -1,7 +1,7 @@
 import { move } from '@dnd-kit/helpers'
 import { KeyboardSensor, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import { DragDropProvider } from '@dnd-kit/react'
-import { CalendarDays, CalendarRange, Clock, Hourglass, Plus, Search, SquareKanban, Tag, type LucideIcon } from 'lucide-react'
+import { CalendarDays, CalendarRange, Clock, Hourglass, Moon, Plus, Search, SquareKanban, Tag, type LucideIcon } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { useAcceptTask, useAreas, useDiscardTask, useMoveTask, useReopenTask, useSources, useTasks } from '@/api/queries'
@@ -10,6 +10,7 @@ import { Column } from '@/components/tasks/Column'
 import { FilterMenu } from '@/components/tasks/FilterMenu'
 import { NewTaskDialog } from '@/components/tasks/NewTaskDialog'
 import { TaskCard } from '@/components/tasks/TaskCard'
+import { ExplainDiscardDialog } from '@/components/tasks/ExplainDiscardDialog'
 import { TaskSheet } from '@/components/tasks/TaskSheet'
 import { Button } from '@/components/ui/Button'
 import { Empty, Skeleton } from '@/components/ui/Empty'
@@ -19,6 +20,7 @@ import { AreaTag, Count } from '@/components/ui/Tag'
 import { useToast } from '@/components/ui/toast-context'
 import { afterId, dropPosition, groupByStatus, STATUSES, type Sort, type Status, type Task } from '@/lib/board'
 import { areasOf, filterTasks, overdueCount, type View } from '@/lib/views'
+import { isSnoozed } from '@/lib/snooze'
 import { cn } from '@/lib/utils'
 
 type Columns = Record<Status, number[]>
@@ -30,6 +32,7 @@ const VIEWS: { id: View; label: string; icon: LucideIcon }[] = [
   { id: 'overdue', label: 'Overdue', icon: Clock },
   { id: 'waiting', label: 'Waiting on others', icon: Hourglass },
   { id: 'area', label: 'By area', icon: Tag },
+  { id: 'snoozed', label: 'Snoozed', icon: Moon },
 ]
 
 const PRIORITY_LABEL: Record<string, string> = { high: 'High', medium: 'Medium', low: 'Low', '': 'No priority' }
@@ -138,10 +141,9 @@ export default function BoardPage() {
     (id: number) => accept.mutate(id, { onSuccess: () => toast.show('Accepted into To do'), onError: failed }),
     [accept, toast, failed],
   )
-  const onDiscard = useCallback(
-    (id: number) => discard.mutate(id, { onSuccess: () => toast.show('Suggestion dismissed'), onError: failed }),
-    [discard, toast, failed],
-  )
+  const [askWhy, setAskWhy] = useState<number | null>(null)
+  const dismissed = useCallback((id: number) => toast.show('Suggestion dismissed', { action: { label: 'Say why', run: () => setAskWhy(id) } }), [toast])
+  const onDiscard = useCallback((id: number) => discard.mutate(id, { onSuccess: () => dismissed(id), onError: failed }), [discard, dismissed, failed])
   const onClose = useCallback(
     (id: number) => {
       const top = Math.min(0, ...all.filter((t) => t.status === 'done').map((t) => t.position)) - 1
@@ -194,6 +196,7 @@ export default function BoardPage() {
           {VIEWS.map((v) => {
             const Icon = v.icon
             const overdue = v.id === 'overdue' ? overdueCount(all, now) : 0
+            const snoozed = v.id === 'snoozed' ? all.filter((t) => isSnoozed(t, now)).length : 0
             return (
               <button
                 key={v.id}
@@ -208,6 +211,7 @@ export default function BoardPage() {
                 <Icon aria-hidden className="size-[15px]" strokeWidth={1.8} />
                 {v.label}
                 {overdue > 0 && <Count value={overdue} tone="accent" />}
+                {snoozed > 0 && <Count value={snoozed} />}
               </button>
             )
           })}
@@ -348,7 +352,10 @@ export default function BoardPage() {
         </DragDropProvider>
       )}
 
-      {openId && <TaskSheet key={openId} id={openId} sources={sources.data ?? []} areas={knownAreas} onClose={() => setParam({ task: null })} />}
+      {openId && (
+        <TaskSheet key={openId} id={openId} sources={sources.data ?? []} areas={knownAreas} onClose={() => setParam({ task: null })} onDismissed={dismissed} />
+      )}
+      {askWhy && <ExplainDiscardDialog key={askWhy} id={askWhy} onClose={() => setAskWhy(null)} />}
       {creating && <NewTaskDialog status={creating} areas={knownAreas} onClose={() => setParam({ new: null, status: null })} />}
     </div>
   )

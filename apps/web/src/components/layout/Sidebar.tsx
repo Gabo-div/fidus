@@ -21,6 +21,7 @@ import { useFacts, useHealth, useLogout, useMe, useTasks } from '@/api/queries'
 import { Logo } from '@/components/brand/Logo'
 import { Count, Kbd } from '@/components/ui/Tag'
 import { cn } from '@/lib/utils'
+import { AlertSound } from './AlertSound'
 import { DesktopAlerts } from './DesktopAlerts'
 import { waitsForOwner } from '@/lib/board'
 
@@ -148,6 +149,7 @@ export function Sidebar({ collapsed, onToggle, onSearch, drawer, onNavigate }: P
             <span className="text-xs text-muted">Owner</span>
           </span>
         )}
+        <AlertSound />
         <DesktopAlerts />
         <button
           type="button"

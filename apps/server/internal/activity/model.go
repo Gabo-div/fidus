@@ -5,14 +5,16 @@ import "time"
 type Kind string
 
 const (
-	KindTaskProposed  Kind = "task_proposed"
-	KindTaskCreated   Kind = "task_created"
-	KindTaskAccepted  Kind = "task_accepted"
-	KindTaskDiscarded Kind = "task_discarded"
-	KindTaskMoved     Kind = "task_moved"
-	KindTaskUpdated   Kind = "task_updated"
-	KindFactProposed  Kind = "fact_proposed"
-	KindFactConfirmed Kind = "fact_confirmed"
+	KindTaskProposed Kind = "task_proposed"
+	KindTaskCreated  Kind = "task_created"
+	KindTaskAccepted Kind = "task_accepted"
+	// KindTaskAutoAccepted follows the proposal of a task the agent was sure enough of to skip review.
+	KindTaskAutoAccepted Kind = "task_auto_accepted"
+	KindTaskDiscarded    Kind = "task_discarded"
+	KindTaskMoved        Kind = "task_moved"
+	KindTaskUpdated      Kind = "task_updated"
+	KindFactProposed     Kind = "fact_proposed"
+	KindFactConfirmed    Kind = "fact_confirmed"
 )
 
 type Entry struct {

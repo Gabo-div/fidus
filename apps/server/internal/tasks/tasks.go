@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,12 +12,14 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("tasks: not found")
-	ErrInvalidMove   = errors.New("tasks: invalid move")
-	ErrNotProposal   = errors.New("tasks: not a proposal")
-	ErrClosed        = errors.New("tasks: already done")
-	ErrNotLikelyDone = errors.New("tasks: not marked as probably done")
-	ErrNoProposedDue = errors.New("tasks: no proposed date")
+	ErrNotFound       = errors.New("tasks: not found")
+	ErrInvalidMove    = errors.New("tasks: invalid move")
+	ErrNotProposal    = errors.New("tasks: not a proposal")
+	ErrClosed         = errors.New("tasks: already done")
+	ErrNotLikelyDone  = errors.New("tasks: not marked as probably done")
+	ErrNoProposedDue  = errors.New("tasks: no proposed date")
+	ErrBadRepeat      = errors.New("tasks: unknown repeat")
+	ErrRepeatNeedsDue = errors.New("tasks: a repeating task needs a date")
 )
 
 type New struct {
@@ -30,6 +33,10 @@ type New struct {
 	// AgentID keeps a task made without a source in one agent's lane, such as one it proposed in a chat.
 	AgentID *int64
 	Context []Context
+	// Confidence is the agent's; AutoAccepted puts the task in To do instead of To review.
+	Confidence   *int
+	AutoAccepted bool
+	Repeat       Repeat
 }
 
 type Patch struct {
@@ -39,6 +46,8 @@ type Patch struct {
 	Priority *string
 	Due      *time.Time
 	ClearDue bool
+	// Repeat set to RepeatNone stops the repeat.
+	Repeat *Repeat
 }
 
 type Filter struct {
@@ -49,21 +58,29 @@ type Filter struct {
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
+	loc *time.Location
 }
 
 func NewStore(db *sql.DB, now func() time.Time) *Store {
-	return &Store{db: db, now: now}
+	return &Store{db: db, now: now, loc: time.UTC}
 }
 
-const columns = `id, title, notes, status, area, priority, due_at, proposed_due_at, position, source_id, agent_id, created_at, updated_at`
+// In sets the owner's time zone, where a repeating task's next date is counted.
+func (s *Store) In(loc *time.Location) *Store {
+	s.loc = loc
+	return s
+}
+
+const columns = `id, title, notes, status, area, priority, due_at, proposed_due_at, position, source_id, agent_id, created_at, updated_at, confidence, auto_accepted, repeat_every, snoozed_until`
 
 type scanner interface{ Scan(...any) error }
 
 func scan(row scanner) (Task, error) {
 	var t Task
-	var due, proposed, source, agent sql.NullInt64
+	var due, proposed, source, agent, confidence, snoozed sql.NullInt64
+	var repeat sql.NullString
 	var created, updated int64
-	err := row.Scan(&t.ID, &t.Title, &t.Notes, &t.Status, &t.Area, &t.Priority, &due, &proposed, &t.Position, &source, &agent, &created, &updated)
+	err := row.Scan(&t.ID, &t.Title, &t.Notes, &t.Status, &t.Area, &t.Priority, &due, &proposed, &t.Position, &source, &agent, &created, &updated, &confidence, &t.AutoAccepted, &repeat, &snoozed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, ErrNotFound
 	}
@@ -83,6 +100,15 @@ func scan(row scanner) (Task, error) {
 	}
 	if agent.Valid {
 		t.AgentID = &agent.Int64
+	}
+	if confidence.Valid {
+		c := int(confidence.Int64)
+		t.Confidence = &c
+	}
+	t.Repeat = Repeat(repeat.String)
+	if snoozed.Valid {
+		u := time.Unix(snoozed.Int64, 0).UTC()
+		t.SnoozedUntil = &u
 	}
 	t.CreatedAt = time.Unix(created, 0).UTC()
 	t.UpdatedAt = time.Unix(updated, 0).UTC()
@@ -135,6 +161,19 @@ func (s *Store) Create(ctx context.Context, n New) (Task, error) {
 	if n.Status == "" {
 		n.Status = StatusReview
 	}
+	if n.AutoAccepted {
+		n.Status = StatusTodo
+	}
+	if !n.Repeat.valid() {
+		return Task{}, ErrBadRepeat
+	}
+	if n.Repeat != RepeatNone && n.Due == nil {
+		return Task{}, ErrRepeatNeedsDue
+	}
+	var anchor any
+	if n.Repeat != RepeatNone {
+		anchor = n.Due.Unix()
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Task{}, err
@@ -143,10 +182,11 @@ func (s *Store) Create(ctx context.Context, n New) (Task, error) {
 	now := s.now()
 	var id int64
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO tasks (title, notes, status, area, priority, due_at, position, source_id, agent_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM tasks WHERE status = ?), ?, ?, ?, ?)
+		INSERT INTO tasks (title, notes, status, area, priority, due_at, position, source_id, agent_id, created_at, updated_at, confidence, auto_accepted, repeat_every, repeat_anchor)
+		VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM tasks WHERE status = ?), ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`,
-		n.Title, n.Notes, n.Status, n.Area, n.Priority, dueValue(n.Due), n.Status, n.SourceID, n.AgentID, now.Unix(), now.Unix()).Scan(&id)
+		n.Title, n.Notes, n.Status, n.Area, n.Priority, dueValue(n.Due), n.Status, n.SourceID, n.AgentID, now.Unix(), now.Unix(), n.Confidence, n.AutoAccepted,
+		repeatValue(n.Repeat), anchor).Scan(&id)
 	if err != nil {
 		return Task{}, err
 	}
@@ -154,11 +194,20 @@ func (s *Store) Create(ctx context.Context, n New) (Task, error) {
 		return Task{}, err
 	}
 	kind := activity.KindTaskCreated
-	if n.Status == StatusReview {
+	if n.Status == StatusReview || n.AutoAccepted {
 		kind = activity.KindTaskProposed
 	}
 	if err := activity.Record(ctx, tx, now, activity.Entry{Kind: kind, Subject: n.Title, TaskID: &id, SourceID: n.SourceID}); err != nil {
 		return Task{}, err
+	}
+	if n.AutoAccepted {
+		sure := ""
+		if n.Confidence != nil {
+			sure = strconv.Itoa(*n.Confidence) + "% sure"
+		}
+		if err := activity.Record(ctx, tx, now, activity.Entry{Kind: activity.KindTaskAutoAccepted, Subject: n.Title, Detail: sure, TaskID: &id, SourceID: n.SourceID}); err != nil {
+			return Task{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Task{}, err
@@ -212,7 +261,7 @@ func (s *Store) AddUpdate(ctx context.Context, id int64, u Update) (Task, error)
 		if err != nil {
 			return Task{}, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, previous_status = ?, position = ?, updated_at = ? WHERE id = ?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, previous_status = ?, position = ?, updated_at = ?, snoozed_until = NULL WHERE id = ?`,
 			StatusLikelyDone, t.Status, position, now.Unix(), id); err != nil {
 			return Task{}, err
 		}
@@ -346,7 +395,7 @@ func (s *Store) Accept(ctx context.Context, id int64) (Task, error) {
 		return Task{}, err
 	}
 	now := s.now()
-	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, position = ?, updated_at = ? WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, position = ?, updated_at = ?, snoozed_until = NULL WHERE id = ?`,
 		StatusTodo, position, now.Unix(), id); err != nil {
 		return Task{}, err
 	}
@@ -359,18 +408,26 @@ func (s *Store) Accept(ctx context.Context, id int64) (Task, error) {
 	return s.Get(ctx, id)
 }
 
-// Discard deletes a proposal and its context; tasks the owner already accepted are never discarded.
+// Discard deletes a proposal, or a task that skipped review and the owner has not touched, with its context, and keeps
+// its title for the agent that proposed it; tasks the owner accepted are never discarded.
 func (s *Store) Discard(ctx context.Context, id int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	t, err := proposal(ctx, tx, id)
+	t, err := scan(tx.QueryRowContext(ctx, `SELECT `+columns+` FROM tasks WHERE id = ?`, id))
 	if err != nil {
 		return err
 	}
+	untouched := t.AutoAccepted && t.Status == StatusTodo
+	if t.Status != StatusReview && !untouched {
+		return ErrNotProposal
+	}
 	if err := activity.Record(ctx, tx, s.now(), activity.Entry{Kind: activity.KindTaskDiscarded, Subject: t.Title, SourceID: t.SourceID}); err != nil {
+		return err
+	}
+	if err := remember(ctx, tx, t, s.now()); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id); err != nil {
@@ -384,6 +441,10 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
+	if p.Repeat != nil && !p.Repeat.valid() {
+		return Task{}, ErrBadRepeat
+	}
+	before := current.Repeat
 	if p.Title != nil {
 		current.Title = *p.Title
 	}
@@ -406,9 +467,26 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Task, error) {
 	if p.Due != nil || p.ClearDue {
 		current.ProposedDue = nil
 	}
+	if p.Repeat != nil {
+		current.Repeat = *p.Repeat
+	}
+	if p.ClearDue {
+		current.Repeat = RepeatNone
+	}
+	if current.Repeat != RepeatNone && current.Due == nil {
+		return Task{}, ErrRepeatNeedsDue
+	}
+	// The repeat counts from the date it was set on, and from the new one when the owner moves it.
+	var anchor any
+	if current.Repeat != RepeatNone && (before == RepeatNone || p.Due != nil) {
+		anchor = current.Due.Unix()
+	}
 	if _, err := s.db.ExecContext(ctx, `
-		UPDATE tasks SET title = ?, notes = ?, area = ?, priority = ?, due_at = ?, proposed_due_at = ?, updated_at = ? WHERE id = ?`,
-		current.Title, current.Notes, current.Area, current.Priority, dueValue(current.Due), dueValue(current.ProposedDue), s.now().Unix(), id); err != nil {
+		UPDATE tasks SET title = ?, notes = ?, area = ?, priority = ?, due_at = ?, proposed_due_at = ?, repeat_every = ?,
+			repeat_anchor = CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(?, repeat_anchor) END, updated_at = ?, auto_accepted = 0
+		WHERE id = ?`,
+		current.Title, current.Notes, current.Area, current.Priority, dueValue(current.Due), dueValue(current.ProposedDue), repeatValue(current.Repeat),
+		repeatValue(current.Repeat), anchor, s.now().Unix(), id); err != nil {
 		return Task{}, err
 	}
 	return s.Get(ctx, id)
@@ -437,7 +515,7 @@ func (s *Store) Move(ctx context.Context, id int64, status Status, afterID *int6
 	}
 	now := s.now()
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE tasks SET status = ?, position = ?, updated_at = ?,
+		UPDATE tasks SET status = ?, position = ?, updated_at = ?, auto_accepted = 0, snoozed_until = NULL,
 			previous_status = CASE WHEN ? = 'likely_done' THEN previous_status END WHERE id = ?`,
 		status, position, now.Unix(), status, id); err != nil {
 		return Task{}, err
@@ -445,6 +523,11 @@ func (s *Store) Move(ctx context.Context, id int64, status Status, afterID *int6
 	if current.Status != status {
 		if err := activity.Record(ctx, tx, now, activity.Entry{Kind: activity.KindTaskMoved, Subject: current.Title, Detail: string(status), TaskID: &id, SourceID: current.SourceID}); err != nil {
 			return Task{}, err
+		}
+		if status == StatusDone && current.Repeat != RepeatNone {
+			if err := s.repeat(ctx, tx, current, now); err != nil {
+				return Task{}, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

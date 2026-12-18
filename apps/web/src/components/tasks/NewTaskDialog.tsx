@@ -8,7 +8,7 @@ import { STATUS_LABELS, type Status } from '@/lib/board'
 import { fromLocalInput } from '@/lib/dates'
 import { TaskFields, type TaskValues } from './TaskFields'
 
-const empty = (status: Status): TaskValues => ({ title: '', notes: '', status, area: '', priority: '', due: '' })
+const empty = (status: Status): TaskValues => ({ title: '', notes: '', status, area: '', priority: '', due: '', repeat: '' })
 
 export function NewTaskDialog({ status, areas, onClose }: { status: Status; areas: string[]; onClose: () => void }) {
   const create = useCreateTask()
@@ -27,6 +27,7 @@ export function NewTaskDialog({ status, areas, onClose }: { status: Status; area
         area: values.area.trim(),
         priority: values.priority || undefined,
         due: fromLocalInput(values.due),
+        repeat: values.repeat || undefined,
       },
       {
         onSuccess: () => {
