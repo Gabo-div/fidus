@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import type { Task } from '@/api/client'
 import { ToastProvider } from '@/components/ui/Toast'
@@ -197,13 +197,17 @@ describe('Alerts while the app stays open', () => {
   })
   it('tells when a snoozed task wakes up', async () => {
     stubNotifications('default')
-    const soon = new Date(Date.now() + 150).toISOString()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const soon = new Date(Date.now() + 60 * 60_000).toISOString()
     const sleeping = { ...task(1, 'Renovar pasaporte', 'todo'), snoozed_until: soon } as Task
     const client = open([sleeping])
     await vi.waitFor(() => expect(client.getQueryData(['tasks'])).toBeDefined())
     await arrive(client, [sleeping])
     expect(screen.queryByText(/Back from snooze/)).not.toBeInTheDocument()
-    await act(() => new Promise((r) => setTimeout(r, 200)))
+    vi.setSystemTime(Date.now() + 2 * 60 * 60_000)
     await arrive(client, [{ ...sleeping }])
     expect(await screen.findByText('Back from snooze: Renovar pasaporte')).toBeInTheDocument()
   })

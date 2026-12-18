@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Provider, Source, Task } from '@/api/client'
 import { mockApi, renderAt, stamp } from '@/test/render'
 import AgentsPage from './AgentsPage'
@@ -357,6 +357,11 @@ describe('BoardPage', () => {
   })
 
   it('offers a date an agent proposed, and only the owner moves the task to it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const proposed = { ...tasks[1], due: '2026-12-18T17:00:00Z', proposed_due: '2026-12-23T17:00:00Z' }
     const calls = mockApi({
       ...routes,
