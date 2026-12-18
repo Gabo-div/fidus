@@ -78,8 +78,10 @@ func clip(s string, n int) string {
 }
 
 // read runs the reads an agent asked for, inside its lane, and writes their results as one tool turn.
-func (s *Service) read(ctx context.Context, l lane, reads []agents.ToolCall) (string, error) {
+// read runs the reads and returns what they found, with the ids of the kept messages among it.
+func (s *Service) read(ctx context.Context, l lane, reads []agents.ToolCall) (string, []int64, error) {
 	var b strings.Builder
+	var found []int64
 	for i, r := range reads {
 		if i >= 5 {
 			b.WriteString("(only five reads per turn)\n")
@@ -87,16 +89,16 @@ func (s *Service) read(ctx context.Context, l lane, reads []agents.ToolCall) (st
 		}
 		args, _ := json.Marshal(r.Args)
 		fmt.Fprintf(&b, "%s %s:\n", r.Tool, args)
-		out, err := s.readOne(ctx, l, r)
+		out, err := s.readOne(ctx, l, r, &found)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		b.WriteString(out + "\n")
 	}
-	return strings.TrimSpace(b.String()), nil
+	return strings.TrimSpace(b.String()), found, nil
 }
 
-func (s *Service) readOne(ctx context.Context, l lane, r agents.ToolCall) (string, error) {
+func (s *Service) readOne(ctx context.Context, l lane, r agents.ToolCall, found *[]int64) (string, error) {
 	switch r.Tool {
 	case "list_tasks":
 		status, _ := text(r.Args, "status")
@@ -161,15 +163,16 @@ func (s *Service) readOne(ctx context.Context, l lane, r agents.ToolCall) (strin
 			scopes = append(scopes, archive.Scope{SourceID: src.ID, Days: src.ArchiveDays})
 			names[src.ID] = src.Name
 		}
-		found, err := s.Archive.Search(ctx, scopes, archive.Query{Words: query, Chat: chatName, Days: days, Limit: 30})
+		matched, err := s.Archive.Search(ctx, scopes, archive.Query{Words: query, Chat: chatName, Days: days, Limit: 30})
 		if err != nil {
 			return "", err
 		}
-		if len(found) == 0 {
+		if len(matched) == 0 {
 			return "no kept messages match", nil
 		}
-		lines := make([]string, len(found))
-		for i, f := range found {
+		lines := make([]string, len(matched))
+		for i, f := range matched {
+			*found = append(*found, f.ID)
 			where := names[f.SourceID]
 			if f.ChatName != "" {
 				where += " · " + f.ChatName
@@ -186,7 +189,7 @@ func (s *Service) readOne(ctx context.Context, l lane, r agents.ToolCall) (strin
 			if f.Subject != "" {
 				body = f.Subject + ": " + body
 			}
-			lines[i] = fmt.Sprintf("- [%s] %s, %s (%s): %s", where, author, f.SentAt.Format("2006-01-02 15:04"), origin, clip(body, maxQuoted))
+			lines[i] = fmt.Sprintf("- m%d [%s] %s, %s (%s): %s", f.ID, where, author, f.SentAt.Format("2006-01-02 15:04"), origin, clip(body, maxQuoted))
 		}
 		return strings.Join(lines, "\n"), nil
 	case "list_facts":

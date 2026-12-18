@@ -28,6 +28,7 @@
   --color-warn-soft: #2a2417;
   --color-ok: #7fd99a;
   --color-well: #121212;
+  --color-owner: #2c2c2c;
 }
 
 @keyframes dot {

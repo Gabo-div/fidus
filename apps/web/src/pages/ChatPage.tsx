@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Check, MessageSquarePlus, MessagesSquare, Trash2, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Check, ChevronDown, MessageSquarePlus, MessagesSquare, Search, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate, useParams } from 'react-router'
 import { ApiError, type Provider, type Source } from '@/api/client'
@@ -15,7 +15,9 @@ import {
   useSettleChatAction,
 } from '@/api/queries'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
-import { MessageMarkdown } from '@/components/tasks/MessageMarkdown'
+import { CitedMessage } from '@/components/chat/CitedMessage'
+import { CitedTask } from '@/components/chat/CitedTask'
+import { MessageMarkdown, type Cite } from '@/components/tasks/MessageMarkdown'
 import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import { AreaTag } from '@/components/ui/Tag'
@@ -67,12 +69,16 @@ function ActionCard({ conversation, action }: { conversation: number; action: Ac
   )
 }
 
-function Bubble({ conversation, message }: { conversation: number; message: Message }) {
+function Bubble({ conversation, message, agent }: { conversation: number; message: Message; agent?: Provider }) {
   if (message.role === 'tool') {
     return (
-      <details className="self-start text-[12.5px] text-muted">
-        <summary className="cursor-pointer select-none">Looked up in Fidus</summary>
-        <pre className="mt-1.5 max-h-60 overflow-auto rounded-lg bg-well p-2.5 font-mono text-[12px] whitespace-pre-wrap [overflow-wrap:anywhere]">
+      <details className="group self-start text-[12.5px] text-muted">
+        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-full border border-line-2 bg-surface px-2.5 py-1 select-none hover:text-ink-2 [&::-webkit-details-marker]:hidden">
+          <Search aria-hidden className="size-3" />
+          Looked up in Fidus
+          <ChevronDown aria-hidden className="size-3 transition-transform group-open:rotate-180" />
+        </summary>
+        <pre className="mt-2 max-h-60 overflow-auto rounded-lg border border-line bg-well p-2.5 font-mono text-[12px] whitespace-pre-wrap [overflow-wrap:anywhere]">
           {message.text}
         </pre>
       </details>
@@ -80,16 +86,33 @@ function Bubble({ conversation, message }: { conversation: number; message: Mess
   }
   if (message.role === 'owner') {
     return (
-      <p className="max-w-[85%] self-end rounded-[14px_14px_4px_14px] bg-raised px-3.5 py-2.5 text-[14px] leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+      <p className="max-w-[80%] self-end rounded-[16px_16px_4px_16px] bg-owner px-3.5 py-2.5 text-[14px] leading-5 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
         {message.text}
       </p>
     )
   }
+  const anchor = (ref: string) => `cite-${message.id}-${ref}`
+  const cites = new Map<string, Cite>([
+    ...(message.cards ?? []).map((c, i): [string, Cite] => [c.ref, { anchor: anchor(c.ref), text: String(i + 1), label: `Message ${i + 1}` }]),
+    ...(message.tasks ?? []).map((t): [string, Cite] => [t.ref, { anchor: anchor(t.ref), text: `#${t.id}`, label: `Task #${t.id}` }]),
+  ])
   return (
-    <div className="flex max-w-[92%] flex-col gap-2 self-start">
-      <div className="text-[14px] leading-[21px] text-ink-2 [overflow-wrap:anywhere]">
-        <MessageMarkdown text={message.text} />
-      </div>
+    <div className="flex w-full max-w-[92%] flex-col gap-2 self-start">
+      <span className="flex items-center gap-1.5 text-[12px] font-medium text-muted">
+        {agent && <BrandIcon brand={agentBrand(agent)} size={13} />}
+        {agent?.name ?? 'Agent'}
+      </span>
+      {message.text && (
+        <div className="rounded-[4px_16px_16px_16px] border border-line-2 bg-card px-4 py-3 text-[14px] leading-[21px] text-ink-2 [overflow-wrap:anywhere]">
+          <MessageMarkdown text={message.text} cites={cites} />
+        </div>
+      )}
+      {message.tasks?.map((t) => (
+        <CitedTask key={t.ref} id={anchor(t.ref)} card={t} />
+      ))}
+      {message.cards?.map((c, i) => (
+        <CitedMessage key={c.ref} id={anchor(c.ref)} n={i + 1} card={c} />
+      ))}
       {message.actions?.map((a) => (
         <ActionCard key={a.id} conversation={conversation} action={a} />
       ))}
@@ -101,7 +124,11 @@ const READS: Record<string, string> = { list_tasks: 'tasks', get_task: 'a task',
 
 function TypingDots({ name }: { name: string }) {
   return (
-    <span role="status" aria-label={`${name} is writing`} className="flex items-center gap-1 rounded-[14px] bg-raised px-3.5 py-3">
+    <span
+      role="status"
+      aria-label={`${name} is writing`}
+      className="flex items-center gap-1 rounded-[4px_16px_16px_16px] border border-line-2 bg-card px-3.5 py-3"
+    >
       {['', '[animation-delay:150ms]', '[animation-delay:300ms]'].map((delay) => (
         <span key={delay} data-dot className={cn('size-1.5 animate-[dot_1.2s_ease-in-out_infinite] rounded-full bg-ink-3', delay)} />
       ))}
@@ -136,7 +163,7 @@ function ContextPanel({ id }: { id: number }) {
   const context = useConversationContext(id)
   const c = context.data
   return (
-    <aside aria-label="About this conversation" className="hidden w-80 shrink-0 flex-col gap-6 overflow-y-auto border-l border-line p-5 xl:flex">
+    <aside aria-label="About this conversation" className="hidden w-80 shrink-0 flex-col gap-6 overflow-y-auto border-l border-line bg-surface p-5 xl:flex">
       {c && (
         <>
           <PanelSection title="Agent">
@@ -305,23 +332,23 @@ function Conversation({ id, agents }: { id: number; agents: Provider[] }) {
             <Trash2 aria-hidden className="size-4" />
           </Button>
         </header>
-        <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-4 py-5 md:px-6">
+        <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-4 py-6 md:px-8">
           {messages.length === 0 && !pending && (
             <p className="m-auto max-w-sm text-center text-[13.5px] leading-5 text-muted">
               Ask {name} about its tasks and memory. It only sees its own lane, and nothing changes until you press Apply.
             </p>
           )}
           {messages.map((m) => (
-            <Bubble key={m.id} conversation={id} message={m} />
+            <Bubble key={m.id} conversation={id} message={m} agent={agent} />
           ))}
           {pending && (
-            <p className="max-w-[85%] self-end rounded-[14px_14px_4px_14px] bg-raised px-3.5 py-2.5 text-[14px] leading-5 whitespace-pre-wrap opacity-70">
+            <p className="max-w-[80%] self-end rounded-[16px_16px_4px_16px] bg-owner px-3.5 py-2.5 text-[14px] leading-5 whitespace-pre-wrap text-ink opacity-70">
               {pending}
             </p>
           )}
           {send.isPending &&
             (draft ? (
-              <div className="max-w-[92%] self-start text-[14px] leading-[21px] text-ink-2 [overflow-wrap:anywhere]">
+              <div className="max-w-[92%] self-start rounded-[4px_16px_16px_16px] border border-line-2 bg-card px-4 py-3 text-[14px] leading-[21px] text-ink-2 [overflow-wrap:anywhere]">
                 <MessageMarkdown text={draft} />
               </div>
             ) : (
@@ -338,7 +365,7 @@ function Conversation({ id, agents }: { id: number; agents: Provider[] }) {
               {error}
             </p>
           )}
-          <div className="flex items-end gap-2 rounded-2xl border border-line-2 bg-[#121212] p-2 focus-within:border-ink-3">
+          <div className="flex items-end gap-2 rounded-2xl border border-line-2 bg-card p-2 focus-within:border-ink-3">
             <textarea
               aria-label={`Message ${name}`}
               rows={1}
@@ -405,7 +432,7 @@ export default function ChatPage() {
 
   return (
     <div className="flex h-[calc(100svh-3.5rem)] md:h-svh">
-      <aside className={cn('w-full shrink-0 flex-col gap-4 border-r border-line p-4 md:flex md:w-72', id ? 'hidden' : 'flex')}>
+      <aside className={cn('w-full shrink-0 flex-col gap-4 border-r border-line bg-surface p-4 md:flex md:w-72', id ? 'hidden' : 'flex')}>
         <h1 className="text-[22px] leading-7 font-semibold tracking-[-0.02em]">Chat</h1>
         <div className="flex flex-col gap-1.5">
           {agents.map((a) => (
@@ -431,7 +458,10 @@ export default function ChatPage() {
                 key={c.id}
                 to={`/chat/${c.id}`}
                 className={({ isActive }) =>
-                  cn('flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13.5px] hover:bg-hover', isActive ? 'bg-hover text-ink' : 'text-ink-2')
+                  cn(
+                    'flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13.5px] hover:bg-hover',
+                    isActive ? 'bg-raised text-ink shadow-[inset_2px_0_0_var(--color-accent)]' : 'text-ink-2',
+                  )
                 }
               >
                 {a && <BrandIcon brand={agentBrand(a)} size={15} />}

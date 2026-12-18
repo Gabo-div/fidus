@@ -27,8 +27,12 @@ packages:
     enum_style: "union"
   - path: "github.com/Gabo-div/n8n-assistant/server/internal/chat"
     output_path: "../web/src/api/types/chat.ts"
-    exclude_files: ["chat.go", "tools.go", "chat_test.go"]
+    exclude_files: ["chat.go", "tools.go", "cards.go", "chat_test.go", "cards_test.go", "refused_test.go"]
     enum_style: "union"
+    type_mappings:
+      tasks.Status: "tasks.Status"
+    frontmatter: |
+      import type * as tasks from './tasks'
   - path: "github.com/Gabo-div/n8n-assistant/server/internal/modes"
     output_path: "../web/src/api/types/modes.ts"
     exclude_files: ["modes.go", "modes_test.go"]

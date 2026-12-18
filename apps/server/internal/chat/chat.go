@@ -173,7 +173,11 @@ func (s *Service) messages(ctx context.Context, conversation int64) ([]Message, 
 			out[i].Actions = append(out[i].Actions, a)
 		}
 	}
-	return out, actions.Err()
+	if err := actions.Err(); err != nil {
+		return nil, err
+	}
+	actions.Close()
+	return out, s.withCards(ctx, conversation, out)
 }
 
 func (s *Service) add(ctx context.Context, conversation int64, role Role, text string, actions []agents.ToolCall) (int64, error) {
@@ -332,12 +336,15 @@ func (s *Service) SendStream(ctx context.Context, id int64, text string, emit fu
 			}
 			emit(Event{Type: EventReading, Tools: tools})
 			emit(Event{Type: EventReset})
-			result, err := s.read(ctx, l, reply.Reads)
+			result, found, err := s.read(ctx, l, reply.Reads)
 			if err != nil {
 				return nil, err
 			}
 			tool, err := s.add(ctx, id, RoleTool, result, nil)
 			if err != nil {
+				return nil, err
+			}
+			if err := s.keepFound(ctx, tool, found); err != nil {
 				return nil, err
 			}
 			s.emitStored(ctx, id, tool, emit)

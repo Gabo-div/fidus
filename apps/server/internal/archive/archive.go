@@ -200,6 +200,32 @@ func (s *Store) Search(ctx context.Context, scopes []Scope, q Query) ([]Found, e
 	return out, nil
 }
 
+// Get opens the kept messages with these ids, only from the given sources and within the days each keeps.
+func (s *Store) Get(ctx context.Context, scopes []Scope, ids []int64) ([]Found, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	var out []Found
+	for _, sc := range scopes {
+		rows, err := s.db.QueryContext(ctx, `SELECT id, external_id, sent_at, sealed FROM archived_messages
+			WHERE source_id = ? AND sent_at >= ? AND id IN (SELECT value FROM json_each(?))`,
+			sc.SourceID, s.now().Add(-time.Duration(sc.Days)*day).Unix(), string(list))
+		if err != nil {
+			return nil, err
+		}
+		found, err := s.scan(rows, sc.SourceID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, found...)
+	}
+	return out, nil
+}
+
 // open reads one source's newest kept messages since a time.
 func (s *Store) open(ctx context.Context, sourceID int64, since time.Time) ([]Found, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, external_id, sent_at, sealed FROM archived_messages
@@ -207,6 +233,10 @@ func (s *Store) open(ctx context.Context, sourceID int64, since time.Time) ([]Fo
 	if err != nil {
 		return nil, err
 	}
+	return s.scan(rows, sourceID)
+}
+
+func (s *Store) scan(rows *sql.Rows, sourceID int64) ([]Found, error) {
 	defer rows.Close()
 	var out []Found
 	for rows.Next() {

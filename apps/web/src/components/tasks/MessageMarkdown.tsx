@@ -1,28 +1,23 @@
+import type { ReactNode } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkBreaks from 'remark-breaks'
 import remarkGfm from 'remark-gfm'
-
-// Only links that leave Fidus for the web or mail; a relative or script link from a message gets no href.
-function safeUrl(url: string) {
-  try {
-    const u = new URL(url)
-    return u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'mailto:' ? url : ''
-  } catch {
-    return ''
-  }
-}
+import { safeUrl } from '@/lib/safeUrl'
 
 const link = 'text-ink underline underline-offset-2 [overflow-wrap:anywhere] hover:text-ink-2'
 
+function ExternalLink({ href, children }: { href?: string; children?: ReactNode }) {
+  return href ? (
+    <a href={href} target="_blank" rel="noopener noreferrer" className={link}>
+      {children}
+    </a>
+  ) : (
+    <span>{children}</span>
+  )
+}
+
 const components: Components = {
-  a: ({ href, children }) =>
-    href ? (
-      <a href={href} target="_blank" rel="noopener noreferrer" className={link}>
-        {children}
-      </a>
-    ) : (
-      <span>{children}</span>
-    ),
+  a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink>,
   // A picture from a message is never loaded: it may be a tracking pixel. It stays a link the owner can open.
   img: ({ src, alt }) =>
     typeof src === 'string' && src ? (
@@ -53,11 +48,50 @@ const components: Components = {
   hr: () => <hr className="my-2 border-line-2" />,
 }
 
+// Cite is what a ref such as [m12] in an agent's reply points to: a card on the same page.
+export type Cite = { anchor: string; text: string; label: string }
+
+const CITE = /\s?\[([mt]\d+)\]/g
+
 // MessageMarkdown shows text someone else wrote: raw HTML is dropped, nothing is loaded, and links open outside.
-export function MessageMarkdown({ text }: { text: string }) {
+// With cites, each known ref becomes a link to its card and an unknown one is dropped.
+export function MessageMarkdown({ text, cites }: { text: string; cites?: Map<string, Cite> }) {
+  if (!cites) {
+    return (
+      <Markdown skipHtml remarkPlugins={[remarkGfm, remarkBreaks]} urlTransform={safeUrl} components={components}>
+        {text}
+      </Markdown>
+    )
+  }
+  const anchors = new Map([...cites.values()].map((c) => [`#${c.anchor}`, c]))
+  const linked = text.replace(CITE, (_, ref: string) => {
+    const c = cites.get(ref)
+    return c ? ` [${c.text}](#${c.anchor})` : ''
+  })
   return (
-    <Markdown skipHtml remarkPlugins={[remarkGfm, remarkBreaks]} urlTransform={safeUrl} components={components}>
-      {text}
+    <Markdown
+      skipHtml
+      remarkPlugins={[remarkGfm, remarkBreaks]}
+      urlTransform={(url) => (anchors.has(url) ? url : safeUrl(url))}
+      components={{
+        ...components,
+        a: ({ href, children }) => {
+          const c = href ? anchors.get(href) : undefined
+          return c ? (
+            <a
+              href={href}
+              aria-label={c.label}
+              className="mx-0.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-md bg-accent-soft px-1 align-[1px] text-[11px] font-semibold text-accent-ink no-underline hover:bg-accent/25"
+            >
+              {c.text}
+            </a>
+          ) : (
+            <ExternalLink href={href}>{children}</ExternalLink>
+          )
+        },
+      }}
+    >
+      {linked}
     </Markdown>
   )
 }

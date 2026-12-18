@@ -1,6 +1,10 @@
 package chat
 
-import "time"
+import (
+	"time"
+
+	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
+)
 
 type Conversation struct {
 	ID         int64     `json:"id"`
@@ -39,11 +43,41 @@ type Action struct {
 }
 
 type Message struct {
-	ID        int64     `json:"id"`
-	Role      Role      `json:"role"`
-	Text      string    `json:"text"`
-	Actions   []Action  `json:"actions,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	ID      int64    `json:"id"`
+	Role    Role     `json:"role"`
+	Text    string   `json:"text"`
+	Actions []Action `json:"actions,omitempty"`
+	// Cards are the kept messages an agent reply cites as [m12], in the order it cites them. Only messages a read in
+	// the same conversation found, still kept and from the agent's own sources, become cards.
+	Cards []Card `json:"cards,omitempty"`
+	// Tasks are the tasks an agent reply cites as [t3], as they are now, only those in the agent's lane.
+	Tasks     []TaskCard `json:"tasks,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+// TaskCard is a task an agent reply cites; it links to the task on the board.
+type TaskCard struct {
+	Ref      string       `json:"ref"`
+	ID       int64        `json:"id"`
+	Title    string       `json:"title"`
+	Status   tasks.Status `json:"status"`
+	Area     string       `json:"area,omitempty"`
+	Priority string       `json:"priority,omitempty"`
+	Due      *time.Time   `json:"due,omitempty"`
+}
+
+// Card is one kept message as the owner sees it under a reply. Its text is untrusted: it came from a source.
+type Card struct {
+	Ref        string    `json:"ref"`
+	Source     string    `json:"source"`
+	SourceKind string    `json:"source_kind"`
+	Chat       string    `json:"chat"`
+	Author     string    `json:"author"`
+	FromOwner  bool      `json:"from_owner,omitempty"`
+	Subject    string    `json:"subject,omitempty"`
+	Body       string    `json:"body"`
+	Link       string    `json:"link,omitempty"`
+	SentAt     time.Time `json:"sent_at"`
 }
 
 // Context is what the panel beside a conversation shows: the agent, what it reads, and what it sees in its lane.
