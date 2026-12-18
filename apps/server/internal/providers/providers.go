@@ -53,14 +53,16 @@ func NewStore(db *sql.DB, box *secretbox.Box, now func() time.Time) *Store {
 	return &Store{db: db, box: box, now: now}
 }
 
-const columns = `id, name, kind, base_url, model, api_key IS NOT NULL, instructions, system_prompt, context_template, created_at, updated_at`
+const columns = `id, name, kind, base_url, model, api_key IS NOT NULL, instructions, system_prompt, context_template, last_error, last_error_status, last_error_at, created_at, updated_at`
 
 type scanner interface{ Scan(...any) error }
 
 func scan(row scanner, extra ...any) (Provider, error) {
 	var p Provider
 	var created, updated int64
-	err := row.Scan(append([]any{&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.Model, &p.HasAPIKey, &p.Instructions, &p.SystemPrompt, &p.ContextTemplate, &created, &updated}, extra...)...)
+	var failedAt sql.NullInt64
+	err := row.Scan(append([]any{&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.Model, &p.HasAPIKey, &p.Instructions, &p.SystemPrompt, &p.ContextTemplate,
+		&p.LastError, &p.LastErrorStatus, &failedAt, &created, &updated}, extra...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Provider{}, ErrNotFound
 	}
@@ -69,6 +71,10 @@ func scan(row scanner, extra ...any) (Provider, error) {
 	}
 	p.CreatedAt = time.Unix(created, 0).UTC()
 	p.UpdatedAt = time.Unix(updated, 0).UTC()
+	if failedAt.Valid {
+		at := time.Unix(failedAt.Int64, 0).UTC()
+		p.LastErrorAt = &at
+	}
 	return p, nil
 }
 
@@ -292,6 +298,19 @@ func (s *Store) WithKey(ctx context.Context, id int64) (Provider, string, error)
 		return Provider{}, "", err
 	}
 	return list[0], string(key), nil
+}
+
+// Failed keeps why the agent's last call failed; status is the HTTP status, or 0 when it answered something unusable.
+func (s *Store) Failed(ctx context.Context, id int64, status int, reason string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE ai_providers SET last_error = ?, last_error_status = ?, last_error_at = ? WHERE id = ?`,
+		reason, status, s.now().Unix(), id)
+	return err
+}
+
+// Answered clears the last failure once the agent answers.
+func (s *Store) Answered(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE ai_providers SET last_error = '', last_error_status = 0, last_error_at = NULL WHERE id = ? AND last_error_at IS NOT NULL`, id)
+	return err
 }
 
 func (s *Store) Delete(ctx context.Context, id int64) error {

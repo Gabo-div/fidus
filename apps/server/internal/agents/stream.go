@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -176,8 +175,9 @@ func streamRequest(ctx context.Context, client *http.Client, url, key string, bo
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
-		resp.Body.Close()
-		return nil, fmt.Errorf("agent answered %d", resp.StatusCode)
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return nil, refusal(resp.StatusCode, data, key)
 	}
 	return resp, nil
 }

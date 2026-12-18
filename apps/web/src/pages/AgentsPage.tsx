@@ -329,6 +329,18 @@ export default function AgentsPage() {
                     <Pencil aria-hidden className="size-[15px]" />
                   </Button>
                 </div>
+                {p.last_error_at && (
+                  <p
+                    role="alert"
+                    className="mx-4 mb-3 flex items-start gap-2 rounded-xl border border-accent/35 bg-accent/8 px-3 py-2.5 text-[13px] leading-[18px] text-accent-ink"
+                  >
+                    <CircleAlert aria-hidden className="mt-px size-[15px] shrink-0" />
+                    <span>
+                      {p.last_error_status ? `Refused (${p.last_error_status})` : 'Failing'}
+                      {p.last_error ? `: ${p.last_error}` : ''}
+                    </span>
+                  </p>
+                )}
                 <dl className="grid grid-cols-[84px_minmax(0,1fr)] gap-x-3 gap-y-2 px-4 pb-4 text-[13px] leading-[18px]">
                   <dt className="text-muted">Model</dt>
                   <dd className="font-mono text-[12.5px] text-ink-2">{p.model}</dd>

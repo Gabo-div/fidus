@@ -127,6 +127,9 @@ func (s *Syncer) SyncSource(ctx context.Context, id int64) (ingest.Result, error
 		return ingest.Result{}, ErrStale
 	}
 	res, err := s.pipeline.Ingest(ctx, id, batch.Messages)
+	if _, ok := errors.AsType[*ingest.AgentError](err); ok {
+		return res, err
+	}
 	if err != nil {
 		return res, s.fail(ctx, id, err.Error())
 	}

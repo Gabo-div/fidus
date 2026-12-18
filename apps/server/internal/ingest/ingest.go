@@ -7,7 +7,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,6 +91,29 @@ type Pipeline struct {
 	day       string
 	readToday map[int64]int
 	bySender  map[string]int
+}
+
+// AgentError is a batch the source's agent did not answer; the source itself read fine.
+type AgentError struct {
+	AgentID int64
+	Source  string
+	Err     error
+}
+
+func (e *AgentError) Error() string { return "agent for " + e.Source + ": " + e.Err.Error() }
+func (e *AgentError) Unwrap() error { return e.Err }
+
+// RecordAnswer keeps an agent's last failure with the status and reason its provider gave, or clears it, so Health
+// can name the agent instead of its sources. It is written even when the call ran out of time.
+func RecordAnswer(ctx context.Context, store *providers.Store, agentID int64, failure error) error {
+	ctx = context.WithoutCancel(ctx)
+	if failure == nil {
+		return store.Answered(ctx, agentID)
+	}
+	if refused, ok := errors.AsType[*agents.Refused](failure); ok {
+		return store.Failed(ctx, agentID, refused.Status, refused.Message)
+	}
+	return store.Failed(ctx, agentID, 0, failure.Error())
 }
 
 func New(db *sql.DB, s *sources.Store, t *tasks.Store, m *memory.Store, p *providers.Store, client ClientFor, now func() time.Time) *Pipeline {
@@ -406,8 +428,11 @@ func (p *Pipeline) process(ctx context.Context, src sources.Source, agent provid
 		req.Messages = append(req.Messages, toAgent(m))
 	}
 	proposal, err := client.Propose(ctx, req)
+	if err := RecordAnswer(ctx, p.providers, agent.ID, err); err != nil {
+		return Result{}, err
+	}
 	if err != nil {
-		return Result{}, fmt.Errorf("agent for %s: %w", src.Name, err)
+		return Result{}, &AgentError{AgentID: agent.ID, Source: src.Name, Err: err}
 	}
 
 	var res Result

@@ -70,7 +70,7 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 	if err := c.areas(ctx, r, agents, reads); err != nil {
 		return Report{}, err
 	}
-	c.sources(r, srcs)
+	c.sources(r, srcs, agents)
 	c.outputs(r, outs)
 	out := Report{Issues: r.issues, CheckedAt: c.Now()}
 	if out.Issues == nil {
@@ -243,6 +243,8 @@ func (c *Checker) agents(ctx context.Context, r *report, agents []providers.Prov
 				msg = "It has no Claude Code token."
 			}
 			r.add(AreaAgents, SeverityError, a.Name, msg, "Run claude setup-token on a computer signed in to your Claude account and paste the token in the agent.", "/agents")
+		case a.LastErrorAt != nil:
+			r.add(AreaAgents, SeverityError, a.Name, failure(a), failureFix(a.LastErrorStatus), "/agents")
 		case !res.OK:
 			r.add(AreaAgents, SeverityWarning, a.Name, fmt.Sprintf("It answered %d when tested.", res.Status), "Check its address and model in Agents.", "/agents")
 		}
@@ -252,6 +254,30 @@ func (c *Checker) agents(ctx context.Context, r *report, agents []providers.Prov
 	}
 }
 
+func failure(a providers.Provider) string {
+	if a.LastErrorStatus == 0 {
+		return "Its last answer could not be used: " + a.LastError + "."
+	}
+	msg := fmt.Sprintf("Its provider refused the last request (%d)", a.LastErrorStatus)
+	if a.LastError == "" {
+		return msg + "."
+	}
+	return msg + ": " + strings.TrimSuffix(a.LastError, ".") + "."
+}
+
+func failureFix(status int) string {
+	const after = " Its sources catch up on their own once it answers."
+	switch status {
+	case http.StatusPaymentRequired:
+		return "Add credits with the provider, or raise the key's credit limit." + after
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "Edit the agent and paste a valid key." + after
+	case http.StatusTooManyRequests:
+		return "The provider is limiting it; wait, or raise the key's rate limit with the provider." + after
+	}
+	return "Open it in Agents and test the connection." + after
+}
+
 func reachFix(a providers.Provider) string {
 	if a.Kind == providers.KindClaudeCode {
 		return "Start the claude service (docker compose up -d claude). In development it is not reachable from outside compose."
@@ -259,7 +285,13 @@ func reachFix(a providers.Provider) string {
 	return "Check the agent's address and your connection."
 }
 
-func (c *Checker) sources(r *report, srcs []sources.Source) {
+func (c *Checker) sources(r *report, srcs []sources.Source, agents []providers.Provider) {
+	failing := map[int64]string{}
+	for _, a := range agents {
+		if a.LastErrorAt != nil {
+			failing[a.ID] = a.Name
+		}
+	}
 	if len(srcs) == 0 {
 		r.add(AreaSources, SeverityWarning, "Sources", "There is nothing to read yet.", "Add Gmail, WhatsApp or Telegram in Sources.", "/sources")
 		return
@@ -268,6 +300,8 @@ func (c *Checker) sources(r *report, srcs []sources.Source) {
 		switch {
 		case s.ProviderID == nil:
 			r.add(AreaSources, SeverityWarning, s.Name, "It has no agent, so it is never read.", "Choose an agent for it in Sources.", "/sources")
+		case s.Enabled && failing[*s.ProviderID] != "":
+			r.add(AreaSources, SeverityWarning, s.Name, "It is waiting for its agent, "+failing[*s.ProviderID]+", which is failing.", "Fix the agent first; what this source read is not lost.", "/agents")
 		case s.Status == sources.StatusError:
 			r.add(AreaSources, SeverityError, s.Name, "It stopped working: "+s.LastError, "Reconnect it in Sources.", "/sources")
 		case s.Status == sources.StatusDisconnected && s.Enabled:

@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/agents"
 	"github.com/Gabo-div/n8n-assistant/server/internal/chat"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 )
@@ -155,7 +156,7 @@ func (h *handlers) sendChat(c *gin.Context) {
 		chatFailed(c, err)
 	default:
 		slog.Warn("an agent did not answer in a chat", "conversation", id, "err", err)
-		fail(c, http.StatusBadGateway, "the agent did not answer; try again")
+		fail(c, http.StatusBadGateway, unanswered(err))
 	}
 }
 
@@ -191,7 +192,7 @@ func (h *handlers) streamChat(c *gin.Context, ctx context.Context, id int64, tex
 		send("error", map[string]string{"error": "this agent cannot chat"})
 	default:
 		slog.Warn("an agent did not answer in a chat", "conversation", id, "err", err)
-		send("error", map[string]string{"error": "the agent did not answer; try again"})
+		send("error", map[string]string{"error": unanswered(err)})
 	}
 }
 
@@ -221,3 +222,14 @@ func (h *handlers) settleChatAction(c *gin.Context, apply bool) {
 
 func (h *handlers) applyChatAction(c *gin.Context)   { h.settleChatAction(c, true) }
 func (h *handlers) dismissChatAction(c *gin.Context) { h.settleChatAction(c, false) }
+
+func unanswered(err error) string {
+	if refused, ok := errors.AsType[*agents.Refused](err); ok {
+		msg := fmt.Sprintf("the agent's provider refused (%d)", refused.Status)
+		if refused.Message != "" {
+			msg += ": " + refused.Message
+		}
+		return msg
+	}
+	return "the agent did not answer; try again"
+}

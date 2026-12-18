@@ -20,9 +20,14 @@ type Provider struct {
 	Areas []string `json:"areas"`
 	// Instructions are added to every prompt of this agent. SystemPrompt and ContextTemplate replace the default
 	// templates when set; empty means the default.
-	Instructions    string    `json:"instructions,omitempty"`
-	SystemPrompt    string    `json:"system_prompt,omitempty"`
-	ContextTemplate string    `json:"context_template,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	Instructions    string `json:"instructions,omitempty"`
+	SystemPrompt    string `json:"system_prompt,omitempty"`
+	ContextTemplate string `json:"context_template,omitempty"`
+	// LastError is why the agent's last call failed, until it answers again; LastErrorStatus is the HTTP status,
+	// 0 when it answered but not in the expected shape.
+	LastError       string     `json:"last_error,omitempty"`
+	LastErrorStatus int        `json:"last_error_status,omitempty"`
+	LastErrorAt     *time.Time `json:"last_error_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }

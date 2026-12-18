@@ -360,7 +360,7 @@ func post(ctx context.Context, client *http.Client, url, key string, body any, o
 		return err
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("agent answered %d", resp.StatusCode)
+		return refusal(resp.StatusCode, data, key)
 	}
 	return json.Unmarshal(data, out)
 }

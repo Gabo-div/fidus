@@ -38,6 +38,13 @@ export interface Provider {
   instructions?: string
   system_prompt?: string
   context_template?: string
+  /**
+   * LastError is why the agent's last call failed, until it answers again; LastErrorStatus is the HTTP status,
+   * 0 when it answered but not in the expected shape.
+   */
+  last_error?: string
+  last_error_status?: number /* int */
+  last_error_at?: string
   created_at: string
   updated_at: string
 }

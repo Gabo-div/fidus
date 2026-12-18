@@ -319,6 +319,9 @@ func (s *Service) SendStream(ctx context.Context, id int64, text string, emit fu
 		} else {
 			reply, err = chatter.Chat(ctx, req)
 		}
+		if err := ingest.RecordAnswer(ctx, s.providers, agent.ID, err); err != nil {
+			return nil, err
+		}
 		if err != nil {
 			return nil, fmt.Errorf("chat: %w", err)
 		}
