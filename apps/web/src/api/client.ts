@@ -167,6 +167,10 @@ export const api = {
   outputLink: (id: number, signal?: AbortSignal) => request<OutputLink>('GET', `/api/outputs/${id}/link`, undefined, signal),
   sendOutput: (id: number) => request('POST', `/api/outputs/${id}/send`),
 
+  listAccessTokens: (signal?: AbortSignal) => request<T.AccessTokenList>('GET', '/api/access/tokens', undefined, signal),
+  createAccessToken: (body: T.CreateAccessTokenRequest) => request<T.CreatedAccessToken>('POST', '/api/access/tokens', body),
+  revokeAccessToken: (id: number) => request('DELETE', `/api/access/tokens/${id}`),
+
   healthChecks: (signal?: AbortSignal) => request<HealthReport>('GET', '/api/health/checks', undefined, signal),
   activity: (limit: number, signal?: AbortSignal) => request<T.ActivityList>('GET', `/api/activity?limit=${limit}`, undefined, signal),
   stats: (days: number, signal?: AbortSignal) => request<Proposals>('GET', `/api/stats?days=${days}`, undefined, signal),

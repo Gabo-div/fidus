@@ -332,3 +332,27 @@ type DiscardList struct {
 type ReviewSettings struct {
 	AutoAccept *int `json:"auto_accept" binding:"omitempty,min=50,max=100" tstype:"number | null"`
 }
+
+// AccessToken is one outside agent's MCP access; ProviderID null means it sees everything.
+type AccessToken struct {
+	ID         int64      `json:"id"`
+	Name       string     `json:"name"`
+	ProviderID *int64     `json:"provider_id" tstype:"number | null"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at" tstype:"string | null"`
+}
+
+type AccessTokenList struct {
+	Tokens []AccessToken `json:"tokens"`
+}
+
+type CreateAccessTokenRequest struct {
+	Name       string `json:"name" binding:"required,max=60"`
+	ProviderID *int64 `json:"provider_id" binding:"omitempty,min=1" tstype:"number | null"`
+}
+
+// CreatedAccessToken is the only answer that carries the secret.
+type CreatedAccessToken struct {
+	Token  AccessToken `json:"token"`
+	Secret string      `json:"secret"`
+}

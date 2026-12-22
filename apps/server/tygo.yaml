@@ -42,7 +42,7 @@ packages:
     enum_style: "union"
   - path: "github.com/Gabo-div/n8n-assistant/server/internal/api"
     output_path: "../web/src/api/types/api.ts"
-    exclude_files: ["api.go", "handlers.go", "static.go", "sources_handlers.go", "outputs_handlers.go", "modes_handlers.go", "health_handlers.go", "chat_handlers.go", "api_test.go"]
+    exclude_files: ["api.go", "handlers.go", "static.go", "sources_handlers.go", "outputs_handlers.go", "modes_handlers.go", "health_handlers.go", "chat_handlers.go", "access_handlers.go", "api_test.go"]
     type_mappings:
       tasks.Task: "tasks.Task"
       tasks.Status: "tasks.Status"

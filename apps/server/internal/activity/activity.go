@@ -47,6 +47,13 @@ func (s *Store) ForTask(ctx context.Context, taskID int64, kind Kind) ([]Entry, 
 		WHERE task_id = ? AND kind = ? ORDER BY at DESC, id DESC LIMIT 100`, taskID, kind)
 }
 
+// OfTask lists every entry about a task, newest first.
+func (s *Store) OfTask(ctx context.Context, taskID int64) ([]Entry, error) {
+	return s.query(ctx, `
+		SELECT id, at, kind, subject, detail, task_id, fact_id, source_id FROM activity
+		WHERE task_id = ? ORDER BY at DESC, id DESC LIMIT 100`, taskID)
+}
+
 func (s *Store) query(ctx context.Context, q string, args ...any) ([]Entry, error) {
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {

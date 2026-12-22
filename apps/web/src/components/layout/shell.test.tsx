@@ -88,3 +88,12 @@ describe('The menu on a wide screen', () => {
     expect(screen.getByRole('button', { name: 'Expand the menu' })).toBeInTheDocument()
   })
 })
+
+describe('The menu', () => {
+  it('links to Access right after Outputs', async () => {
+    at(1280)
+    const nav = await screen.findByRole('navigation', { name: 'Principal' })
+    const links = Array.from(nav.querySelectorAll('a')).map((a) => a.getAttribute('href'))
+    expect(links.indexOf('/access')).toBe(links.indexOf('/outputs') + 1)
+  })
+})

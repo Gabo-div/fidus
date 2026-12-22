@@ -317,3 +317,27 @@ export interface DiscardList {
 export interface ReviewSettings {
   auto_accept?: number | null
 }
+/**
+ * AccessToken is one outside agent's MCP access; ProviderID null means it sees everything.
+ */
+export interface AccessToken {
+  id: number /* int64 */
+  name: string
+  provider_id?: number | null
+  created_at: string
+  last_used_at?: string | null
+}
+export interface AccessTokenList {
+  tokens: AccessToken[]
+}
+export interface CreateAccessTokenRequest {
+  name: string
+  provider_id?: number | null
+}
+/**
+ * CreatedAccessToken is the only answer that carries the secret.
+ */
+export interface CreatedAccessToken {
+  token: AccessToken
+  secret: string
+}

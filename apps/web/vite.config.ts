@@ -10,7 +10,7 @@ export default defineConfig({
   },
   server: {
     host: '127.0.0.1',
-    proxy: { '/api': 'http://127.0.0.1:8080' },
+    proxy: { '/api': 'http://127.0.0.1:8080', '/mcp': 'http://127.0.0.1:8080' },
     // Lets the dev server be opened through `tailscale serve`.
     allowedHosts: ['.ts.net'],
   },

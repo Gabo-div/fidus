@@ -36,6 +36,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/health"
 	"github.com/Gabo-div/n8n-assistant/server/internal/inbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
+	"github.com/Gabo-div/n8n-assistant/server/internal/mcpserver"
 	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
@@ -61,6 +62,7 @@ func Core() fx.Option {
 			openDB,
 			func(cfg config.Config) (*secretbox.Box, error) { return secretbox.New(cfg.SecretKey) },
 			auth.NewService,
+			auth.NewTokens,
 			func(conn *sql.DB, cfg config.Config, now func() time.Time) *tasks.Store {
 				return tasks.NewStore(conn, now).In(cfg.Location)
 			},
@@ -94,6 +96,15 @@ func Serve() fx.Option {
 					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(10, time.Minute, now) },
 					fx.ResultTags(`name:"oauth"`),
 				),
+				fx.Annotate(
+					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(10, time.Minute, now) },
+					fx.ResultTags(`name:"mcp_failures"`),
+				),
+				fx.Annotate(
+					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(120, time.Minute, now) },
+					fx.ResultTags(`name:"mcp_calls"`),
+				),
+				newMCP,
 				func(p *providers.Store) *providers.Checker {
 					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second})
 				},
@@ -151,6 +162,18 @@ type handlerDeps struct {
 	Health       *health.Checker
 	Connectors   map[sources.Kind]connect.Connector
 	Chat         *chat.Service
+	Tokens       *auth.Tokens
+	MCP          *mcpserver.Server
+	MCPFailures  *auth.Limiter `name:"mcp_failures"`
+	MCPCalls     *auth.Limiter `name:"mcp_calls"`
+}
+
+// newMCP builds the read-only MCP server over the same stores the app uses.
+func newMCP(cfg config.Config, t *tasks.Store, m *memory.Store, s *sources.Store, p *providers.Store, md *modes.Store, a *activity.Store, h *health.Checker, now func() time.Time) *mcpserver.Server {
+	return mcpserver.New(mcpserver.Deps{
+		Tasks: t, Facts: m, Sources: s, Agents: p, Modes: md, Activity: a,
+		Health: h.Run, Location: cfg.Location, Now: now,
+	})
 }
 
 // newConnectors reads the sources that sign in with a token or key the owner pastes.
@@ -198,6 +221,10 @@ func newHandler(d handlerDeps) http.Handler {
 		Syncer:        d.Syncer,
 		Static:        web.Files(),
 		SecureCookies: d.Config.SecureCookies,
+		Tokens:        d.Tokens,
+		MCP:           d.MCP.Handler(),
+		MCPFailures:   d.MCPFailures,
+		MCPCalls:      d.MCPCalls,
 	})
 }
 

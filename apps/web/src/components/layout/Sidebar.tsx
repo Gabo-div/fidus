@@ -3,6 +3,7 @@ import {
   Bot,
   Cable,
   HeartPulse,
+  KeyRound,
   LayoutGrid,
   LogOut,
   MessagesSquare,
@@ -73,6 +74,7 @@ export function Sidebar({ collapsed, onToggle, onSearch, drawer, onNavigate }: P
     { to: '/sources', label: 'Sources', icon: Cable },
     { to: '/agents', label: 'Agents', icon: Bot },
     { to: '/outputs', label: 'Outputs', icon: Send },
+    { to: '/access', label: 'Access', icon: KeyRound },
     { to: '/health', label: 'Health', icon: HeartPulse, count: health.data?.errors ?? 0, tone: 'accent' },
   ]
 

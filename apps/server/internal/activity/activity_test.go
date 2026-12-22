@@ -82,3 +82,32 @@ func TestProposalsPerDayInTheOwnerTimezone(t *testing.T) {
 		t.Fatalf("sources %+v", stats.Sources)
 	}
 }
+
+func TestOfTaskListsEveryKindNewestFirst(t *testing.T) {
+	conn := testutil.DB(t)
+	ctx := context.Background()
+	base := testutil.NewClock().Now()
+	var one, two int64
+	for _, id := range []*int64{&one, &two} {
+		if err := conn.QueryRow(`INSERT INTO tasks (title, status, position, created_at, updated_at) VALUES ('t', 'todo', 1, 0, 0) RETURNING id`).Scan(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, e := range []Entry{
+		{Kind: KindTaskCreated, Subject: "created", TaskID: &one},
+		{Kind: KindTaskUpdated, Subject: "updated", TaskID: &one},
+		{Kind: KindTaskCreated, Subject: "other task", TaskID: &two},
+		{Kind: KindTaskMoved, Subject: "moved", TaskID: &one},
+	} {
+		if err := Record(ctx, conn, base.Add(time.Duration(i)*time.Minute), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := NewStore(conn, nil).OfTask(ctx, one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 3 || list[0].Subject != "moved" || list[1].Subject != "updated" || list[2].Subject != "created" {
+		t.Fatalf("got %+v", list)
+	}
+}
