@@ -104,7 +104,7 @@ func NewHandler(d Deps) http.Handler {
 	binding.EnableDecoderDisallowUnknownFields = true
 
 	engine := gin.New()
-	engine.Use(gin.Recovery(), limitBody)
+	engine.Use(gin.Recovery())
 	// Clients connect directly or through tailscale serve on loopback; Gin never trusts forwarded headers,
 	// and only the login limiter reads them, for requests from loopback or the Docker gateway (clientIdentity).
 	if err := engine.SetTrustedProxies(nil); err != nil {
@@ -112,7 +112,7 @@ func NewHandler(d Deps) http.Handler {
 	}
 
 	h := &handlers{d: d, cookie: cookieName(d.SecureCookies)}
-	api := engine.Group("/api")
+	api := engine.Group("/api", limitBody)
 	api.GET("/health", h.health)
 	api.POST("/auth/login", rateLimit(d.Limiter), h.login)
 	// Google redirects here without the SameSite=Strict session cookie; the single-use state authenticates it, and

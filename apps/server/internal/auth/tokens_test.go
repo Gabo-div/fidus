@@ -217,3 +217,114 @@ func TestListIsNewestFirst(t *testing.T) {
 		t.Fatalf("List = %+v, %v", list, err)
 	}
 }
+
+func addSourceChat(t *testing.T, db *sql.DB, kind string, providerID *int64, ref, chatKind string) int64 {
+	t.Helper()
+	res, err := db.Exec(`INSERT INTO sources (name, kind, enabled, status, provider_id, filter_mode, created_at, updated_at) VALUES (?, ?, 1, 'connected', ?, 'all', 0, 0)`,
+		"src-"+kind, kind, providerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, _ := res.LastInsertId()
+	if ref != "" {
+		if _, err := db.Exec(`INSERT INTO source_chats (source_id, ref, name, kind, selected) VALUES (?, ?, 'Chat', ?, 1)`, sid, ref, chatKind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sid
+}
+
+func TestWritePermissionsValidationAndRoundTrip(t *testing.T) {
+	tokens, db, _ := tokenSetup(t)
+	ctx := context.Background()
+	work := addAgent(t, db)
+	otherRes, err := db.Exec(`INSERT INTO ai_providers (name, kind, base_url, model, created_at, updated_at) VALUES ('Personal', 'openai', 'http://y', 'm', 0, 0)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	personal, _ := otherRes.LastInsertId()
+
+	waWork := addSourceChat(t, db, "whatsapp", &work, "584141234567@s.whatsapp.net", "person")
+	if _, err := db.Exec(`INSERT INTO source_chats (source_id, ref, name, kind, selected) VALUES (?, '123@newsletter', 'News', 'channel', 1)`, waWork); err != nil {
+		t.Fatal(err)
+	}
+	tgPersonal := addSourceChat(t, db, "telegram", &personal, "user:42", "person")
+	gmailSrc := addSourceChat(t, db, "gmail", &work, "inbox", "group")
+
+	// Rejects write chats when no write permission is enabled.
+	if _, _, err := tokens.CreateWithOptions(ctx, "Bad", TokenOptions{
+		WriteChats: []WriteChatInput{{SourceID: waWork, ChatRef: "584141234567@s.whatsapp.net"}},
+	}); !errors.Is(err, ErrWriteNotEnabled) {
+		t.Errorf("write chats without flag = %v, want ErrWriteNotEnabled", err)
+	}
+
+	// Rejects enabling write access with an empty allowlist.
+	if _, _, err := tokens.CreateWithOptions(ctx, "EmptyWA", TokenOptions{AllowWhatsAppSend: true}); !errors.Is(err, ErrWriteChatsRequired) {
+		t.Errorf("empty WA allowlist = %v, want ErrWriteChatsRequired", err)
+	}
+	if _, _, err := tokens.CreateWithOptions(ctx, "EmptyTG", TokenOptions{AllowTelegramSend: true}); !errors.Is(err, ErrWriteChatsRequired) {
+		t.Errorf("empty TG allowlist = %v, want ErrWriteChatsRequired", err)
+	}
+
+	// Rejects unknown chat refs, non-messaging sources, newsletters, platform mismatches, and out-of-lane sources.
+	for name, opts := range map[string]TokenOptions{
+		"unknown ref": {
+			AllowWhatsAppSend: true,
+			WriteChats:        []WriteChatInput{{SourceID: waWork, ChatRef: "999@s.whatsapp.net"}},
+		},
+		"gmail source": {
+			AllowWhatsAppSend: true,
+			WriteChats:        []WriteChatInput{{SourceID: gmailSrc, ChatRef: "inbox"}},
+		},
+		"whatsapp newsletter": {
+			AllowWhatsAppSend: true,
+			WriteChats:        []WriteChatInput{{SourceID: waWork, ChatRef: "123@newsletter"}},
+		},
+		"platform mismatch": {
+			AllowWhatsAppSend: true,
+			WriteChats:        []WriteChatInput{{SourceID: tgPersonal, ChatRef: "user:42"}},
+		},
+		"outside lane": {
+			ProviderID:        &work,
+			AllowTelegramSend: true,
+			WriteChats:        []WriteChatInput{{SourceID: tgPersonal, ChatRef: "user:42"}},
+		},
+	} {
+		_, _, err := tokens.CreateWithOptions(ctx, name, opts)
+		if name == "outside lane" {
+			if !errors.Is(err, ErrWriteChatOutsideLane) {
+				t.Errorf("%s: got %v, want ErrWriteChatOutsideLane", name, err)
+			}
+		} else if !errors.Is(err, ErrInvalidWriteChat) {
+			t.Errorf("%s: got %v, want ErrInvalidWriteChat", name, err)
+		}
+	}
+
+	// Valid creation deduplicates allowlist entries and round-trips through Verify and List.
+	created, secret, err := tokens.CreateWithOptions(ctx, "Sender", TokenOptions{
+		AllowWhatsAppSend: true,
+		AllowTelegramSend: true,
+		WriteChats: []WriteChatInput{
+			{SourceID: waWork, ChatRef: "584141234567@s.whatsapp.net"},
+			{SourceID: waWork, ChatRef: " 584141234567@s.whatsapp.net "},
+			{SourceID: tgPersonal, ChatRef: "user:42"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created.AllowWhatsAppSend || !created.AllowTelegramSend || !created.CanSend() || len(created.WriteChats) != 2 {
+		t.Fatalf("created = %+v", created)
+	}
+	verified, err := tokens.Verify(ctx, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !verified.AllowWhatsAppSend || !verified.AllowTelegramSend || len(verified.WriteChats) != 2 {
+		t.Fatalf("verified = %+v", verified)
+	}
+	list, err := tokens.List(ctx)
+	if err != nil || len(list) != 1 || len(list[0].WriteChats) != 2 {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+}

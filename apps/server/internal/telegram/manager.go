@@ -62,9 +62,10 @@ type conn struct {
 	inputs chan input
 	mu     sync.Mutex
 	login  Login
-	// api and photos are set once the chats are listed, for downloading chat pictures.
+	// api, photos and peers are set once the chats are listed, for downloading chat pictures and sending to allowlisted chats.
 	api    *tg.Client
 	photos map[string]tg.InputFileLocationClass
+	peers  map[string]tg.InputPeerClass
 }
 
 func (c *conn) state() Login {
@@ -95,6 +96,12 @@ type Manager struct {
 
 	mu    sync.Mutex
 	conns map[int64]*conn
+	// send hooks deliver messages/media/reactions and read history; tests swap them so nothing reaches Telegram.
+	sendText  func(context.Context, *tg.Client, tg.InputPeerClass, string, int, int64) (string, error)
+	sendMedia func(context.Context, *tg.Client, tg.InputPeerClass, MediaUpload, int, int64) (string, error)
+	react     func(context.Context, *tg.Client, tg.InputPeerClass, int, string) error
+	history   func(context.Context, *tg.Client, tg.InputPeerClass, int) ([]ChatMessage, error)
+	download  func(context.Context, *tg.Client, tg.InputPeerClass, int, bool) (MediaDownload, error)
 }
 
 func NewManager(appID int, appHash, dir string, s *sources.Store, box *secretbox.Box, in *inbox.Store, now func() time.Time) *Manager {

@@ -104,6 +104,10 @@ func Serve() fx.Option {
 					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(120, time.Minute, now) },
 					fx.ResultTags(`name:"mcp_calls"`),
 				),
+				fx.Annotate(
+					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(20, time.Minute, now) },
+					fx.ResultTags(`name:"mcp_sends"`),
+				),
 				newMCP,
 				func(p *providers.Store) *providers.Checker {
 					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second})
@@ -168,12 +172,119 @@ type handlerDeps struct {
 	MCPCalls     *auth.Limiter `name:"mcp_calls"`
 }
 
-// newMCP builds the read-only MCP server over the same stores the app uses.
-func newMCP(cfg config.Config, t *tasks.Store, m *memory.Store, s *sources.Store, p *providers.Store, md *modes.Store, a *activity.Store, h *health.Checker, now func() time.Time) *mcpserver.Server {
+type mcpDeps struct {
+	fx.In
+	Config      config.Config
+	Tasks       *tasks.Store
+	Memory      *memory.Store
+	Sources     *sources.Store
+	Providers   *providers.Store
+	Modes       *modes.Store
+	Activity    *activity.Store
+	Health      *health.Checker
+	WhatsApp    *whatsapp.Manager
+	Telegram    *telegram.Manager
+	SendLimiter *auth.Limiter `name:"mcp_sends"`
+	Now         func() time.Time
+}
+
+// newMCP builds the MCP server over the same stores the app uses.
+// WhatsApp and Telegram messaging tools are only registered for tokens explicitly granted write access at creation.
+func newMCP(d mcpDeps) *mcpserver.Server {
+	var wa, tg mcpserver.Messenger
+	if d.WhatsApp != nil {
+		wa = waMessenger{m: d.WhatsApp}
+	}
+	if d.Telegram != nil {
+		tg = tgMessenger{m: d.Telegram}
+	}
 	return mcpserver.New(mcpserver.Deps{
-		Tasks: t, Facts: m, Sources: s, Agents: p, Modes: md, Activity: a,
-		Health: h.Run, Location: cfg.Location, Now: now,
+		Tasks: d.Tasks, Facts: d.Memory, Sources: d.Sources, Agents: d.Providers, Modes: d.Modes,
+		Activity: d.Activity, ActivityWrite: d.Activity, WhatsApp: wa, Telegram: tg, SendLimiter: d.SendLimiter,
+		Health: d.Health.Run, Location: d.Config.Location, Now: d.Now,
 	})
+}
+
+type waMessenger struct{ m *whatsapp.Manager }
+
+func (w waMessenger) SendText(ctx context.Context, sourceID int64, chatRef, text, replyToID string) (string, error) {
+	return w.m.SendText(ctx, sourceID, chatRef, text, replyToID)
+}
+
+func (w waMessenger) SendMedia(ctx context.Context, sourceID int64, chatRef string, u mcpserver.PlatformMediaUpload) (string, error) {
+	return w.m.SendMedia(ctx, sourceID, chatRef, whatsapp.MediaUpload{
+		Kind: u.Kind, Data: u.Data, MimeType: u.MimeType, Filename: u.Filename, Caption: u.Caption,
+		AudioData: u.AudioData, Seconds: u.Seconds, Animated: u.Animated, Width: u.Width, Height: u.Height, ReplyToID: u.ReplyToID,
+	})
+}
+
+func (w waMessenger) React(ctx context.Context, sourceID int64, chatRef, messageID, emoji string) error {
+	return w.m.React(ctx, sourceID, chatRef, messageID, emoji)
+}
+
+func (w waMessenger) RecentMessages(ctx context.Context, sourceID int64, chatRef string, limit int) ([]mcpserver.PlatformMessage, error) {
+	list, err := w.m.RecentMessages(ctx, sourceID, chatRef, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mcpserver.PlatformMessage, 0, len(list))
+	for _, m := range list {
+		out = append(out, mcpserver.PlatformMessage{
+			ID: m.ID, Author: m.Author, FromMe: m.FromMe, SentAt: m.SentAt, Text: m.Text, ReplyToID: m.ReplyToID,
+			MediaKind: m.MediaKind, MediaMime: m.MediaMime, MediaSize: m.MediaSize, MediaFilename: m.MediaFilename,
+			QuotedMediaKind: m.QuotedMediaKind, QuotedMediaMime: m.QuotedMediaMime, QuotedMediaSize: m.QuotedMediaSize,
+		})
+	}
+	return out, nil
+}
+
+func (w waMessenger) DownloadMedia(ctx context.Context, sourceID int64, chatRef, messageID string, quoted bool) (mcpserver.PlatformMediaDownload, error) {
+	dl, err := w.m.DownloadMedia(ctx, sourceID, chatRef, messageID, quoted)
+	if err != nil {
+		return mcpserver.PlatformMediaDownload{}, err
+	}
+	return mcpserver.PlatformMediaDownload{Kind: dl.Kind, MimeType: dl.MimeType, Filename: dl.Filename, Data: dl.Data}, nil
+}
+
+type tgMessenger struct{ m *telegram.Manager }
+
+func (t tgMessenger) SendText(ctx context.Context, sourceID int64, chatRef, text, replyToID string) (string, error) {
+	return t.m.SendText(ctx, sourceID, chatRef, text, replyToID)
+}
+
+func (t tgMessenger) SendMedia(ctx context.Context, sourceID int64, chatRef string, u mcpserver.PlatformMediaUpload) (string, error) {
+	return t.m.SendMedia(ctx, sourceID, chatRef, telegram.MediaUpload{
+		Kind: u.Kind, Data: u.Data, MimeType: u.MimeType, Filename: u.Filename, Caption: u.Caption,
+		Seconds: u.Seconds, Width: u.Width, Height: u.Height, ReplyToID: u.ReplyToID,
+	})
+}
+
+func (t tgMessenger) React(ctx context.Context, sourceID int64, chatRef, messageID, emoji string) error {
+	return t.m.React(ctx, sourceID, chatRef, messageID, emoji)
+}
+
+func (t tgMessenger) RecentMessages(ctx context.Context, sourceID int64, chatRef string, limit int) ([]mcpserver.PlatformMessage, error) {
+	list, err := t.m.RecentMessages(ctx, sourceID, chatRef, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mcpserver.PlatformMessage, 0, len(list))
+	for _, m := range list {
+		out = append(out, mcpserver.PlatformMessage{
+			ID: m.ID, Author: m.Author, FromMe: m.FromMe, SentAt: m.SentAt, Text: m.Text, ReplyToID: m.ReplyToID,
+			MediaKind: m.MediaKind, MediaMime: m.MediaMime, MediaSize: m.MediaSize, MediaFilename: m.MediaFilename,
+			QuotedMediaKind: m.QuotedMediaKind, QuotedMediaMime: m.QuotedMediaMime, QuotedMediaSize: m.QuotedMediaSize,
+		})
+	}
+	return out, nil
+}
+
+func (t tgMessenger) DownloadMedia(ctx context.Context, sourceID int64, chatRef, messageID string, quoted bool) (mcpserver.PlatformMediaDownload, error) {
+	dl, err := t.m.DownloadMedia(ctx, sourceID, chatRef, messageID, quoted)
+	if err != nil {
+		return mcpserver.PlatformMediaDownload{}, err
+	}
+	return mcpserver.PlatformMediaDownload{Kind: dl.Kind, MimeType: dl.MimeType, Filename: dl.Filename, Data: dl.Data}, nil
 }
 
 // newConnectors reads the sources that sign in with a token or key the owner pastes.

@@ -106,17 +106,19 @@ Every setting in `.env.example` can be passed with `-e` (or `--env-file .env`). 
 
 ## Connecting an outside agent (MCP)
 
-Fidus is an MCP server at the address you open it on, plus `/mcp` (for example `https://fidus.example.ts.net/mcp`). It speaks Streamable HTTP and only reads: no tool creates, changes or deletes anything, and none makes Fidus read a source or send anything.
+Fidus is an MCP server at the address you open it on, plus `/mcp` (for example `https://fidus.example.ts.net/mcp`). It speaks Streamable HTTP. Tokens are read-only by default; you can explicitly opt a token into WhatsApp and/or Telegram sending on a fixed chat allowlist at creation time.
 
-1. Open **Access** in the app and press **New token**. Name it after the agent, and choose what it sees: everything, or one agent's lane (that agent's sources plus hand-made items in its areas or with no area).
+1. Open **Access** in the app and press **New token**. Name it after the agent, choose what it sees (everything, or one agent's lane), and optionally enable WhatsApp and/or Telegram write access with an explicit allowlist of chats.
 2. Copy the token: it is shown once. The dialog also gives the command for Claude Code:
    ```sh
    claude mcp add --transport http fidus https://fidus.example.ts.net/mcp --header "Authorization: Bearer <token>"
    ```
    and an `mcpServers` block for other clients.
-3. Revoke a token on the same page; its next request fails. The list shows when each token was last used.
+3. Revoke a token on the same page; its next request fails. The list shows each token's permissions and when it was last used.
 
-The outside agent's own provider receives whatever it reads, including names, phone numbers and the text of your messages. That text was written by other people and can try to steer an agent that has other tools (a shell, an email sender), so give each agent the narrowest view that works. Health and stats are offered only to tokens that see everything. Each token makes at most 120 calls a minute.
+Write-enabled tokens receive opaque `target_id` handles via `list_writable_chats` (raw phone numbers and chat IDs never leave Fidus), can inspect recent chat messages and download message media (`list_chat_messages`, `download_chat_media`), and can send text, media (stickers, sound stickers on WhatsApp, voice notes, audio, images, videos, documents), and emoji reactions (`send_*_message`, `send_*_media`, `react_*_message`) only to their allowlisted chats. Write permissions are immutable after creation, capped at 20 write actions per minute per token, re-check lane and source status on every call, and record every send/reaction in Activity.
+
+The outside agent's own provider receives whatever it reads, including names, phone numbers and the text of your messages. That text was written by other people and can try to steer an agent that has other tools (a shell, an email sender, or messaging write tools), so give each agent the narrowest view and chat allowlist that works. Health and stats are offered only to tokens that see everything. Each token makes at most 120 calls a minute.
 
 Cloud-hosted clients (claude.ai connectors and the like) cannot reach a loopback or tailnet address and need OAuth, so they can't connect.
 

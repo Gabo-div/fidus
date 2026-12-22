@@ -318,12 +318,22 @@ export interface ReviewSettings {
   auto_accept?: number | null
 }
 /**
+ * AccessTokenChat names one stored chat a write-enabled MCP token is allowed to message.
+ */
+export interface AccessTokenChat {
+  source_id: number /* int64 */
+  chat_ref: string
+}
+/**
  * AccessToken is one outside agent's MCP access; ProviderID null means it sees everything.
  */
 export interface AccessToken {
   id: number /* int64 */
   name: string
   provider_id?: number | null
+  allow_whatsapp_send: boolean
+  allow_telegram_send: boolean
+  write_chats: AccessTokenChat[]
   created_at: string
   last_used_at?: string | null
 }
@@ -333,6 +343,9 @@ export interface AccessTokenList {
 export interface CreateAccessTokenRequest {
   name: string
   provider_id?: number | null
+  allow_whatsapp_send?: boolean
+  allow_telegram_send?: boolean
+  write_chats?: AccessTokenChat[]
 }
 /**
  * CreatedAccessToken is the only answer that carries the secret.

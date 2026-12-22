@@ -147,6 +147,8 @@ function activityText(e: ActivityEntry): React.ReactNode {
       return <>You dismissed {s}</>
     case 'fact_confirmed':
       return <>You confirmed {s}</>
+    case 'mcp_message_sent':
+      return <>MCP sent a message to {s}</>
     case 'task_moved':
       return (
         <>

@@ -28,6 +28,11 @@ func NewStore(db *sql.DB, now func() time.Time) *Store {
 	return &Store{db: db, now: now}
 }
 
+// Record writes one standalone audit entry stamped with the store's clock.
+func (s *Store) Record(ctx context.Context, e Entry) error {
+	return Record(ctx, s.db, s.now().UTC(), e)
+}
+
 func nullable(v sql.NullInt64) *int64 {
 	if !v.Valid {
 		return nil

@@ -270,3 +270,79 @@ type Stats struct {
 	Days    []StatsDay    `json:"days" jsonschema:"proposals per day in the owner's time zone, oldest first"`
 	Sources []StatsSource `json:"sources" jsonschema:"proposals per source, most first"`
 }
+
+// WritableChat is one chat the owner explicitly allowlisted for this token at creation.
+// TargetID is an opaque per-token ID so raw phone numbers and chat IDs never leave Fidus.
+type WritableChat struct {
+	TargetID   int64  `json:"target_id" jsonschema:"opaque target id to pass to send_whatsapp_message or send_telegram_message"`
+	SourceID   int64  `json:"source_id"`
+	SourceName string `json:"source_name"`
+	Platform   string `json:"platform" jsonschema:"whatsapp or telegram"`
+	ChatName   string `json:"chat_name"`
+	ChatKind   string `json:"chat_kind" jsonschema:"person, group or channel"`
+	Ready      bool   `json:"ready" jsonschema:"true when the source is enabled and connected"`
+}
+
+type WritableChatList struct {
+	Chats  []WritableChat `json:"chats"`
+	Notice string         `json:"notice"`
+}
+
+type SendResult struct {
+	Sent       bool   `json:"sent"`
+	TargetID   int64  `json:"target_id"`
+	SourceID   int64  `json:"source_id"`
+	SourceName string `json:"source_name"`
+	Platform   string `json:"platform" jsonschema:"whatsapp or telegram"`
+	ChatName   string `json:"chat_name"`
+	Kind       string `json:"kind" jsonschema:"text, sticker, sound_sticker, voice, audio, image, video, or document"`
+	MessageID  string `json:"message_id,omitempty"`
+	SentAt     string `json:"sent_at"`
+}
+
+type ReactResult struct {
+	Reacted   bool   `json:"reacted"`
+	TargetID  int64  `json:"target_id"`
+	Platform  string `json:"platform" jsonschema:"whatsapp or telegram"`
+	ChatName  string `json:"chat_name"`
+	MessageID string `json:"message_id"`
+	Emoji     string `json:"emoji"`
+	SentAt    string `json:"sent_at"`
+}
+
+type RecentChatMessage struct {
+	ID              string `json:"message_id"`
+	Author          string `json:"author"`
+	FromMe          bool   `json:"from_me"`
+	SentAt          string `json:"sent_at"`
+	Text            string `json:"text"`
+	ReplyToID       string `json:"reply_to_id,omitempty"`
+	MediaKind       string `json:"media_kind,omitempty"`
+	MediaMime       string `json:"media_mime,omitempty"`
+	MediaSize       int64  `json:"media_size,omitempty"`
+	MediaFilename   string `json:"media_filename,omitempty"`
+	QuotedMediaKind string `json:"quoted_media_kind,omitempty"`
+	QuotedMediaMime string `json:"quoted_media_mime,omitempty"`
+	QuotedMediaSize int64  `json:"quoted_media_size,omitempty"`
+}
+
+type RecentChatMessages struct {
+	TargetID int64               `json:"target_id"`
+	Platform string              `json:"platform"`
+	ChatName string              `json:"chat_name"`
+	Messages []RecentChatMessage `json:"messages"`
+	Notice   string              `json:"notice"`
+}
+
+type DownloadedMedia struct {
+	TargetID   int64  `json:"target_id"`
+	Platform   string `json:"platform"`
+	MessageID  string `json:"message_id"`
+	Quoted     bool   `json:"quoted"`
+	Kind       string `json:"kind"`
+	MimeType   string `json:"mime_type"`
+	Filename   string `json:"filename,omitempty"`
+	Size       int    `json:"size"`
+	DataBase64 string `json:"data_base64"`
+	Notice     string `json:"notice"`
+}

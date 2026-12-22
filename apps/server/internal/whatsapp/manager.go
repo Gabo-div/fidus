@@ -63,6 +63,13 @@ type Manager struct {
 	syncs map[int64]*chatSync
 	// download fetches a message's media; tests swap it so nothing reaches WhatsApp.
 	download func(context.Context, *whatsmeow.Client, whatsmeow.DownloadableMessage) ([]byte, error)
+	// send hooks deliver messages/media/reactions; tests swap them so nothing reaches WhatsApp.
+	send      func(context.Context, *whatsmeow.Client, types.JID, string, *recentMsg) (string, error)
+	sendMedia func(context.Context, *whatsmeow.Client, types.JID, MediaUpload, *recentMsg) (string, error)
+	react     func(context.Context, *whatsmeow.Client, types.JID, types.JID, string, string) error
+
+	recentMu sync.Mutex
+	recent   map[int64][]recentMsg
 }
 
 func NewManager(path string, s *sources.Store, box *secretbox.Box, in *inbox.Store) (*Manager, error) {
@@ -88,7 +95,7 @@ func NewManager(path string, s *sources.Store, box *secretbox.Box, in *inbox.Sto
 	return &Manager{
 		db: conn, container: container, sources: s, box: box, inbox: in, log: log, base: base, stop: stop,
 		clients: map[int64]*whatsmeow.Client{}, pairing: map[int64]*pairSession{}, groups: map[types.JID]string{},
-		following: map[*whatsmeow.Client]bool{}, syncs: map[int64]*chatSync{},
+		following: map[*whatsmeow.Client]bool{}, syncs: map[int64]*chatSync{}, recent: map[int64][]recentMsg{},
 		download: func(ctx context.Context, cli *whatsmeow.Client, file whatsmeow.DownloadableMessage) ([]byte, error) {
 			return cli.Download(ctx, file)
 		},
@@ -312,6 +319,9 @@ func (m *Manager) Disconnect(ctx context.Context, id int64) error {
 		delete(m.pairing, id)
 	}
 	m.mu.Unlock()
+	m.recentMu.Lock()
+	delete(m.recent, id)
+	m.recentMu.Unlock()
 
 	if cli == nil {
 		if dev, err := m.device(ctx, id); err == nil && dev != nil {
@@ -351,6 +361,7 @@ func (m *Manager) handler(id int64, cli *whatsmeow.Client) whatsmeow.EventHandle
 		defer cancel()
 		switch evt := e.(type) {
 		case *events.Message:
+			m.remember(ctx, id, cli, evt)
 			msg, ok := toMessage(evt, m.chatName(ctx, cli, evt))
 			if !ok {
 				return true

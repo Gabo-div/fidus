@@ -295,6 +295,42 @@ func TestChatListNeverAsksTheConnector(t *testing.T) {
 	}
 }
 
+func TestAccessTokenWritePermissionsREST(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	ctx := context.Background()
+	store := sources.NewStore(h.db, h.clock.Now)
+	wa, err := store.Create(ctx, sources.New{Name: "WhatsApp", Kind: sources.KindWhatsApp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertChats(ctx, wa.ID, []sources.Chat{{Ref: "584141234567@s.whatsapp.net", Name: "Mom", Kind: sources.ChatPerson}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Enabling WhatsApp send without allowlisted chats returns 422.
+	if rec := h.do("POST", "/api/access/tokens", map[string]any{
+		"name":                "No chats",
+		"allow_whatsapp_send": true,
+	}); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("empty allowlist: %d %s", rec.Code, rec.Body)
+	}
+
+	// Enabling WhatsApp send with a valid stored chat succeeds and persists the allowlist.
+	rec := h.do("POST", "/api/access/tokens", map[string]any{
+		"name":                "WhatsApp Sender",
+		"allow_whatsapp_send": true,
+		"write_chats":         []map[string]any{{"source_id": wa.ID, "chat_ref": "584141234567@s.whatsapp.net"}},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create write token: %d %s", rec.Code, rec.Body)
+	}
+	created := decode[CreatedAccessToken](t, rec)
+	if !created.Token.AllowWhatsAppSend || created.Token.AllowTelegramSend || len(created.Token.WriteChats) != 1 {
+		t.Fatalf("created = %+v", created.Token)
+	}
+}
+
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
 	b, err := json.Marshal(v)

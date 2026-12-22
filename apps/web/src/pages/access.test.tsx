@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Provider } from '@/api/client'
+import type { Provider, Source } from '@/api/client'
 import type { AccessToken } from '@/api/types/api'
 import { mockApi, renderAt, stamp } from '@/test/render'
 import AccessPage from './AccessPage'
@@ -9,22 +9,62 @@ import AccessPage from './AccessPage'
 afterEach(() => vi.unstubAllGlobals())
 
 const work: Provider = { id: 1, name: 'Work', kind: 'openai', base_url: 'https://api.example.com/v1', model: 'm', has_api_key: true, areas: ['Work'], ...stamp }
-const claude: AccessToken = { id: 1, name: 'Claude Code', provider_id: null, created_at: '2026-12-11T12:00:00Z', last_used_at: '2026-12-11T12:00:00Z' }
-const editor: AccessToken = { id: 2, name: 'Editor agent', provider_id: 1, created_at: '2026-12-10T12:00:00Z', last_used_at: null }
+const waSource: Source = {
+  id: 10,
+  name: 'Personal WA',
+  kind: 'whatsapp',
+  enabled: true,
+  status: 'connected',
+  provider_id: 1,
+  account: 'me',
+  last_error: '',
+  instructions: '',
+  filter_mode: 'all',
+  selected_chats: 1,
+  archive_days: 30,
+  ...stamp,
+}
+const claude: AccessToken = {
+  id: 1,
+  name: 'Claude Code',
+  provider_id: null,
+  allow_whatsapp_send: false,
+  allow_telegram_send: false,
+  write_chats: [],
+  created_at: '2026-12-11T12:00:00Z',
+  last_used_at: '2026-12-11T12:00:00Z',
+}
+const editor: AccessToken = {
+  id: 2,
+  name: 'Editor agent',
+  provider_id: 1,
+  allow_whatsapp_send: true,
+  allow_telegram_send: false,
+  write_chats: [{ source_id: 10, chat_ref: '584141234567@s.whatsapp.net' }],
+  created_at: '2026-12-10T12:00:00Z',
+  last_used_at: null,
+}
 const address = `${window.location.origin}/mcp`
 
 function routes(tokens: AccessToken[], extra: Record<string, unknown> = {}) {
-  return { 'GET /api/access/tokens': { tokens }, 'GET /api/providers': { providers: [work] }, ...extra }
+  return {
+    'GET /api/access/tokens': { tokens },
+    'GET /api/providers': { providers: [work] },
+    'GET /api/sources': { sources: [waSource], default_sync_minutes: 15 },
+    ...extra,
+  }
 }
 
 describe('AccessPage', () => {
-  it('lists tokens with what they see', async () => {
+  it('lists tokens with what they see and their permissions', async () => {
     mockApi(routes([claude, editor]))
     renderAt('/access', '/access', <AccessPage />)
     const first = await screen.findByRole('listitem', { name: 'Claude Code' })
     expect(within(first).getByText('Everything')).toBeInTheDocument()
+    expect(within(first).getByText('Read-only')).toBeInTheDocument()
     const second = screen.getByRole('listitem', { name: 'Editor agent' })
     expect(within(second).getByText('Work (lane)')).toBeInTheDocument()
+    expect(within(second).getByText('WhatsApp send (1)')).toBeInTheDocument()
     expect(within(second).getByText('never')).toBeInTheDocument()
     expect(screen.getByText(address)).toBeInTheDocument()
   })
@@ -90,6 +130,51 @@ describe('AccessPage', () => {
     await userEvent.click(within(confirm).getByRole('button', { name: 'Revoke token' }))
     expect(await screen.findByText('Could not revoke the token.')).toBeInTheDocument()
     expect(await screen.findByRole('listitem', { name: 'Claude Code' })).toBeInTheDocument()
+  })
+
+  it('requires selecting at least one allowlisted chat when WhatsApp send is enabled', async () => {
+    const created = { token: { ...editor, id: 4 }, secret: 'fidus_mcp_write' }
+    const calls = mockApi(
+      routes([], {
+        'GET /api/sources/10/chats': {
+          chats: [
+            { ref: '584141234567@s.whatsapp.net', name: 'Mom', kind: 'person', selected: true },
+            { ref: '123@newsletter', name: 'News', kind: 'channel', selected: true },
+          ],
+          syncing: false,
+          progress: 100,
+        },
+        'POST /api/access/tokens': () => Response.json(created, { status: 201 }),
+      }),
+    )
+    renderAt('/access', '/access', <AccessPage />)
+    await userEvent.click((await screen.findAllByRole('button', { name: 'New token' }))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'New token' })
+    await userEvent.type(within(dialog).getByLabelText('Name'), 'WA Sender')
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Allow sending on WhatsApp' }))
+
+    // Create stays disabled until an allowlisted chat is checked; newsletters are filtered out.
+    expect(within(dialog).getByRole('button', { name: 'Create token' })).toBeDisabled()
+    expect(await within(dialog).findByText('Mom')).toBeInTheDocument()
+    expect(within(dialog).queryByText('News')).not.toBeInTheDocument()
+
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: /Mom/ }))
+    const submitBtn = within(dialog).getByRole('button', { name: 'Create token' })
+    expect(submitBtn).not.toBeDisabled()
+    await userEvent.click(submitBtn)
+    expect(calls).toContainEqual(
+      expect.objectContaining({
+        method: 'POST',
+        path: '/api/access/tokens',
+        body: {
+          name: 'WA Sender',
+          provider_id: null,
+          allow_whatsapp_send: true,
+          allow_telegram_send: false,
+          write_chats: [{ source_id: 10, chat_ref: '584141234567@s.whatsapp.net' }],
+        },
+      }),
+    )
   })
 
   it('stops at 20 tokens', async () => {

@@ -333,13 +333,22 @@ type ReviewSettings struct {
 	AutoAccept *int `json:"auto_accept" binding:"omitempty,min=50,max=100" tstype:"number | null"`
 }
 
+// AccessTokenChat names one stored chat a write-enabled MCP token is allowed to message.
+type AccessTokenChat struct {
+	SourceID int64  `json:"source_id" binding:"required,min=1"`
+	ChatRef  string `json:"chat_ref" binding:"required,min=1,max=256"`
+}
+
 // AccessToken is one outside agent's MCP access; ProviderID null means it sees everything.
 type AccessToken struct {
-	ID         int64      `json:"id"`
-	Name       string     `json:"name"`
-	ProviderID *int64     `json:"provider_id" tstype:"number | null"`
-	CreatedAt  time.Time  `json:"created_at"`
-	LastUsedAt *time.Time `json:"last_used_at" tstype:"string | null"`
+	ID                int64             `json:"id"`
+	Name              string            `json:"name"`
+	ProviderID        *int64            `json:"provider_id" tstype:"number | null"`
+	AllowWhatsAppSend bool              `json:"allow_whatsapp_send"`
+	AllowTelegramSend bool              `json:"allow_telegram_send"`
+	WriteChats        []AccessTokenChat `json:"write_chats"`
+	CreatedAt         time.Time         `json:"created_at"`
+	LastUsedAt        *time.Time        `json:"last_used_at" tstype:"string | null"`
 }
 
 type AccessTokenList struct {
@@ -347,8 +356,11 @@ type AccessTokenList struct {
 }
 
 type CreateAccessTokenRequest struct {
-	Name       string `json:"name" binding:"required,max=60"`
-	ProviderID *int64 `json:"provider_id" binding:"omitempty,min=1" tstype:"number | null"`
+	Name              string            `json:"name" binding:"required,max=60"`
+	ProviderID        *int64            `json:"provider_id" binding:"omitempty,min=1" tstype:"number | null"`
+	AllowWhatsAppSend bool              `json:"allow_whatsapp_send,omitempty"`
+	AllowTelegramSend bool              `json:"allow_telegram_send,omitempty"`
+	WriteChats        []AccessTokenChat `json:"write_chats,omitempty" binding:"omitempty,max=50,dive"`
 }
 
 // CreatedAccessToken is the only answer that carries the secret.

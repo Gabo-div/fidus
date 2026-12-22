@@ -15,6 +15,7 @@ const (
 	KindTaskUpdated      Kind = "task_updated"
 	KindFactProposed     Kind = "fact_proposed"
 	KindFactConfirmed    Kind = "fact_confirmed"
+	KindMCPMessageSent   Kind = "mcp_message_sent"
 )
 
 type Entry struct {

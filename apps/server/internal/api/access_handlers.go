@@ -21,6 +21,9 @@ func bearer(r *http.Request) (string, bool) {
 	return secret, true
 }
 
+// maxMCPWriteBodyBytes allows base64-encoded media uploads (up to 8 MiB raw) only for verified write-enabled tokens.
+const maxMCPWriteBodyBytes = 16 << 20
+
 // mcpAccess lets a request through to the MCP server only with a token the owner created. Bad tokens are throttled
 // like logins: each client's own budget and a cap shared by every client. A good token has its own budget, so a
 // stranger's failures never lock it out.
@@ -35,6 +38,11 @@ func (h *handlers) mcpAccess(c *gin.Context) {
 				fail(c, http.StatusTooManyRequests, "too many requests, slow down")
 				return
 			}
+			limit := int64(maxBodyBytes)
+			if tok.CanSend() {
+				limit = maxMCPWriteBodyBytes
+			}
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 			c.Request = c.Request.WithContext(mcpserver.WithToken(ctx, tok))
 			c.Next()
 			return
@@ -64,7 +72,20 @@ func mcpOnlyPosts(c *gin.Context) {
 }
 
 func accessToken(t auth.Token) AccessToken {
-	return AccessToken{ID: t.ID, Name: t.Name, ProviderID: t.ProviderID, CreatedAt: t.CreatedAt, LastUsedAt: t.LastUsedAt}
+	chats := make([]AccessTokenChat, 0, len(t.WriteChats))
+	for _, c := range t.WriteChats {
+		chats = append(chats, AccessTokenChat{SourceID: c.SourceID, ChatRef: c.ChatRef})
+	}
+	return AccessToken{
+		ID:                t.ID,
+		Name:              t.Name,
+		ProviderID:        t.ProviderID,
+		AllowWhatsAppSend: t.AllowWhatsAppSend,
+		AllowTelegramSend: t.AllowTelegramSend,
+		WriteChats:        chats,
+		CreatedAt:         t.CreatedAt,
+		LastUsedAt:        t.LastUsedAt,
+	}
 }
 
 func tokenFailed(c *gin.Context, err error) {
@@ -73,6 +94,16 @@ func tokenFailed(c *gin.Context, err error) {
 		fail(c, http.StatusUnprocessableEntity, "the name must have 1 to 60 characters")
 	case errors.Is(err, auth.ErrNoAgent):
 		fail(c, http.StatusUnprocessableEntity, "agent not found")
+	case errors.Is(err, auth.ErrWriteNotEnabled):
+		fail(c, http.StatusUnprocessableEntity, "enable WhatsApp or Telegram send before picking writable chats")
+	case errors.Is(err, auth.ErrWriteChatsRequired):
+		fail(c, http.StatusUnprocessableEntity, "pick at least one chat for each enabled write platform")
+	case errors.Is(err, auth.ErrTooManyWriteChats):
+		fail(c, http.StatusUnprocessableEntity, "at most 50 chats can be allowlisted per token")
+	case errors.Is(err, auth.ErrWriteChatOutsideLane):
+		fail(c, http.StatusUnprocessableEntity, "a selected chat belongs to a source outside this token's lane")
+	case errors.Is(err, auth.ErrInvalidWriteChat):
+		fail(c, http.StatusUnprocessableEntity, "one or more selected chats are invalid for this token")
 	case errors.Is(err, auth.ErrTooManyTokens):
 		fail(c, http.StatusConflict, "there are already 20 tokens; revoke one first")
 	case errors.Is(err, auth.ErrNoToken):
@@ -101,7 +132,16 @@ func (h *handlers) createAccessToken(c *gin.Context) {
 		bindFailed(c, err)
 		return
 	}
-	tok, secret, err := h.d.Tokens.Create(c.Request.Context(), req.Name, req.ProviderID)
+	chats := make([]auth.WriteChatInput, 0, len(req.WriteChats))
+	for _, ch := range req.WriteChats {
+		chats = append(chats, auth.WriteChatInput{SourceID: ch.SourceID, ChatRef: ch.ChatRef})
+	}
+	tok, secret, err := h.d.Tokens.CreateWithOptions(c.Request.Context(), req.Name, auth.TokenOptions{
+		ProviderID:        req.ProviderID,
+		AllowWhatsAppSend: req.AllowWhatsAppSend,
+		AllowTelegramSend: req.AllowTelegramSend,
+		WriteChats:        chats,
+	})
 	if err != nil {
 		tokenFailed(c, err)
 		return

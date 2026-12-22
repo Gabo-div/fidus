@@ -99,6 +99,25 @@ func photoLocations(users []tg.UserClass, chats []tg.ChatClass) map[string]tg.In
 	return out
 }
 
+// peerLocations maps each known dialog ref to the InputPeer (with AccessHash) needed to message it.
+func peerLocations(users []tg.UserClass, chats []tg.ChatClass) map[string]tg.InputPeerClass {
+	out := map[string]tg.InputPeerClass{}
+	for _, u := range users {
+		if user, ok := u.(*tg.User); ok && !user.Self && !user.Bot {
+			out["user:"+strconv.FormatInt(user.ID, 10)] = &tg.InputPeerUser{UserID: user.ID, AccessHash: user.AccessHash}
+		}
+	}
+	for _, c := range chats {
+		switch c := c.(type) {
+		case *tg.Chat:
+			out["chat:"+strconv.FormatInt(c.ID, 10)] = &tg.InputPeerChat{ChatID: c.ID}
+		case *tg.Channel:
+			out["channel:"+strconv.FormatInt(c.ID, 10)] = &tg.InputPeerChannel{ChannelID: c.ID, AccessHash: c.AccessHash}
+		}
+	}
+	return out
+}
+
 func (m *Manager) loadChats(ctx context.Context, id int64, c *conn, api *tg.Client) error {
 	res, err := api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: 100})
 	if err != nil {
@@ -109,7 +128,7 @@ func (m *Manager) loadChats(ctx context.Context, id int64, c *conn, api *tg.Clie
 		return nil
 	}
 	c.mu.Lock()
-	c.api, c.photos = api, photoLocations(d.GetUsers(), d.GetChats())
+	c.api, c.photos, c.peers = api, photoLocations(d.GetUsers(), d.GetChats()), peerLocations(d.GetUsers(), d.GetChats())
 	c.mu.Unlock()
 	chats := knownChats(d.GetUsers(), d.GetChats())
 	dates := dialogDates(d.GetDialogs(), d.GetMessages())

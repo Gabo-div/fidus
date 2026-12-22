@@ -15,6 +15,7 @@ export const KindTaskMoved = 'task_moved'
 export const KindTaskUpdated = 'task_updated'
 export const KindFactProposed = 'fact_proposed'
 export const KindFactConfirmed = 'fact_confirmed'
+export const KindMCPMessageSent = 'mcp_message_sent'
 export type Kind =
   | typeof KindTaskProposed
   | typeof KindTaskCreated
@@ -25,6 +26,7 @@ export type Kind =
   | typeof KindTaskUpdated
   | typeof KindFactProposed
   | typeof KindFactConfirmed
+  | typeof KindMCPMessageSent
 export interface Entry {
   id: number /* int64 */
   at: string
