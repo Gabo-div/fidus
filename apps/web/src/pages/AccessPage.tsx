@@ -1,11 +1,13 @@
-import { useQueries } from '@tanstack/react-query'
 import { AlertTriangle, Copy, KeyRound, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
-import { api, ApiError } from '@/api/client'
+import { ApiError } from '@/api/client'
 import { useAccessTokens, useCreateAccessToken, useProviders, useRevokeAccessToken, useSources } from '@/api/queries'
 import type { AccessToken, AccessTokenChat, CreatedAccessToken } from '@/api/types/api'
 import type { Source } from '@/api/types/sources'
+import { BrandTile } from '@/components/brand/Brand'
 import { PageHeader } from '@/components/layout/PageHeader'
+import { ChatPicker } from '@/components/sources/ChatPicker'
+import { useChatListing } from '@/components/sources/useChatListing'
 import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import { Empty, Skeleton } from '@/components/ui/Empty'
@@ -16,6 +18,7 @@ import { Switch } from '@/components/ui/Switch'
 import { useToast } from '@/components/ui/toast-context'
 import { timeAgo } from '@/lib/dates'
 import { claudeCommand, configJson } from '@/lib/mcpSnippets'
+import { cn } from '@/lib/utils'
 
 const MAX_TOKENS = 20
 const MAX_WRITE_CHATS = 50
@@ -23,7 +26,7 @@ const COLS = 'grid-cols-[minmax(160px,1.2fr)_minmax(130px,0.9fr)_minmax(150px,1.
 const RISK =
   "The outside agent's own provider receives what it reads here, including names and phone numbers. Message text can try to steer an agent that has other tools, so give each agent the narrowest view that works."
 const WRITE_RISK =
-  'Only enable sending for trusted agents. This token can send messages, media, and reactions or read/download media only on the exact chats checked below (max 20 write actions/min), is audited in Activity, and cannot be edited after creation.'
+  'Only enable sending for trusted agents. This token can send messages, media, and reactions or read/download media only on the exact chats chosen below (max 20 write actions/min), is audited in Activity, and cannot be edited after creation.'
 
 const address = () => `${window.location.origin}/mcp`
 
@@ -72,86 +75,65 @@ function Snippet({ id, label, text, rows = 1 }: { id: string; label: string; tex
   )
 }
 
+function SourceChats({ source, picked, onToggle, full }: { source: Source; picked: ReadonlySet<string>; onToggle: (ref: string) => void; full: boolean }) {
+  // Nobody can write to a WhatsApp channel through Fidus, so those are not offered.
+  const listing = useChatListing(source, { channels: source.kind !== 'whatsapp' })
+  return <ChatPicker source={source} listing={listing} picked={picked} onToggle={onToggle} full={full} />
+}
+
+// WriteAllowlist picks the chats a token may write to, one source at a time, with the same list as the Sources page.
 function WriteAllowlist({
   sources,
   selected,
+  shown,
+  onShow,
   onToggle,
 }: {
   sources: Source[]
   selected: Map<string, AccessTokenChat>
+  shown: number | null
+  onShow: (sourceId: number) => void
   onToggle: (sourceId: number, ref: string) => void
 }) {
-  const queries = useQueries({
-    queries: sources.map((src) => ({
-      queryKey: ['sources', src.id, 'chats'] as const,
-      queryFn: ({ signal }: { signal: AbortSignal }) => api.sourceChats(src.id, signal),
-    })),
-  })
-  const [filter, setFilter] = useState('')
-  const needle = filter.trim().toLowerCase()
-  const totalChats = queries.reduce((sum, q) => sum + (q.data?.chats.length ?? 0), 0)
+  const source = sources.find((s) => s.id === shown) ?? sources[0]
+  const refs = (id: number) => [...selected.values()].filter((c) => c.source_id === id).map((c) => c.chat_ref)
 
   return (
-    <div className="flex flex-col gap-2.5 rounded-xl border border-line-2 bg-surface p-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-ink-2">
-          Allowed chats ({selected.size} / {MAX_WRITE_CHATS})
-        </span>
-        {totalChats > 6 && (
-          <input
-            type="search"
-            aria-label="Filter writable chats"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter chats…"
-            className="w-40 rounded-lg border border-line bg-[#1A1A1A] px-2.5 py-1 text-xs text-ink outline-none focus:border-ink-3"
-          />
-        )}
-      </div>
-      <div className="flex max-h-44 flex-col gap-2 overflow-y-auto pr-1">
-        {sources.map((src, i) => {
-          const q = queries[i]
-          const chats = (q?.data?.chats ?? []).filter((c) => {
-            if (src.kind === 'whatsapp' && c.kind === 'channel') return false
-            return !needle || c.name.toLowerCase().includes(needle)
-          })
+    <fieldset className="flex min-w-0 flex-col gap-2.5">
+      <legend className="pb-2.5 text-[13px] font-medium text-ink-3">Which chats may it write to?</legend>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {sources.map((s) => {
+          const on = s.id === source.id
+          const count = refs(s.id).length
           return (
-            <div key={src.id} className="flex flex-col gap-1">
-              <span className="text-[11px] font-medium uppercase tracking-wide text-muted">
-                {src.name} ({src.kind})
-              </span>
-              {q?.isPending ? (
-                <span className="text-xs text-muted">Loading chats…</span>
-              ) : chats.length === 0 ? (
-                <span className="text-xs text-muted">No sendable chats stored for this source yet.</span>
-              ) : (
-                <ul className="flex flex-col gap-1">
-                  {chats.map((c) => {
-                    const key = chatKey(src.id, c.ref)
-                    const checked = selected.has(key)
-                    return (
-                      <li key={key}>
-                        <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-xs text-ink-2 hover:bg-hover">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={!checked && selected.size >= MAX_WRITE_CHATS}
-                            onChange={() => onToggle(src.id, c.ref)}
-                            className="accent-accent"
-                          />
-                          <span className="min-w-0 flex-1 truncate">{c.name}</span>
-                          <span className="text-[11px] text-muted">{c.kind}</span>
-                        </label>
-                      </li>
-                    )
-                  })}
-                </ul>
+            <label
+              key={s.id}
+              className={cn(
+                'flex min-w-0 cursor-pointer items-center gap-3 rounded-[14px] border px-3.5 py-3 has-focus-visible:outline-2 has-focus-visible:outline-ink',
+                on ? 'border-[1.5px] border-ink bg-raised' : 'border-line-2 bg-surface',
               )}
-            </div>
+            >
+              <input type="radio" name="write-source" checked={on} onChange={() => onShow(s.id)} className="sr-only" />
+              <BrandTile brand={s.kind} size={36} />
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="truncate text-sm font-medium">{s.name}</span>
+                <span className="text-[12.5px] text-muted">{count === 0 ? 'None chosen' : `${count} chosen`}</span>
+              </span>
+            </label>
           )
         })}
       </div>
-    </div>
+      <SourceChats
+        key={source.id}
+        source={source}
+        picked={new Set(refs(source.id))}
+        onToggle={(ref) => onToggle(source.id, ref)}
+        full={selected.size >= MAX_WRITE_CHATS}
+      />
+      <span className="text-[12.5px] leading-[17px] text-muted">
+        New chats are never added on their own. To change the list later, revoke the token and create another.
+      </span>
+    </fieldset>
   )
 }
 
@@ -165,6 +147,7 @@ function NewTokenDialog({ onClose }: { onClose: () => void }) {
   const [allowWA, setAllowWA] = useState(false)
   const [allowTG, setAllowTG] = useState(false)
   const [selectedChats, setSelectedChats] = useState<Map<string, AccessTokenChat>>(() => new Map())
+  const [shown, setShown] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [made, setMade] = useState<CreatedAccessToken | null>(null)
 
@@ -178,27 +161,25 @@ function NewTokenDialog({ onClose }: { onClose: () => void }) {
   const waSources = useMemo(() => scopedSources.filter((s) => s.kind === 'whatsapp'), [scopedSources])
   const tgSources = useMemo(() => scopedSources.filter((s) => s.kind === 'telegram'), [scopedSources])
   const activeWriteSources = useMemo(() => [...(allowWA ? waSources : []), ...(allowTG ? tgSources : [])], [allowWA, allowTG, waSources, tgSources])
-  const activeSourceIds = useMemo(() => new Set(activeWriteSources.map((s) => s.id)), [activeWriteSources])
-
-  const selectedForActive = useMemo(() => {
-    const out: AccessTokenChat[] = []
-    for (const c of selectedChats.values()) {
-      if (activeSourceIds.has(c.source_id)) out.push(c)
-    }
-    return out
-  }, [selectedChats, activeSourceIds])
-
-  const waIds = useMemo(() => new Set(waSources.map((s) => s.id)), [waSources])
-  const tgIds = useMemo(() => new Set(tgSources.map((s) => s.id)), [tgSources])
-  const waPicked = selectedForActive.filter((c) => waIds.has(c.source_id)).length
-  const tgPicked = selectedForActive.filter((c) => tgIds.has(c.source_id)).length
-  const missingChats = (allowWA && waPicked === 0) || (allowTG && tgPicked === 0)
+  const picks = [...selectedChats.values()]
+  const lacks = (allowed: boolean, sources: Source[]) => allowed && !picks.some((c) => sources.some((s) => s.id === c.source_id))
+  const missing = [lacks(allowWA, waSources) && 'WhatsApp', lacks(allowTG, tgSources) && 'Telegram'].filter(Boolean)
+  const missingChats = missing.length > 0
 
   function handleScopeChange(next: string) {
     setSees(next)
     setAllowWA(false)
     setAllowTG(false)
     setSelectedChats(new Map())
+  }
+
+  // Turning a platform on shows its chats; turning it off drops what was chosen there, so the count never includes hidden picks.
+  function allow(sources: Source[], set: (on: boolean) => void) {
+    return (on: boolean) => {
+      set(on)
+      if (on) setShown(sources[0].id)
+      else setSelectedChats((prev) => new Map([...prev].filter(([, c]) => !sources.some((s) => s.id === c.source_id))))
+    }
   }
 
   function toggleChat(sourceId: number, ref: string) {
@@ -221,7 +202,7 @@ function NewTokenDialog({ onClose }: { onClose: () => void }) {
             provider_id: sees ? Number(sees) : null,
             allow_whatsapp_send: allowWA,
             allow_telegram_send: allowTG,
-            write_chats: selectedForActive,
+            write_chats: picks,
           }
         : { name: name.trim(), provider_id: sees ? Number(sees) : null }
     create.mutate(body, {
@@ -255,11 +236,17 @@ function NewTokenDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog
       open
+      size="lg"
       onClose={onClose}
       title="New token"
       description="An outside agent reads Fidus with it. Sending messages stays off unless you explicitly enable it below."
       footer={
         <>
+          {(allowWA || allowTG) && (
+            <span className="mr-auto text-[13.5px] text-ink-3">
+              {missingChats ? `Choose at least one ${missing.join(' and one ')} chat` : `${picks.length} of ${MAX_WRITE_CHATS} chats chosen`}
+            </span>
+          )}
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" type="submit" form="token-form" disabled={create.isPending || !name.trim() || missingChats}>
             Create token
@@ -285,28 +272,28 @@ function NewTokenDialog({ onClose }: { onClose: () => void }) {
               <span className="text-[13px] text-ink-2">Allow sending on WhatsApp</span>
               {waSources.length === 0 && <span className="text-[11px] text-muted">No WhatsApp source in this scope</span>}
             </div>
-            <Switch checked={allowWA} onChange={setAllowWA} label="Allow sending on WhatsApp" disabled={waSources.length === 0} />
+            <Switch checked={allowWA} onChange={allow(waSources, setAllowWA)} label="Allow sending on WhatsApp" disabled={waSources.length === 0} />
           </div>
           <div className="flex items-center justify-between gap-3">
             <div className="flex flex-col">
               <span className="text-[13px] text-ink-2">Allow sending on Telegram</span>
               {tgSources.length === 0 && <span className="text-[11px] text-muted">No Telegram source in this scope</span>}
             </div>
-            <Switch checked={allowTG} onChange={setAllowTG} label="Allow sending on Telegram" disabled={tgSources.length === 0} />
+            <Switch checked={allowTG} onChange={allow(tgSources, setAllowTG)} label="Allow sending on Telegram" disabled={tgSources.length === 0} />
           </div>
 
           {(allowWA || allowTG) && (
-            <>
-              <div className="flex items-start gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-xs text-accent-ink">
-                <AlertTriangle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-                <span>{WRITE_RISK}</span>
-              </div>
-              <WriteAllowlist sources={activeWriteSources} selected={selectedChats} onToggle={toggleChat} />
-              {missingChats && <p className="text-xs text-accent-ink">Pick at least one chat for each enabled platform before creating the token.</p>}
-            </>
+            <div className="flex items-start gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-xs text-accent-ink">
+              <AlertTriangle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+              <span>{WRITE_RISK}</span>
+            </div>
           )}
         </div>
       </form>
+      {/* Outside the form, so Enter in the search box does not create the token. */}
+      {activeWriteSources.length > 0 && (
+        <WriteAllowlist sources={activeWriteSources} selected={selectedChats} shown={shown} onShow={setShown} onToggle={toggleChat} />
+      )}
     </Dialog>
   )
 }

@@ -177,6 +177,54 @@ describe('AccessPage', () => {
     )
   })
 
+  it('picks chats per source with the search, filters and order of the Sources dialog', async () => {
+    const tgSource: Source = { ...waSource, id: 11, name: 'Work TG', kind: 'telegram' }
+    const calls = mockApi(
+      routes([], {
+        'GET /api/sources': { sources: [waSource, tgSource], default_sync_minutes: 15 },
+        'GET /api/sources/10/chats': {
+          chats: [
+            { ref: 'mom', name: 'Mom', kind: 'person', selected: true, last_message_at: '2026-12-01T10:00:00Z' },
+            { ref: 'fam', name: 'Family', kind: 'group', selected: true, last_message_at: '2026-12-10T10:00:00Z' },
+          ],
+        },
+        'GET /api/sources/11/chats': { chats: [{ ref: 'dev', name: 'Dev team', kind: 'group', selected: true }] },
+        'POST /api/access/tokens': () => Response.json({ token: { ...editor, id: 5 }, secret: 'fidus_mcp_both' }, { status: 201 }),
+      }),
+    )
+    renderAt('/access', '/access', <AccessPage />)
+    await userEvent.click((await screen.findAllByRole('button', { name: 'New token' }))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'New token' })
+    await userEvent.type(within(dialog).getByLabelText('Name'), 'Both')
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Allow sending on WhatsApp' }))
+
+    // Nothing starts chosen, even chats the source reads, and the most recent goes first.
+    const boxes = await within(dialog).findAllByRole('checkbox')
+    expect(boxes.map((b) => b.closest('label')!.textContent)).toEqual([expect.stringContaining('Family'), expect.stringContaining('Mom')])
+    boxes.forEach((b) => expect(b).not.toBeChecked())
+    await userEvent.click(within(dialog).getByRole('button', { name: 'People' }))
+    expect(within(dialog).queryByRole('checkbox', { name: /Family/ })).not.toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: /Mom/ }))
+
+    // Enter in the search box only searches; it must not create the token.
+    await userEvent.type(within(dialog).getByRole('searchbox', { name: 'Search chats' }), 'mom{Enter}')
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Allow sending on Telegram' }))
+    expect(within(dialog).getByRole('button', { name: 'Create token' })).toBeDisabled()
+    await userEvent.click(await within(dialog).findByRole('checkbox', { name: /Dev team/ }))
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Personal WA/ }))
+    expect(await within(dialog).findByRole('checkbox', { name: /Mom/ })).toBeChecked()
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create token' }))
+    expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({
+      write_chats: [
+        { source_id: 10, chat_ref: 'mom' },
+        { source_id: 11, chat_ref: 'dev' },
+      ],
+    })
+  })
+
   it('stops at 20 tokens', async () => {
     const many = Array.from({ length: 20 }, (_, i) => ({ ...claude, id: i + 1, name: `Agent ${i + 1}` }))
     mockApi(routes(many))
