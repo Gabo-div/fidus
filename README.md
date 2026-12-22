@@ -70,6 +70,7 @@ Each source has its own agent, read interval, chat filter and instructions. Area
 - **Memory compaction:** once a day, when an agent's confirmed facts pass 6,000 characters, it proposes merging facts that repeat each other. A merge must keep every number and quoted name; confirming it replaces the originals.
 - **Chat:** talk to any agent from the app; conversations are saved. It sees only its own sources and areas, can look up tasks, memory and the messages its sources read (kept encrypted for 30 days by default, set per source, always citing the source and a link or id to the original), and proposes changes (create, edit, move, close, delete tasks, accept proposals or new dates, add facts) that wait for your *Apply*.
 - **Alerts:** with the app open, new proposals show a notice and, if you turn them on, a desktop notification; the tab title counts what waits for you.
+- **MCP for outside agents:** Claude Code, a desktop assistant or an editor's agent can read your tasks, memory, sources, agents, modes, history and health through MCP at `/mcp`, with a token you create on the Access page. It only reads. A token sees everything or one agent's lane.
 - **Outputs:** your own Telegram bot gets the scheduled summary, alerts when a source breaks, reminders two hours before a deadline and each new proposal with Accept/Discard buttons. It answers `/status`, `/run`, `/allow`, `/modes` and `/help`, and asks Done/Not yet for tasks that are probably done.
 
 ## Running it with Docker Compose
@@ -83,7 +84,7 @@ Each source has its own agent, read interval, chat filter and instructions. Area
    ```
    The volume name starts with the Compose project name (the folder's name).
 3. Run `docker compose up -d --build`. The whisper image is tuned for the CPU that builds it; if you build on one machine and run on another, build it with `docker compose build --build-arg GGML_NATIVE=OFF whisper` or it may crash with illegal instructions.
-4. Run `docker compose run --rm -it assistant owner` to create the owner. It asks for a username and a password (at least 12 characters, checked before you repeat it), draws a QR code for your authenticator app and saves the account only once you type a valid code from the app. If an owner already exists it warns you and changes nothing unless you type `yes`; replacing it signs out every session and unlinks every output.
+4. Run `docker compose run --rm -it assistant owner` to create the owner. It asks for a username and a password (at least 12 characters, checked before you repeat it), draws a QR code for your authenticator app and saves the account only once you type a valid code from the app. If an owner already exists it warns you and changes nothing unless you type `yes`; replacing it signs out every session, unlinks every output and revokes every MCP token.
 5. Open `http://127.0.0.1:8090`, or publish it on the tailnet with `tailscale serve --bg 8090`. Session cookies are `Secure`, so outside `localhost` use HTTPS.
 6. In the app, add your agents (an OpenAI-compatible API such as OpenRouter, and the `claude` service with a token from `claude setup-token` pasted in its form), give each its areas, add your sources and route each to its agent, then add your bot under Outputs and press Start.
 
@@ -102,6 +103,22 @@ docker run -d --name fidus -p 127.0.0.1:8090:8080 -v fidus-data:/data \
 ```
 
 Every setting in `.env.example` can be passed with `-e` (or `--env-file .env`). Without `ASSISTANT_WHISPER_URL` voice notes are skipped; add `-e ASSISTANT_INSECURE_COOKIES=true` only to try it over plain HTTP on `localhost`.
+
+## Connecting an outside agent (MCP)
+
+Fidus is an MCP server at the address you open it on, plus `/mcp` (for example `https://fidus.example.ts.net/mcp`). It speaks Streamable HTTP and only reads: no tool creates, changes or deletes anything, and none makes Fidus read a source or send anything.
+
+1. Open **Access** in the app and press **New token**. Name it after the agent, and choose what it sees: everything, or one agent's lane (that agent's sources plus hand-made items in its areas or with no area).
+2. Copy the token: it is shown once. The dialog also gives the command for Claude Code:
+   ```sh
+   claude mcp add --transport http fidus https://fidus.example.ts.net/mcp --header "Authorization: Bearer <token>"
+   ```
+   and an `mcpServers` block for other clients.
+3. Revoke a token on the same page; its next request fails. The list shows when each token was last used.
+
+The outside agent's own provider receives whatever it reads, including names, phone numbers and the text of your messages. That text was written by other people and can try to steer an agent that has other tools (a shell, an email sender), so give each agent the narrowest view that works. Health and stats are offered only to tokens that see everything. Each token makes at most 120 calls a minute.
+
+Cloud-hosted clients (claude.ai connectors and the like) cannot reach a loopback or tailnet address and need OAuth, so they can't connect.
 
 ## Developing Fidus
 

@@ -16,6 +16,7 @@ export const keys = {
   defaultSync: ['default-sync'] as const,
   outputs: ['outputs'] as const,
   outputLink: (id: number) => ['outputs', id, 'link'] as const,
+  accessTokens: ['access-tokens'] as const,
   activity: ['activity'] as const,
   health: ['health'] as const,
   stats: (days: number) => ['stats', days] as const,
@@ -454,6 +455,23 @@ export function useDeleteOutput() {
 export function useSendOutput() {
   const client = useQueryClient()
   return useMutation({ mutationFn: (id: number) => api.sendOutput(id), onSettled: refresh(client, keys.outputs) })
+}
+
+export function useAccessTokens() {
+  return useQuery({ queryKey: keys.accessTokens, queryFn: async ({ signal }) => (await api.listAccessTokens(signal)).tokens })
+}
+
+export function useCreateAccessToken() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: api.createAccessToken, onSettled: refresh(client, keys.accessTokens) })
+}
+
+export function useRevokeAccessToken() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: number) => api.revokeAccessToken(id),
+    ...optimistic<number, T.AccessToken[]>(keys.accessTokens, (old, id) => old.filter((t) => t.id !== id))(client),
+  })
 }
 
 // useOutputLink polls until the owner presses Start in the bot chat.

@@ -40,6 +40,15 @@ func TestServeStartsAndAnswers(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("health: %d", res.StatusCode)
 	}
+
+	res, err = http.Post("http://"+ln.Addr().String()+"/mcp", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("/mcp without a token: %d", res.StatusCode)
+	}
 }
 
 func TestCoreBuildsWithoutTheServer(t *testing.T) {

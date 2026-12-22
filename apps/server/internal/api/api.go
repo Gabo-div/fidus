@@ -90,6 +90,13 @@ type Deps struct {
 	Connectors    map[sources.Kind]connect.Connector
 	Static        fs.FS
 	SecureCookies bool
+
+	// Tokens let outside agents read Fidus through MCP at /mcp; MCP is mcpserver.Server.Handler().
+	Tokens *auth.Tokens
+	MCP    http.Handler
+	// MCPFailures throttles bad tokens per client and in all; MCPCalls limits each token's calls.
+	MCPFailures *auth.Limiter
+	MCPCalls    *auth.Limiter
 }
 
 func NewHandler(d Deps) http.Handler {
@@ -185,6 +192,14 @@ func NewHandler(d Deps) http.Handler {
 	private.GET("/outputs/:id/link", h.outputLink)
 	private.POST("/outputs/:id/send", h.sendOutput)
 
+	private.GET("/access/tokens", h.listAccessTokens)
+	private.POST("/access/tokens", h.createAccessToken)
+	private.DELETE("/access/tokens/:id", h.revokeAccessToken)
+
+	// Outside agents read Fidus here with a token the owner created, never with the session cookie.
+	engine.POST("/mcp", h.mcpAccess, gin.WrapH(noStore(d.MCP)))
+	engine.Match([]string{"GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"}, "/mcp", mcpOnlyPosts)
+
 	private.GET("/health/checks", h.healthChecks)
 	private.GET("/activity", h.listActivity)
 	private.GET("/stats", h.stats)
@@ -226,7 +241,7 @@ func securityHeaders(secure bool, next http.Handler) http.Handler {
 		if secure {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp" {
 			h.Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)

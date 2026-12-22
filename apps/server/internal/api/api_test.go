@@ -19,7 +19,10 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
 	"github.com/Gabo-div/n8n-assistant/server/internal/gmail"
+	"github.com/Gabo-div/n8n-assistant/server/internal/health"
+	"github.com/Gabo-div/n8n-assistant/server/internal/mcpserver"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
+	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/providers"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
@@ -39,6 +42,7 @@ type harness struct {
 	db     *sql.DB
 	google *fakeGoogle
 	box    *secretbox.Box
+	tokens *auth.Tokens
 }
 
 type fakeGoogle struct {
@@ -85,15 +89,30 @@ func newHarnessWithDB(t *testing.T, tweak func(*Deps, *sql.DB)) *harness {
 	providerStore := providers.NewStore(conn, box, clock.Now)
 	sourceStore := sources.NewStore(conn, clock.Now)
 	google := &fakeGoogle{}
+	taskStore := tasks.NewStore(conn, clock.Now)
+	memoryStore := memory.NewStore(conn, clock.Now)
+	activityStore := activity.NewStore(conn, clock.Now)
+	tokens := auth.NewTokens(conn, clock.Now)
+	mcp := mcpserver.New(mcpserver.Deps{
+		Tasks: taskStore, Facts: memoryStore, Sources: sourceStore, Agents: providerStore, Modes: modes.NewStore(conn, clock.Now),
+		Activity: activityStore, Location: time.UTC, Now: clock.Now,
+		Health: func(context.Context) (health.Report, error) {
+			return health.Report{Issues: []health.Issue{}, CheckedAt: clock.Now()}, nil
+		},
+	})
 	deps := Deps{
+		Tokens:        tokens,
+		MCP:           mcp.Handler(),
+		MCPFailures:   auth.NewLimiter(10, time.Minute, clock.Now),
+		MCPCalls:      auth.NewLimiter(120, time.Minute, clock.Now),
 		Auth:          authSvc,
 		Limiter:       auth.NewLimiter(5, time.Minute, clock.Now),
 		OAuthLimiter:  auth.NewLimiter(10, time.Minute, clock.Now),
-		Tasks:         tasks.NewStore(conn, clock.Now),
-		Memory:        memory.NewStore(conn, clock.Now),
+		Tasks:         taskStore,
+		Memory:        memoryStore,
 		Providers:     providerStore,
 		Sources:       sourceStore,
-		Activity:      activity.NewStore(conn, clock.Now),
+		Activity:      activityStore,
 		Checker:       providers.NewChecker(providerStore, http.DefaultClient),
 		Location:      time.UTC,
 		Box:           box,
@@ -104,7 +123,7 @@ func newHarnessWithDB(t *testing.T, tweak func(*Deps, *sql.DB)) *harness {
 	}
 	tweak(&deps, conn)
 	h := NewHandler(deps)
-	return &harness{t: t, h: h, clock: clock, secret: e.Secret, db: conn, google: google, box: box}
+	return &harness{t: t, h: h, clock: clock, secret: e.Secret, db: conn, google: google, box: box, tokens: tokens}
 }
 
 func (h *harness) do(method, path string, body any, headers ...string) *httptest.ResponseRecorder {
