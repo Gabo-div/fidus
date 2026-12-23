@@ -73,7 +73,7 @@ func TestMe(t *testing.T) {
 		`+limits+`, "grants": []}`)
 
 	grant := integrations.GrantInput{SourceID: src.ID, Chats: []string{chatRef}, Capabilities: manifest.Capabilities}
-	_, err = store.SetGrant(ctx, in.ID, grant)
+	_, err = store.SetGrant(ctx, in.ID, grant, integrations.WithCode)
 	check(err)
 	expect("granted", `{"name": "Report helper", "paused": false, "pause_reason": "", "change_pending": false,
 		`+limits+`,
@@ -81,7 +81,7 @@ func TestMe(t *testing.T) {
 			"capabilities": ["events.commands", "send.reply"], "commands_from": "owner", "ask_first": true}]}`)
 
 	grant.AllChats, grant.Chats = true, nil
-	_, err = store.SetGrant(ctx, in.ID, grant)
+	_, err = store.SetGrant(ctx, in.ID, grant, integrations.WithCode)
 	check(err)
 	narrower := manifest
 	narrower.Capabilities = []integrations.Capability{integrations.EventsCommands}
@@ -100,7 +100,7 @@ func TestMe(t *testing.T) {
 	check(store.PauseAll(ctx, false))
 
 	// What the approved manifest no longer asks for is not effective, though the grant still holds it.
-	check(store.ApprovePending(ctx, in.ID, narrower))
+	check(store.ApprovePending(ctx, in.ID, narrower, integrations.WithCode))
 	check(store.Resume(ctx, in.ID))
 	check(store.PauseAll(ctx, true))
 	expect("all paused", `{"name": "Report helper", "paused": true, "pause_reason": "All integrations are paused",

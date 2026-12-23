@@ -42,7 +42,7 @@ func declaring(t *testing.T, s *Store, name string, m Manifest) int64 {
 
 func grant(t *testing.T, s *Store, id int64, in GrantInput) Grant {
 	t.Helper()
-	g, err := s.SetGrant(context.Background(), id, in)
+	g, err := s.SetGrant(context.Background(), id, in, WithCode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestSetGrantRefuses(t *testing.T) {
 		in := valid()
 		spoil(&in)
 		var refused GrantError
-		if _, err := s.SetGrant(ctx, id, in); !errors.As(err, &refused) {
+		if _, err := s.SetGrant(ctx, id, in, WithCode); !errors.As(err, &refused) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
@@ -138,11 +138,11 @@ func TestSetGrantRefuses(t *testing.T) {
 	} {
 		in := valid()
 		adjust(&in)
-		if _, err := s.SetGrant(ctx, id, in); err != nil {
+		if _, err := s.SetGrant(ctx, id, in, WithCode); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := s.SetGrant(ctx, 999, valid()); !errors.Is(err, ErrNotFound) {
+	if _, err := s.SetGrant(ctx, 999, valid(), WithCode); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown integration: err = %v", err)
 	}
 }
@@ -249,7 +249,7 @@ func TestCommandClash(t *testing.T) {
 		}
 	}
 	try := func(id int64, in GrantInput) error {
-		_, err := s.SetGrant(ctx, id, in)
+		_, err := s.SetGrant(ctx, id, in, WithCode)
 		return err
 	}
 	// Every chat includes the one B wants.
@@ -289,7 +289,7 @@ func TestCommandClash(t *testing.T) {
 	if err := s.Declare(ctx, b, other); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApprovePending(ctx, b, other); err != nil {
+	if err := s.ApprovePending(ctx, b, other, WithCode); err != nil {
 		t.Fatal(err)
 	}
 	grant(t, s, b, on(wa, "2"))
@@ -297,11 +297,11 @@ func TestCommandClash(t *testing.T) {
 	if err := s.Declare(ctx, b, both); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApprovePending(ctx, b, other); !errors.Is(err, ErrChanged) {
+	if err := s.ApprovePending(ctx, b, other, WithCode); !errors.Is(err, ErrChanged) {
 		t.Fatalf("approving what is no longer asked: err = %v", err)
 	}
 	before := actions(t, s, &b)
-	clashes(s.ApprovePending(ctx, b, both), "A")
+	clashes(s.ApprovePending(ctx, b, both, WithCode), "A")
 	after := get(t, s, b)
 	if after.Pending == nil || !after.Pending.same(both) || !after.Manifest.same(other) {
 		t.Fatalf("after a refused approval: %+v", after)
@@ -405,5 +405,105 @@ func TestDeletingTheSourceRemovesItsGrants(t *testing.T) {
 		if rows != 1 {
 			t.Errorf("%s has %d rows", table, rows)
 		}
+	}
+}
+
+func TestWideningNeedsACode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	yes, no := true, false
+	base := func(source int64) GrantInput {
+		return GrantInput{SourceID: source, Chats: []string{"1", "2"}, Capabilities: []Capability{EventsCommands, SendReply}}
+	}
+	needsCode := func(err error) bool { return errors.Is(err, ErrNeedsCode) }
+	for _, c := range []struct {
+		name  string
+		first bool // no grant yet
+		old   func(*GrantInput)
+		next  func(*GrantInput)
+		// want is nil for what is stored without a code.
+		want func(error) bool
+	}{
+		{name: "a first grant", first: true, want: needsCode},
+		{name: "a new chat", next: func(in *GrantInput) { in.Chats = []string{"1", "2", "3"} }, want: needsCode},
+		{name: "a new capability", next: func(in *GrantInput) { in.Capabilities = append(in.Capabilities, React) }, want: needsCode},
+		{name: "ask first turned off", next: func(in *GrantInput) { in.AskFirst = &no }, want: needsCode},
+		{name: "fewer chats", next: func(in *GrantInput) { in.Chats = []string{"1"} }},
+		{name: "the same grant again"},
+		{name: "ask first turned on", old: func(in *GrantInput) { in.AskFirst = &no },
+			next: func(in *GrantInput) { in.AskFirst = &yes }},
+		{name: "an unknown chat", next: func(in *GrantInput) { in.Chats = []string{"nobody"} },
+			want: func(err error) bool { var e GrantError; return errors.As(err, &e) }},
+		{name: "a chat where another answers the command", next: func(in *GrantInput) { in.Chats = []string{"1", "taken"} },
+			want: func(err error) bool { var e ClashError; return errors.As(err, &e) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s, db, clock := setup(t)
+			wa := account(t, db, clock, sources.KindWhatsApp, group("1"), group("2"), group("3"), group("taken"))
+			other := declaring(t, s, "Other", all())
+			grant(t, s, other, GrantInput{SourceID: wa, Chats: []string{"taken"}, Capabilities: []Capability{EventsCommands}})
+			id := declaring(t, s, "Helper", all())
+			if !c.first {
+				old := base(wa)
+				if c.old != nil {
+					c.old(&old)
+				}
+				grant(t, s, id, old)
+			}
+			next := base(wa)
+			if c.next != nil {
+				c.next(&next)
+			}
+			before, logged := grants(t, s, id), actions(t, s, &id)
+			g, err := s.SetGrant(ctx, id, next, NoCode)
+			if c.want == nil {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := grants(t, s, id); !reflect.DeepEqual(got, []Grant{g}) {
+					t.Fatalf("grants = %+v, want %+v", got, g)
+				}
+				return
+			}
+			if !c.want(err) {
+				t.Fatalf("err = %v", err)
+			}
+			if got := grants(t, s, id); !reflect.DeepEqual(got, before) {
+				t.Fatalf("a refused grant was stored: %+v", got)
+			}
+			if got := actions(t, s, &id); !slices.Equal(got, logged) {
+				t.Fatalf("a refused grant was logged: %v", got)
+			}
+			if !errors.Is(err, ErrNeedsCode) {
+				return
+			}
+			g = grant(t, s, id, next)
+			if got := grants(t, s, id); !reflect.DeepEqual(got, []Grant{g}) {
+				t.Fatalf("with a code: %+v", got)
+			}
+		})
+	}
+}
+
+// What one tab narrowed, another cannot save back without a code.
+func TestStaleWideningNeedsACode(t *testing.T) {
+	t.Parallel()
+	s, db, clock := setup(t)
+	ctx := context.Background()
+	wa := account(t, db, clock, sources.KindWhatsApp, group("1"), group("2"))
+	id := declaring(t, s, "Helper", all())
+	stale := GrantInput{SourceID: wa, Chats: []string{"1", "2"}, Capabilities: []Capability{SendStart}}
+	grant(t, s, id, stale)
+	narrow := stale
+	narrow.Chats = []string{"1"}
+	if _, err := s.SetGrant(ctx, id, narrow, NoCode); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetGrant(ctx, id, stale, NoCode); !errors.Is(err, ErrNeedsCode) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := grants(t, s, id); !slices.Equal(got[0].Chats, []string{"1"}) {
+		t.Fatalf("chats = %v", got[0].Chats)
 	}
 }

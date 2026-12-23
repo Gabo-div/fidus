@@ -7,12 +7,17 @@ import type * as activity from './activity'
 import type * as outputs from './outputs'
 import type * as modes from './modes'
 import type * as chat from './chat'
+import type * as integrations from './integrations'
 
 //////////
 // source: dto.go
 
 export interface ErrorResponse {
   error: string
+  /**
+   * CodeRequired asks for the request again with a fresh authenticator code.
+   */
+  code_required?: boolean
 }
 export interface Health {
   ok: boolean
@@ -340,4 +345,128 @@ export interface CreateAccessTokenRequest {
 export interface CreatedAccessToken {
   token: AccessToken
   secret: string
+}
+export interface IntegrationList {
+  /**
+   * Enabled is false when the server runs without integrations; nothing else about them answers then.
+   */
+  enabled: boolean
+  /**
+   * Paused stops every integration, whatever each one's own pause says.
+   */
+  paused: boolean
+  integrations: Integration[]
+}
+export interface Integration {
+  id: number /* int64 */
+  name: string
+  manifest: integrations.Manifest
+  /**
+   * Pending is what the program asks for now, waiting for the owner.
+   */
+  pending?: integrations.Manifest | null
+  paused: boolean
+  pause_reason: string
+  limits: IntegrationLimits
+  grants: IntegrationGrant[]
+  keys: IntegrationKey[]
+  /**
+   * LastSeenAt is the last time one of the keys that still work was used.
+   */
+  last_seen_at?: string | null
+  created_at: string
+}
+export interface IntegrationLimits {
+  per_minute: number /* int */
+  per_day: number /* int */
+  per_chat_minute: number /* int */
+  new_chats_per_hour: number /* int */
+}
+export interface IntegrationGrant {
+  source_id: number /* int64 */
+  all_chats: boolean
+  chats: string[]
+  capabilities: integrations.Capability[]
+  commands_from: 'owner' | 'people' | 'anyone'
+  people: string[]
+  ask_first: boolean
+}
+/**
+ * IntegrationKey is what is known about a key; the secret is not kept.
+ */
+export interface IntegrationKey {
+  id: number /* int64 */
+  created_at: string
+  expires_at?: string | null
+  last_used_at?: string | null
+}
+/**
+ * GrantChoice is what the owner chose for one account; ask_first is on unless it is sent as false.
+ */
+export interface GrantChoice {
+  all_chats: boolean
+  chats?: string[]
+  capabilities: integrations.Capability[]
+  commands_from?: 'owner' | 'people' | 'anyone'
+  people?: string[]
+  ask_first?: boolean
+}
+export interface SetupGrant extends GrantChoice {
+  source_id: number /* int64 */
+}
+/**
+ * CreateIntegrationRequest and the other requests with a code need one only when they give more access; the first
+ * answer to one that does says code_required.
+ */
+export interface CreateIntegrationRequest {
+  name: string
+  manifest: integrations.Manifest
+  grants?: SetupGrant[]
+  code?: string
+}
+/**
+ * IntegrationSecret is the only kind of answer that carries a key's secret.
+ */
+export interface IntegrationSecret {
+  integration: Integration
+  secret: string
+}
+export interface PauseIntegrationsRequest {
+  paused: boolean
+}
+export interface SetLimitsRequest extends IntegrationLimits {
+  code?: string
+}
+/**
+ * GrantRequest replaces what an integration has on one account.
+ */
+export interface GrantRequest extends GrantChoice {
+  code?: string
+}
+export interface IssueKeyRequest {
+  /**
+   * KeepOldHours is how long the current key keeps working.
+   */
+  keep_old_hours: number
+  code?: string
+}
+/**
+ * DecideChangeRequest answers a change request; seen is the manifest the owner read.
+ */
+export interface DecideChangeRequest {
+  seen: integrations.Manifest
+  code?: string
+}
+export interface IntegrationLog {
+  entries: IntegrationLogEntry[]
+}
+export interface IntegrationLogEntry {
+  id: number /* int64 */
+  at: string
+  action: string
+  result: string
+  reason: string
+  source_id?: number | null
+  chat_ref: string
+  chat_name: string
 }

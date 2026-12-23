@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/testutil"
 )
 
@@ -106,7 +107,10 @@ func TestDeclareChangesNothingUntilApproved(t *testing.T) {
 		}
 		return get(t, s, id)
 	}
-	decisions := []func(context.Context, int64, Manifest) error{s.ApprovePending, s.RejectPending}
+	approve := func(ctx context.Context, id int64, seen Manifest) error {
+		return s.ApprovePending(ctx, id, seen, WithCode)
+	}
+	decisions := []func(context.Context, int64, Manifest) error{approve, s.RejectPending}
 
 	if i := declare(reordered); i.Pending != nil {
 		t.Fatalf("order alone is pending: %+v", i.Pending)
@@ -150,7 +154,7 @@ func TestDeclareChangesNothingUntilApproved(t *testing.T) {
 	if i = declare(wider); i.Pending == nil || !i.Manifest.same(base) {
 		t.Fatalf("a different request: %+v", i)
 	}
-	if err := s.ApprovePending(ctx, id, wider); err != nil {
+	if err := s.ApprovePending(ctx, id, wider, WithCode); err != nil {
 		t.Fatal(err)
 	}
 	if i = get(t, s, id); i.Pending != nil || !i.Manifest.same(wider) {
@@ -211,12 +215,14 @@ func TestLimits(t *testing.T) {
 	for _, l := range []Limits{
 		{61, 500, 10, 5}, {20, 5001, 10, 5}, {20, 500, 31, 5}, {20, 500, 10, 21}, {0, 500, 10, 5},
 	} {
-		if err := s.SetLimits(ctx, id, l); !errors.Is(err, ErrLimits) {
-			t.Errorf("%+v: err = %v", l, err)
+		for _, code := range []Code{NoCode, WithCode} {
+			if err := s.SetLimits(ctx, id, l, code); !errors.Is(err, ErrLimits) {
+				t.Errorf("%+v, code %v: err = %v", l, code, err)
+			}
 		}
 	}
 	highest := Limits{60, 5000, 30, 20}
-	if err := s.SetLimits(ctx, id, highest); err != nil {
+	if err := s.SetLimits(ctx, id, highest, WithCode); err != nil {
 		t.Fatal(err)
 	}
 	if got := get(t, s, id).Limits; got != highest {
@@ -263,6 +269,151 @@ func TestLogIsPruned(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := actions(t, s, nil); !slices.Equal(got, []string{"resumed Helper", "paused Helper"}) {
+		t.Fatalf("log = %v", got)
+	}
+}
+
+func TestApprovalNeedsACode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	asking := func(commands []Command, caps ...Capability) Manifest {
+		return Manifest{Commands: commands, Capabilities: caps}
+	}
+	ab := []Command{{Name: "!a"}, {Name: "!b"}}
+	abc := append(slices.Clone(ab), Command{Name: "!c"})
+	base := asking(ab, EventsCommands, SendReply, EventsMine)
+	described := base
+	described.Description = "Reports"
+	helped := asking([]Command{{Name: "!a", Help: "Weekly"}, {Name: "!b"}}, base.Capabilities...)
+	noReply := asking(ab, EventsCommands, EventsMine)
+	oneCommand := asking(ab[:1], base.Capabilities...)
+
+	// subject has base approved and a grant that lists all of it.
+	subject := func(t *testing.T) (*Store, int64, int64) {
+		t.Helper()
+		s, db, clock := setup(t)
+		wa := account(t, db, clock, sources.KindWhatsApp, group("1"))
+		id := declaring(t, s, "Helper", base)
+		grant(t, s, id, GrantInput{SourceID: wa, Chats: []string{"1"}, Capabilities: base.Capabilities})
+		return s, id, wa
+	}
+	declare := func(t *testing.T, s *Store, id int64, m Manifest) {
+		t.Helper()
+		if err := s.Declare(ctx, id, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		dropped *Manifest // approved before the request
+		next    Manifest
+		needs   bool
+	}{
+		{name: "a new command", next: asking(abc, base.Capabilities...), needs: true},
+		{name: "a new capability", next: asking(ab, EventsCommands, SendReply, EventsMine, SendStart), needs: true},
+		{name: "a dropped capability back", dropped: &noReply, next: base, needs: true},
+		{name: "a dropped command back", dropped: &oneCommand, next: base, needs: true},
+		{name: "a capability dropped", next: noReply},
+		{name: "a command dropped", next: oneCommand},
+		{name: "another description", next: described},
+		{name: "another help text", next: helped},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s, id, _ := subject(t)
+			if c.dropped != nil {
+				declare(t, s, id, *c.dropped)
+				if err := s.ApprovePending(ctx, id, *c.dropped, NoCode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			declare(t, s, id, c.next)
+			before, logged := get(t, s, id), actions(t, s, &id)
+			err := s.ApprovePending(ctx, id, c.next, NoCode)
+			if c.needs {
+				if !errors.Is(err, ErrNeedsCode) {
+					t.Fatalf("err = %v", err)
+				}
+				after := get(t, s, id)
+				if after.Pending == nil || !after.Manifest.same(before.Manifest) || !slices.Equal(actions(t, s, &id), logged) {
+					t.Fatalf("a refused approval changed things: %+v", after)
+				}
+				err = s.ApprovePending(ctx, id, c.next, WithCode)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after := get(t, s, id); after.Pending != nil || !after.Manifest.same(c.next) {
+				t.Fatalf("after approval: %+v", after)
+			}
+		})
+	}
+
+	t.Run("other refusals come first", func(t *testing.T) {
+		t.Parallel()
+		s, id, wa := subject(t)
+		wider := asking(abc, base.Capabilities...)
+		holder := declaring(t, s, "Holder", asking(abc[2:], EventsCommands))
+		grant(t, s, holder, GrantInput{SourceID: wa, Chats: []string{"1"}, Capabilities: []Capability{EventsCommands}})
+		declare(t, s, id, wider)
+		if err := s.ApprovePending(ctx, id, described, NoCode); !errors.Is(err, ErrChanged) {
+			t.Fatalf("a request not read: err = %v", err)
+		}
+		var clash ClashError
+		if err := s.ApprovePending(ctx, id, wider, NoCode); !errors.As(err, &clash) {
+			t.Fatalf("a clash: err = %v", err)
+		}
+	})
+}
+
+func TestRaisingALimitNeedsACode(t *testing.T) {
+	t.Parallel()
+	s, _, _ := setup(t)
+	ctx := context.Background()
+	// A new integration has 20, 500, 10 and 5.
+	for name, c := range map[string]struct {
+		limits Limits
+		needs  bool
+	}{
+		"more a minute":           {Limits{21, 500, 10, 5}, true},
+		"more a day":              {Limits{20, 501, 10, 5}, true},
+		"more a minute in a chat": {Limits{20, 500, 11, 5}, true},
+		"more new chats":          {Limits{20, 500, 10, 6}, true},
+		"one lower, one higher":   {Limits{19, 501, 10, 5}, true},
+		"all lower":               {Limits{19, 499, 9, 4}, false},
+		"the same":                {Limits{20, 500, 10, 5}, false},
+	} {
+		i := create(t, s, name)
+		err := s.SetLimits(ctx, i.ID, c.limits, NoCode)
+		if !c.needs {
+			if got := get(t, s, i.ID).Limits; err != nil || got != c.limits {
+				t.Errorf("%s: limits = %+v, err = %v", name, got, err)
+			}
+			continue
+		}
+		if got := get(t, s, i.ID).Limits; !errors.Is(err, ErrNeedsCode) || got != i.Limits {
+			t.Errorf("%s: limits = %+v, err = %v", name, got, err)
+		}
+		if err := s.SetLimits(ctx, i.ID, c.limits, WithCode); err != nil || get(t, s, i.ID).Limits != c.limits {
+			t.Errorf("%s with a code: %v", name, err)
+		}
+	}
+}
+
+func TestPausingTwiceKeepsTheReason(t *testing.T) {
+	t.Parallel()
+	s, _, _ := setup(t)
+	ctx := context.Background()
+	id := create(t, s, "Helper").ID
+	for _, reason := range []string{"too many failed sends", ""} {
+		if err := s.Pause(ctx, id, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := get(t, s, id).PauseReason; got != "too many failed sends" {
+		t.Fatalf("reason = %q", got)
+	}
+	if got := actions(t, s, &id); !slices.Equal(got, []string{"paused Helper", "created Helper"}) {
 		t.Fatalf("log = %v", got)
 	}
 }

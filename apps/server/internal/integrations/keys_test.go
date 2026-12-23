@@ -15,7 +15,7 @@ import (
 
 func issue(t *testing.T, s *Store, id int64, keepOld time.Duration) (Key, string) {
 	t.Helper()
-	k, secret, err := s.IssueKey(context.Background(), id, keepOld)
+	k, secret, err := s.IssueKey(context.Background(), id, keepOld, WithCode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,11 +119,13 @@ func TestRotation(t *testing.T) {
 	id := create(t, s, "Helper").ID
 
 	for _, keepOld := range []time.Duration{25 * time.Hour, -time.Second} {
-		if _, _, err := s.IssueKey(ctx, id, keepOld); !errors.Is(err, ErrKeepOld) {
-			t.Errorf("keepOld %v: err = %v", keepOld, err)
+		for _, code := range []Code{NoCode, WithCode} {
+			if _, _, err := s.IssueKey(ctx, id, keepOld, code); !errors.Is(err, ErrKeepOld) {
+				t.Errorf("keepOld %v, code %v: err = %v", keepOld, code, err)
+			}
 		}
 	}
-	if _, _, err := s.IssueKey(ctx, id+1, 0); !errors.Is(err, ErrNotFound) {
+	if _, _, err := s.IssueKey(ctx, id+1, 0, WithCode); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown integration: err = %v", err)
 	}
 	if _, err := s.Keys(ctx, id+1); !errors.Is(err, ErrNotFound) {
@@ -240,5 +242,23 @@ func TestDeletingTheIntegrationEndsItsKeys(t *testing.T) {
 	}
 	if works(t, s, secret) || left != 0 {
 		t.Fatalf("%d keys outlived their integration", left)
+	}
+}
+
+func TestIssueKeyNeedsACode(t *testing.T) {
+	t.Parallel()
+	s, _, _ := setup(t)
+	ctx := context.Background()
+	id := create(t, s, "Helper").ID
+	_, secret := issue(t, s, id, 0)
+	before, logged := keys(t, s, id), actions(t, s, &id)
+	if _, got, err := s.IssueKey(ctx, id, 0, NoCode); !errors.Is(err, ErrNeedsCode) || got != "" {
+		t.Fatalf("err = %v", err)
+	}
+	if !works(t, s, secret) || len(keys(t, s, id)) != len(before) || !slices.Equal(actions(t, s, &id), logged) {
+		t.Fatal("a refused key changed things")
+	}
+	if _, _, err := s.IssueKey(ctx, id+1, 0, NoCode); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown integration: err = %v", err)
 	}
 }

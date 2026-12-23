@@ -15,6 +15,17 @@ const (
 	maxName         = 60
 )
 
+// Code says whether the caller verified a fresh authenticator code for this very request.
+type Code bool
+
+const (
+	NoCode   Code = false
+	WithCode Code = true
+)
+
+// ErrNeedsCode is the last refusal there is: a request that gets it would succeed with a code.
+var ErrNeedsCode = errors.New("integrations: enter a code from your authenticator app to allow this")
+
 // Store keeps the integrations. Every change is logged in the same transaction.
 type Store struct {
 	db  *sql.DB
@@ -94,6 +105,23 @@ func (s *Store) List(ctx context.Context) ([]Integration, error) {
 }
 
 func (s *Store) Create(ctx context.Context, name string, m Manifest) (Integration, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Integration{}, err
+	}
+	defer tx.Rollback()
+	i, err := insert(ctx, tx, s.now(), name, m)
+	if err != nil {
+		return Integration{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Integration{}, err
+	}
+	return i, nil
+}
+
+// insert adds an integration on the caller's transaction, with its log entry.
+func insert(ctx context.Context, tx *sql.Tx, at time.Time, name string, m Manifest) (Integration, error) {
 	name = strings.TrimSpace(name)
 	if n := utf8.RuneCountInString(name); n == 0 || n > maxName || misleading(name) {
 		return Integration{}, ErrName
@@ -105,11 +133,6 @@ func (s *Store) Create(ctx context.Context, name string, m Manifest) (Integratio
 	if err != nil {
 		return Integration{}, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Integration{}, err
-	}
-	defer tx.Rollback()
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM integrations`).Scan(&count); err != nil {
 		return Integration{}, err
@@ -117,19 +140,15 @@ func (s *Store) Create(ctx context.Context, name string, m Manifest) (Integratio
 	if count >= maxIntegrations {
 		return Integration{}, ErrTooMany
 	}
-	at := s.now()
-	var id int64
-	if err := tx.QueryRowContext(ctx, `INSERT INTO integrations (name, manifest, created_at, updated_at) VALUES (?, ?, ?, ?) RETURNING id`,
-		name, manifest, at.Unix(), at.Unix()).Scan(&id); err != nil {
+	i, err := scan(tx.QueryRowContext(ctx, `INSERT INTO integrations (name, manifest, created_at, updated_at) VALUES (?, ?, ?, ?) RETURNING `+columns,
+		name, manifest, at.Unix(), at.Unix()))
+	if err != nil {
 		return Integration{}, err
 	}
-	if _, err := record(ctx, tx, at, Entry{IntegrationID: &id, IntegrationName: name, Action: "created", Result: resultOK}); err != nil {
+	if _, err := record(ctx, tx, at, Entry{IntegrationID: &i.ID, IntegrationName: name, Action: "created", Result: resultOK}); err != nil {
 		return Integration{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return Integration{}, err
-	}
-	return s.Get(ctx, id)
+	return i, nil
 }
 
 // edit is one change to an integration; with no action there is nothing to do, and with no query
@@ -157,20 +176,31 @@ func (s *Store) change(ctx context.Context, id int64, plan func(*sql.Tx, Integra
 	if err != nil || e.action == "" {
 		return err
 	}
-	// Logged first: after a delete there is no row left for the entry to point at.
-	if _, err := record(ctx, tx, at, Entry{IntegrationID: &i.ID, IntegrationName: i.Name, SourceID: e.sourceID, Action: e.action, Result: resultOK, Reason: e.reason}); err != nil {
+	if err := apply(ctx, tx, at, i, e); err != nil {
 		return err
-	}
-	if e.query != "" {
-		if _, err := tx.ExecContext(ctx, e.query, e.args...); err != nil {
-			return err
-		}
 	}
 	return tx.Commit()
 }
 
+// apply logs an edit of one integration and runs what is left of it.
+func apply(ctx context.Context, tx *sql.Tx, at time.Time, i Integration, e edit) error {
+	// Logged first: after a delete there is no row left for the entry to point at.
+	if _, err := record(ctx, tx, at, Entry{IntegrationID: &i.ID, IntegrationName: i.Name, SourceID: e.sourceID, Action: e.action, Result: resultOK, Reason: e.reason}); err != nil {
+		return err
+	}
+	if e.query == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, e.query, e.args...)
+	return err
+}
+
 func (s *Store) Pause(ctx context.Context, id int64, reason string) error {
-	return s.change(ctx, id, func(_ *sql.Tx, _ Integration, at time.Time) (edit, error) {
+	return s.change(ctx, id, func(_ *sql.Tx, i Integration, at time.Time) (edit, error) {
+		// The first reason is why it stopped.
+		if i.Paused {
+			return edit{}, nil
+		}
 		return edit{action: "paused", reason: reason,
 			query: `UPDATE integrations SET paused = 1, pause_reason = ?, updated_at = ? WHERE id = ?`,
 			args:  []any{reason, at.Unix(), id}}, nil
@@ -211,11 +241,14 @@ func (s *Store) AllPaused(ctx context.Context) (bool, error) {
 	return on, err
 }
 
-func (s *Store) SetLimits(ctx context.Context, id int64, l Limits) error {
+func (s *Store) SetLimits(ctx context.Context, id int64, l Limits, code Code) error {
 	if !l.valid() {
 		return ErrLimits
 	}
-	return s.change(ctx, id, func(_ *sql.Tx, _ Integration, at time.Time) (edit, error) {
+	return s.change(ctx, id, func(_ *sql.Tx, i Integration, at time.Time) (edit, error) {
+		if code == NoCode && l.raises(i.Limits) {
+			return edit{}, ErrNeedsCode
+		}
 		return edit{action: "limits_changed",
 			query: `UPDATE integrations SET per_minute = ?, per_day = ?, per_chat_minute = ?, new_chats_per_hour = ?, updated_at = ? WHERE id = ?`,
 			args:  []any{l.PerMinute, l.PerDay, l.PerChatMinute, l.NewChatsPerHour, at.Unix(), id}}, nil
@@ -256,21 +289,29 @@ func (s *Store) Declare(ctx context.Context, id int64, m Manifest) error {
 	})
 }
 
-func (s *Store) ApprovePending(ctx context.Context, id int64, seen Manifest) error {
+func (s *Store) ApprovePending(ctx context.Context, id int64, seen Manifest, code Code) error {
 	return s.decide(ctx, id, seen, "change_approved",
 		`UPDATE integrations SET manifest = pending_manifest, pending_manifest = NULL, rejected_manifest = NULL, updated_at = ? WHERE id = ?`,
-		// New commands may land in chats where another integration already answers them.
-		func(tx *sql.Tx, m Manifest) error { return clash(ctx, tx, id, m) })
+		func(tx *sql.Tx, i Integration) error {
+			// New commands may land in chats where another integration already answers them.
+			if err := clash(ctx, tx, id, *i.Pending); err != nil {
+				return err
+			}
+			if code == NoCode && i.Pending.adds(i.Manifest) {
+				return ErrNeedsCode
+			}
+			return nil
+		})
 }
 
 func (s *Store) RejectPending(ctx context.Context, id int64, seen Manifest) error {
 	return s.decide(ctx, id, seen, "change_rejected",
 		`UPDATE integrations SET rejected_manifest = pending_manifest, pending_manifest = NULL, updated_at = ? WHERE id = ?`,
-		func(*sql.Tx, Manifest) error { return nil })
+		func(*sql.Tx, Integration) error { return nil })
 }
 
 // decide applies the owner's answer only to the request they read: the program can replace it at any time.
-func (s *Store) decide(ctx context.Context, id int64, seen Manifest, action, query string, allowed func(*sql.Tx, Manifest) error) error {
+func (s *Store) decide(ctx context.Context, id int64, seen Manifest, action, query string, allowed func(*sql.Tx, Integration) error) error {
 	return s.change(ctx, id, func(tx *sql.Tx, i Integration, at time.Time) (edit, error) {
 		if i.Pending == nil {
 			return edit{}, ErrNoPending
@@ -278,7 +319,7 @@ func (s *Store) decide(ctx context.Context, id int64, seen Manifest, action, que
 		if !seen.same(*i.Pending) {
 			return edit{}, ErrChanged
 		}
-		if err := allowed(tx, *i.Pending); err != nil {
+		if err := allowed(tx, i); err != nil {
 			return edit{}, err
 		}
 		return edit{action: action, query: query, args: []any{at.Unix(), id}}, nil

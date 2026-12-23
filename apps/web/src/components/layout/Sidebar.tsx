@@ -1,4 +1,5 @@
 import {
+  Blocks,
   BookMarked,
   Bot,
   Cable,
@@ -18,7 +19,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { NavLink } from 'react-router'
-import { useFacts, useHealth, useLogout, useMe, useTasks } from '@/api/queries'
+import { useFacts, useHealth, useIntegrations, useLogout, useMe, useTasks } from '@/api/queries'
 import { Logo } from '@/components/brand/Logo'
 import { Count, Kbd } from '@/components/ui/Tag'
 import { cn } from '@/lib/utils'
@@ -59,8 +60,10 @@ export function Sidebar({ collapsed, onToggle, onSearch, drawer, onNavigate }: P
   const tasks = useTasks()
   const facts = useFacts()
   const health = useHealth()
+  const integrations = useIntegrations()
   const review = tasks.data?.filter(waitsForOwner).length ?? 0
   const proposed = facts.data?.filter((f) => f.status === 'proposed').length ?? 0
+  const asking = integrations.data?.integrations.filter((i) => i.pending).length ?? 0
 
   const space: Item[] = [
     { to: '/', label: 'Overview', icon: LayoutGrid },
@@ -75,6 +78,7 @@ export function Sidebar({ collapsed, onToggle, onSearch, drawer, onNavigate }: P
     { to: '/agents', label: 'Agents', icon: Bot },
     { to: '/outputs', label: 'Outputs', icon: Send },
     { to: '/access', label: 'Access', icon: KeyRound },
+    { to: '/integrations', label: 'Integrations', icon: Blocks, count: asking, tone: 'accent' },
     { to: '/health', label: 'Health', icon: HeartPulse, count: health.data?.errors ?? 0, tone: 'accent' },
   ]
 

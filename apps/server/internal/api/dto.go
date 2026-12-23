@@ -5,6 +5,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/chat"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
@@ -15,6 +16,8 @@ import (
 
 type ErrorResponse struct {
 	Error string `json:"error"`
+	// CodeRequired asks for the request again with a fresh authenticator code.
+	CodeRequired bool `json:"code_required,omitempty"`
 }
 
 type Health struct {
@@ -355,4 +358,125 @@ type CreateAccessTokenRequest struct {
 type CreatedAccessToken struct {
 	Token  AccessToken `json:"token"`
 	Secret string      `json:"secret"`
+}
+
+type IntegrationList struct {
+	// Enabled is false when the server runs without integrations; nothing else about them answers then.
+	Enabled bool `json:"enabled"`
+	// Paused stops every integration, whatever each one's own pause says.
+	Paused       bool          `json:"paused"`
+	Integrations []Integration `json:"integrations"`
+}
+
+type Integration struct {
+	ID       int64                 `json:"id"`
+	Name     string                `json:"name"`
+	Manifest integrations.Manifest `json:"manifest"`
+	// Pending is what the program asks for now, waiting for the owner.
+	Pending     *integrations.Manifest `json:"pending" tstype:"integrations.Manifest | null"`
+	Paused      bool                   `json:"paused"`
+	PauseReason string                 `json:"pause_reason"`
+	Limits      IntegrationLimits      `json:"limits"`
+	Grants      []IntegrationGrant     `json:"grants"`
+	Keys        []IntegrationKey       `json:"keys"`
+	// LastSeenAt is the last time one of the keys that still work was used.
+	LastSeenAt *time.Time `json:"last_seen_at" tstype:"string | null"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+type IntegrationLimits struct {
+	PerMinute       int `json:"per_minute"`
+	PerDay          int `json:"per_day"`
+	PerChatMinute   int `json:"per_chat_minute"`
+	NewChatsPerHour int `json:"new_chats_per_hour"`
+}
+
+type IntegrationGrant struct {
+	SourceID     int64                     `json:"source_id"`
+	AllChats     bool                      `json:"all_chats"`
+	Chats        []string                  `json:"chats"`
+	Capabilities []integrations.Capability `json:"capabilities"`
+	CommandsFrom integrations.CommandsFrom `json:"commands_from" tstype:"'owner' | 'people' | 'anyone'"`
+	People       []string                  `json:"people"`
+	AskFirst     bool                      `json:"ask_first"`
+}
+
+// IntegrationKey is what is known about a key; the secret is not kept.
+type IntegrationKey struct {
+	ID         int64      `json:"id"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ExpiresAt  *time.Time `json:"expires_at" tstype:"string | null"`
+	LastUsedAt *time.Time `json:"last_used_at" tstype:"string | null"`
+}
+
+// GrantChoice is what the owner chose for one account; ask_first is on unless it is sent as false.
+type GrantChoice struct {
+	AllChats     bool                      `json:"all_chats"`
+	Chats        []string                  `json:"chats,omitempty" binding:"max=2000,dive,max=256"`
+	Capabilities []integrations.Capability `json:"capabilities" binding:"max=50"`
+	CommandsFrom integrations.CommandsFrom `json:"commands_from,omitempty" tstype:"'owner' | 'people' | 'anyone'"`
+	People       []string                  `json:"people,omitempty" binding:"max=2000,dive,max=256"`
+	AskFirst     *bool                     `json:"ask_first,omitempty"`
+}
+
+type SetupGrant struct {
+	SourceID    int64 `json:"source_id" binding:"required,min=1"`
+	GrantChoice `tstype:",extends"`
+}
+
+// CreateIntegrationRequest and the other requests with a code need one only when they give more access; the first
+// answer to one that does says code_required.
+type CreateIntegrationRequest struct {
+	Name     string                `json:"name"`
+	Manifest integrations.Manifest `json:"manifest"`
+	Grants   []SetupGrant          `json:"grants,omitempty" binding:"max=100,dive"`
+	Code     string                `json:"code,omitempty" binding:"max=10"`
+}
+
+// IntegrationSecret is the only kind of answer that carries a key's secret.
+type IntegrationSecret struct {
+	Integration Integration `json:"integration"`
+	Secret      string      `json:"secret"`
+}
+
+type PauseIntegrationsRequest struct {
+	Paused *bool `json:"paused" binding:"required" tstype:"boolean,required"`
+}
+
+type SetLimitsRequest struct {
+	IntegrationLimits `tstype:",extends"`
+	Code              string `json:"code,omitempty" binding:"max=10"`
+}
+
+// GrantRequest replaces what an integration has on one account.
+type GrantRequest struct {
+	GrantChoice `tstype:",extends"`
+	Code        string `json:"code,omitempty" binding:"max=10"`
+}
+
+type IssueKeyRequest struct {
+	// KeepOldHours is how long the current key keeps working.
+	KeepOldHours *int   `json:"keep_old_hours" binding:"required,min=0,max=24" tstype:"number,required"`
+	Code         string `json:"code,omitempty" binding:"max=10"`
+}
+
+// DecideChangeRequest answers a change request; seen is the manifest the owner read.
+type DecideChangeRequest struct {
+	Seen *integrations.Manifest `json:"seen" binding:"required" tstype:"integrations.Manifest,required"`
+	Code string                 `json:"code,omitempty" binding:"max=10"`
+}
+
+type IntegrationLog struct {
+	Entries []IntegrationLogEntry `json:"entries"`
+}
+
+type IntegrationLogEntry struct {
+	ID       int64     `json:"id"`
+	At       time.Time `json:"at"`
+	Action   string    `json:"action"`
+	Result   string    `json:"result"`
+	Reason   string    `json:"reason"`
+	SourceID *int64    `json:"source_id" tstype:"number | null"`
+	ChatRef  string    `json:"chat_ref"`
+	ChatName string    `json:"chat_name"`
 }

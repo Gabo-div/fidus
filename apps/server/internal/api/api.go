@@ -107,6 +107,8 @@ type Deps struct {
 	// IntegrationFailures throttles bad keys per client and in all; IntegrationCalls limits each integration's calls.
 	IntegrationFailures *auth.Limiter
 	IntegrationCalls    *auth.Limiter
+	// CodeLimiter throttles the authenticator codes tried to widen an integration's access.
+	CodeLimiter *auth.CodeLimiter
 }
 
 func NewHandler(d Deps) http.Handler {
@@ -205,6 +207,22 @@ func NewHandler(d Deps) http.Handler {
 	private.GET("/access/tokens", h.listAccessTokens)
 	private.POST("/access/tokens", h.createAccessToken)
 	private.DELETE("/access/tokens/:id", h.revokeAccessToken)
+
+	private.GET("/integrations", h.listIntegrations)
+	managed := private.Group("", h.integrationsOn)
+	managed.POST("/integrations", h.createIntegration)
+	managed.DELETE("/integrations/:id", h.deleteIntegration)
+	managed.POST("/integrations/:id/pause", h.onIntegration(h.pauseIntegration))
+	managed.POST("/integrations/:id/resume", h.onIntegration(d.Integrations.Resume))
+	managed.PUT("/settings/integrations", h.pauseIntegrations)
+	managed.PUT("/integrations/:id/limits", h.setIntegrationLimits)
+	managed.PUT("/integrations/:id/grants/:source", h.setIntegrationGrant)
+	managed.DELETE("/integrations/:id/grants/:source", h.removeIntegrationGrant)
+	managed.POST("/integrations/:id/keys", h.issueIntegrationKey)
+	managed.DELETE("/integrations/:id/keys", h.onIntegration(d.Integrations.RevokeKeys))
+	managed.POST("/integrations/:id/change/approve", h.approveChange)
+	managed.POST("/integrations/:id/change/reject", h.rejectChange)
+	managed.GET("/integrations/:id/log", h.integrationLog)
 
 	// Outside agents read Fidus here with a token the owner created, never with the session cookie.
 	engine.POST("/mcp", h.mcpAccess, gin.WrapH(noStore(d.MCP)))

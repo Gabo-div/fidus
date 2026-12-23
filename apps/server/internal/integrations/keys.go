@@ -36,42 +36,59 @@ type Key struct {
 
 // IssueKey returns a new key and its secret, never readable again. The key in use until now keeps working for
 // keepOld, and any before it ends now.
-func (s *Store) IssueKey(ctx context.Context, id int64, keepOld time.Duration) (Key, string, error) {
+func (s *Store) IssueKey(ctx context.Context, id int64, keepOld time.Duration, code Code) (Key, string, error) {
 	if keepOld < 0 || keepOld > maxKeepOld {
 		return Key{}, "", ErrKeepOld
 	}
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
+	secret, err := newSecret()
+	if err != nil {
 		return Key{}, "", err
 	}
-	secret := KeyPrefix + base64.RawURLEncoding.EncodeToString(raw)
-	k := Key{IntegrationID: id}
-	err := s.change(ctx, id, func(tx *sql.Tx, _ Integration, at time.Time) (edit, error) {
-		k.CreatedAt = time.Unix(at.Unix(), 0).UTC()
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM integration_keys
-			WHERE integration_id = ?1 AND id < (SELECT MAX(id) FROM integration_keys WHERE integration_id = ?1)`, id); err != nil {
-			return edit{}, err
+	var k Key
+	err = s.change(ctx, id, func(tx *sql.Tx, _ Integration, at time.Time) (e edit, err error) {
+		if code == NoCode {
+			return edit{}, ErrNeedsCode
 		}
-		// MIN, so that rotating never gives a key longer than it already had.
-		until := at.Add(keepOld).Unix()
-		if _, err := tx.ExecContext(ctx, `UPDATE integration_keys SET expires_at = MIN(COALESCE(expires_at, ?1), ?1) WHERE integration_id = ?2`,
-			until, id); err != nil {
-			return edit{}, err
-		}
-		if err := tx.QueryRowContext(ctx, `INSERT INTO integration_keys (integration_id, key_hash, created_at) VALUES (?, ?, ?) RETURNING id`,
-			id, hashKey(secret), at.Unix()).Scan(&k.ID); err != nil {
-			return edit{}, err
-		}
-		// The key is already in; what is left only clears out the ones that have just died.
-		return edit{action: "key_issued",
-			query: `DELETE FROM integration_keys WHERE integration_id = ? AND expires_at <= ?`,
-			args:  []any{id, at.Unix()}}, nil
+		k, e, err = addKey(ctx, tx, at, id, secret, keepOld)
+		return e, err
 	})
 	if err != nil {
 		return Key{}, "", err
 	}
 	return k, secret, nil
+}
+
+func newSecret() (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return KeyPrefix + base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+// addKey puts the secret's key in on the caller's transaction and retires the older ones. The edit it returns
+// still has to be applied.
+func addKey(ctx context.Context, tx *sql.Tx, at time.Time, id int64, secret string, keepOld time.Duration) (Key, edit, error) {
+	k := Key{IntegrationID: id, CreatedAt: time.Unix(at.Unix(), 0).UTC()}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM integration_keys
+		WHERE integration_id = ?1 AND id < (SELECT MAX(id) FROM integration_keys WHERE integration_id = ?1)`, id); err != nil {
+		return Key{}, edit{}, err
+	}
+	// MIN, so that rotating never gives a key longer than it already had.
+	until := at.Add(keepOld).Unix()
+	if _, err := tx.ExecContext(ctx, `UPDATE integration_keys SET expires_at = MIN(COALESCE(expires_at, ?1), ?1) WHERE integration_id = ?2`,
+		until, id); err != nil {
+		return Key{}, edit{}, err
+	}
+	if err := tx.QueryRowContext(ctx, `INSERT INTO integration_keys (integration_id, key_hash, created_at) VALUES (?, ?, ?) RETURNING id`,
+		id, hashKey(secret), at.Unix()).Scan(&k.ID); err != nil {
+		return Key{}, edit{}, err
+	}
+	// The key is already in; what is left only clears out the ones that have just died.
+	return k, edit{action: "key_issued",
+		query: `DELETE FROM integration_keys WHERE integration_id = ? AND expires_at <= ?`,
+		args:  []any{id, at.Unix()}}, nil
 }
 
 // Keys lists the keys that still work, newest first.

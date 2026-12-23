@@ -1,4 +1,4 @@
-import { Copy, KeyRound, Plus, Trash2 } from 'lucide-react'
+import { KeyRound, Plus, Trash2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { ApiError } from '@/api/client'
 import { useAccessTokens, useCreateAccessToken, useProviders, useRevokeAccessToken } from '@/api/queries'
@@ -10,6 +10,7 @@ import { Empty, Skeleton } from '@/components/ui/Empty'
 import { Field } from '@/components/ui/Field'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
+import { CopyButton, Snippet } from '@/components/ui/Snippet'
 import { useToast } from '@/components/ui/toast-context'
 import { timeAgo } from '@/lib/dates'
 import { claudeCommand, configJson } from '@/lib/mcpSnippets'
@@ -23,43 +24,6 @@ const address = () => `${window.location.origin}/mcp`
 
 function created(iso: string) {
   return new Date(iso).toLocaleDateString('en', { month: 'short', day: 'numeric' })
-}
-
-function CopyButton({ text, what }: { text: string; what: string }) {
-  const toast = useToast()
-  return (
-    <Button
-      size="icon-sm"
-      variant="ghost"
-      aria-label={`Copy ${what}`}
-      onClick={() =>
-        navigator.clipboard.writeText(text).then(
-          () => toast.show(`${what} copied`),
-          () => toast.show('Could not copy. Select the text and copy it.', { tone: 'error' }),
-        )
-      }
-    >
-      <Copy aria-hidden className="size-3.5" />
-    </Button>
-  )
-}
-
-function Snippet({ id, label, text, rows = 1 }: { id: string; label: string; text: string; rows?: number }) {
-  return (
-    <Field id={id} label={label}>
-      <div className="flex items-start gap-2">
-        <textarea
-          id={id}
-          readOnly
-          rows={rows}
-          value={text}
-          onFocus={(e) => e.currentTarget.select()}
-          className="min-w-0 flex-1 resize-none rounded-xl border border-line-2 bg-surface px-3 py-2 font-mono text-[12px] leading-4 text-ink-3"
-        />
-        <CopyButton text={text} what={label} />
-      </div>
-    </Field>
-  )
 }
 
 // NewTokenDialog asks for a name and a scope, then shows the secret once with ready-made client settings.

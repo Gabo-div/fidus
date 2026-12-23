@@ -153,7 +153,7 @@ func TestAuthorize(t *testing.T) {
 		if err := c.b.s.Declare(ctx, c.id, report()); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.b.s.ApprovePending(ctx, c.id, report()); err != nil {
+		if err := c.b.s.ApprovePending(ctx, c.id, report(), WithCode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -382,7 +382,7 @@ func TestSendLimits(t *testing.T) {
 		t.Parallel()
 		b := newBench(t)
 		id := b.integration(t, "A", false, nil, SendStart)
-		if err := b.s.SetLimits(context.Background(), id, Limits{PerMinute: 2, PerDay: 9, PerChatMinute: 1, NewChatsPerHour: 0}); err != nil {
+		if err := b.s.SetLimits(context.Background(), id, Limits{PerMinute: 2, PerDay: 9, PerChatMinute: 1, NewChatsPerHour: 0}, WithCode); err != nil {
 			t.Fatal(err)
 		}
 		b.deny(t, b.send(id, "1"), "new_chats")
@@ -426,7 +426,7 @@ func TestSendLimits(t *testing.T) {
 				for n, name := range []string{"A", "B"} {
 					ids[n] = b.integration(t, name, false, nil, SendStart)
 					b.grantOn(t, ids[n], on[1], false, nil, SendStart)
-					if err := b.s.SetLimits(context.Background(), ids[n], limits); err != nil {
+					if err := b.s.SetLimits(context.Background(), ids[n], limits, WithCode); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -446,7 +446,7 @@ func TestSendLimits(t *testing.T) {
 		t.Parallel()
 		b := newBench(t)
 		id := b.integration(t, "A", false, nil, SendStart)
-		if err := b.s.SetLimits(context.Background(), id, Limits{PerMinute: 1, PerDay: 9, PerChatMinute: 1, NewChatsPerHour: 9}); err != nil {
+		if err := b.s.SetLimits(context.Background(), id, Limits{PerMinute: 1, PerDay: 9, PerChatMinute: 1, NewChatsPerHour: 9}, WithCode); err != nil {
 			t.Fatal(err)
 		}
 		b.clock.Advance(900 * time.Millisecond)

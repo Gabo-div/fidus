@@ -52,7 +52,7 @@ func (h *harness) newIntegration(name string) (int64, string) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	_, key, err := h.integrations.IssueKey(ctx, in.ID, 0)
+	_, key, err := h.integrations.IssueKey(ctx, in.ID, 0, integrations.WithCode)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestIntegrationThrottling(t *testing.T) {
 	if rec.Header().Get("Retry-After") != "1" {
 		t.Errorf("121st call: %v", rec.Header())
 	}
-	_, rotated, err := h.integrations.IssueKey(context.Background(), a, 0)
+	_, rotated, err := h.integrations.IssueKey(context.Background(), a, 0, integrations.WithCode)
 	if err != nil {
 		t.Fatal(err)
 	}

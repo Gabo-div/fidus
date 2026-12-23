@@ -38,6 +38,7 @@ var (
 	ErrInvalidCredentials = errors.New("auth: invalid credentials")
 	ErrNoSession          = errors.New("auth: no session")
 	ErrThrottled          = errors.New("auth: too many attempts")
+	ErrWrongCode          = errors.New("auth: the code is wrong or was already used; wait for the next one")
 )
 
 type Enrollment struct {
@@ -233,23 +234,51 @@ func (s *Service) check(ctx context.Context, username, password, code string) (i
 		return 0, ErrInvalidCredentials
 	}
 
-	secret, err := s.box.Open(sealed, totpContext)
+	err = s.spend(ctx, sealed, lastStep, generation, code)
+	if errors.Is(err, ErrWrongCode) {
+		return 0, ErrInvalidCredentials
+	}
 	if err != nil {
 		return 0, err
 	}
+	return generation, nil
+}
+
+// Confirm spends a fresh authenticator code of the owner, for a change that a session alone may not make.
+func (s *Service) Confirm(ctx context.Context, code string) error {
+	var sealed []byte
+	var lastStep, generation int64
+	err := s.db.QueryRowContext(ctx, `SELECT totp_secret, last_totp_step, generation FROM owner WHERE id = 1`).
+		Scan(&sealed, &lastStep, &generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrWrongCode
+	}
+	if err != nil {
+		return err
+	}
+	return s.spend(ctx, sealed, lastStep, generation, code)
+}
+
+// spend uses up a code, so that it works once. The update matches the generation the secret was read with, so that
+// a replaced owner's code fails.
+func (s *Service) spend(ctx context.Context, sealed []byte, lastStep, generation int64, code string) error {
+	secret, err := s.box.Open(sealed, totpContext)
+	if err != nil {
+		return err
+	}
 	step, ok := matchStep(string(secret), code, s.now())
 	if !ok || step <= lastStep {
-		return 0, ErrInvalidCredentials
+		return ErrWrongCode
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE owner SET last_totp_step = ? WHERE id = 1 AND last_totp_step < ? AND generation = ?`,
 		step, step, generation)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return 0, ErrInvalidCredentials
+		return ErrWrongCode
 	}
-	return generation, nil
+	return nil
 }
 
 func (s *Service) verify(ctx context.Context, password, hash string) (bool, error) {

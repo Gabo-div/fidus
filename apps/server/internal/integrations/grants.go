@@ -216,50 +216,81 @@ func replaceRefs(ctx context.Context, tx *sql.Tx, grantID int64, refs []string, 
 }
 
 // SetGrant gives the integration this on the source, replacing what it had there.
-func (s *Store) SetGrant(ctx context.Context, integrationID int64, in GrantInput) (Grant, error) {
+func (s *Store) SetGrant(ctx context.Context, integrationID int64, in GrantInput, code Code) (Grant, error) {
 	g, err := in.normalize()
 	if err != nil {
 		return Grant{}, err
 	}
-	g.IntegrationID = integrationID
-	granted, err := json.Marshal(g.Capabilities)
+	err = s.change(ctx, integrationID, func(tx *sql.Tx, i Integration, _ time.Time) (edit, error) {
+		// Read here and not taken from the caller: what they last saw may be wider than what is there now.
+		old, err := grantFor(ctx, tx, i.ID, g.SourceID)
+		if err != nil {
+			return edit{}, err
+		}
+		if g, err = putGrant(ctx, tx, i, g); err != nil {
+			return edit{}, err
+		}
+		if code == NoCode && Widens(old, in) {
+			return edit{}, ErrNeedsCode
+		}
+		return granted(g), nil
+	})
 	if err != nil {
 		return Grant{}, err
 	}
-	err = s.change(ctx, integrationID, func(tx *sql.Tx, i Integration, _ time.Time) (edit, error) {
-		for _, c := range g.Capabilities {
-			if !slices.Contains(i.Manifest.Capabilities, c) {
-				return edit{}, deny("The integration does not ask for %q", c)
-			}
-		}
-		if err := checkSource(ctx, tx, g); err != nil {
-			return edit{}, err
-		}
-		if err := tx.QueryRowContext(ctx, `
-			INSERT INTO integration_grants (integration_id, source_id, all_chats, capabilities, commands_from, ask_first)
-			VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT (integration_id, source_id) DO UPDATE SET all_chats = excluded.all_chats,
-				capabilities = excluded.capabilities, commands_from = excluded.commands_from, ask_first = excluded.ask_first
-			RETURNING id`,
-			integrationID, g.SourceID, g.AllChats, string(granted), g.CommandsFrom, g.AskFirst).Scan(&g.ID); err != nil {
-			return edit{}, err
-		}
-		if err := replaceRefs(ctx, tx, g.ID, g.Chats,
-			`DELETE FROM integration_grant_chats WHERE grant_id = ?`,
-			`INSERT INTO integration_grant_chats (grant_id, chat_ref) VALUES (?, ?)`); err != nil {
-			return edit{}, err
-		}
-		if err := replaceRefs(ctx, tx, g.ID, g.People,
-			`DELETE FROM integration_grant_people WHERE grant_id = ?`,
-			`INSERT INTO integration_grant_people (grant_id, sender_ref) VALUES (?, ?)`); err != nil {
-			return edit{}, err
-		}
-		if err := clash(ctx, tx, integrationID, i.Manifest); err != nil {
-			return edit{}, err
-		}
-		return edit{action: "granted", sourceID: &g.SourceID}, nil
-	})
+	return g, nil
+}
+
+func granted(g Grant) edit { return edit{action: "granted", sourceID: &g.SourceID} }
+
+// grantFor is what the integration has on the source, or nil.
+func grantFor(ctx context.Context, tx *sql.Tx, integrationID, sourceID int64) (*Grant, error) {
+	g, err := scanGrant(tx.QueryRowContext(ctx,
+		`SELECT `+grantColumns+` FROM integration_grants g WHERE g.integration_id = ? AND g.source_id = ?`, integrationID, sourceID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
+		return nil, err
+	}
+	return &g, nil
+}
+
+// putGrant writes a normalized grant on the caller's transaction, unless it is refused; the caller logs it.
+func putGrant(ctx context.Context, tx *sql.Tx, i Integration, g Grant) (Grant, error) {
+	g.IntegrationID = i.ID
+	for _, c := range g.Capabilities {
+		if !slices.Contains(i.Manifest.Capabilities, c) {
+			return Grant{}, deny("The integration does not ask for %q", c)
+		}
+	}
+	if err := checkSource(ctx, tx, g); err != nil {
+		return Grant{}, err
+	}
+	capabilities, err := json.Marshal(g.Capabilities)
+	if err != nil {
+		return Grant{}, err
+	}
+	if err := tx.QueryRowContext(ctx, `
+		INSERT INTO integration_grants (integration_id, source_id, all_chats, capabilities, commands_from, ask_first)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (integration_id, source_id) DO UPDATE SET all_chats = excluded.all_chats,
+			capabilities = excluded.capabilities, commands_from = excluded.commands_from, ask_first = excluded.ask_first
+		RETURNING id`,
+		i.ID, g.SourceID, g.AllChats, string(capabilities), g.CommandsFrom, g.AskFirst).Scan(&g.ID); err != nil {
+		return Grant{}, err
+	}
+	if err := replaceRefs(ctx, tx, g.ID, g.Chats,
+		`DELETE FROM integration_grant_chats WHERE grant_id = ?`,
+		`INSERT INTO integration_grant_chats (grant_id, chat_ref) VALUES (?, ?)`); err != nil {
+		return Grant{}, err
+	}
+	if err := replaceRefs(ctx, tx, g.ID, g.People,
+		`DELETE FROM integration_grant_people WHERE grant_id = ?`,
+		`INSERT INTO integration_grant_people (grant_id, sender_ref) VALUES (?, ?)`); err != nil {
+		return Grant{}, err
+	}
+	if err := clash(ctx, tx, i.ID, i.Manifest); err != nil {
 		return Grant{}, err
 	}
 	return g, nil

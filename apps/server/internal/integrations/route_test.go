@@ -160,7 +160,7 @@ func TestRoute(t *testing.T) {
 				if err := s.Declare(ctx, id, report()); err != nil {
 					return err
 				}
-				return s.ApprovePending(ctx, id, report())
+				return s.ApprovePending(ctx, id, report(), WithCode)
 			}
 		}}},
 	} {

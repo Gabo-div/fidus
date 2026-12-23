@@ -1,0 +1,109 @@
+import { useQueryClient } from '@tanstack/react-query'
+import type { api, Source } from '@/api/client'
+import { keys, useIntegrationLog } from '@/api/queries'
+import type { IntegrationLogEntry } from '@/api/types/api'
+import { Button } from '@/components/ui/Button'
+import { Skeleton } from '@/components/ui/Empty'
+import { formatDue } from '@/lib/dates'
+import { Failure, Section } from './parts'
+
+// What the server writes in the log of an integration, besides what a program asks to do.
+const EVENTS: Record<string, string> = {
+  created: 'Created',
+  deleted: 'Deleted',
+  paused: 'Paused',
+  resumed: 'Resumed',
+  all_paused: 'All integrations paused',
+  all_resumed: 'All integrations resumed',
+  limits_changed: 'Limits changed',
+  change_requested: 'It asked for changes',
+  change_withdrawn: 'It stopped asking for changes',
+  change_approved: 'Changes approved',
+  change_rejected: 'Changes rejected',
+  key_issued: 'New key issued',
+  keys_revoked: 'All keys revoked',
+  granted: 'Access to an account saved',
+  grant_removed: 'Access to an account removed',
+}
+
+// Only a send is finished later; for the others "ok" says it was allowed, not how it went.
+const CALLS: Record<string, { to: string; results: Record<string, string> }> = {
+  send: {
+    to: 'send a message',
+    results: {
+      ok: 'Sent a message',
+      reserved: 'A send has not finished',
+      unknown: 'Fidus cannot tell whether a message was sent',
+      failed: 'A message could not be sent',
+    },
+  },
+  react: { to: 'react to a message', results: { ok: 'Allowed to react to a message' } },
+  edit_own: { to: 'edit or delete one of its messages', results: { ok: 'Allowed to edit or delete one of its messages' } },
+  read_history: { to: 'read older messages', results: { ok: 'Allowed to read older messages' } },
+  read_file: { to: 'download a file', results: { ok: 'Allowed to download a file' } },
+}
+
+const REFUSALS: Record<string, string> = {
+  paused: 'it was paused',
+  source_off: 'the account was paused or not connected',
+  chat_not_granted: 'it has no access to that chat',
+  capability: 'it does not have that permission',
+  expired: 'the 10 minutes to reply had passed',
+  rate: 'it reached a limit per minute',
+  daily: 'it reached its limit per day',
+  source_rate: 'the account reached its limit per minute for all integrations together',
+  new_chats: 'it reached its limit of new chats per hour',
+}
+
+function sentence({ action, result, reason }: IntegrationLogEntry) {
+  const call = CALLS[action]
+  if (!call) {
+    const event = EVENTS[action] ?? action
+    return reason ? `${event}: ${reason}` : event
+  }
+  if (result === 'refused') return `Not allowed to ${call.to}: ${REFUSALS[reason] ?? reason}`
+  const done = call.results[result] ?? `${action}: ${result}`
+  // "first" marks the send that opened a conversation.
+  return reason === 'first' && result === 'ok' ? `${done}, starting a conversation` : done
+}
+
+export function ActivityList({ id, sources }: { id: number; sources?: Source[] }) {
+  const log = useIntegrationLog(id)
+  const client = useQueryClient()
+
+  function where({ action, source_id, chat_ref, chat_name, at }: IntegrationLogEntry) {
+    // The log forgets which account it was once that one is deleted.
+    const aboutOne = action in CALLS || action === 'granted' || action === 'grant_removed'
+    const account = source_id == null ? aboutOne && 'Removed account' : sources && (sources.find((s) => s.id === source_id)?.name ?? 'Removed account')
+    // Named from what is already loaded, and left out otherwise: a ref says nothing to the owner.
+    const listed = source_id == null ? undefined : client.getQueryData<Awaited<ReturnType<typeof api.sourceChats>>>(keys.chats(source_id))
+    const chat = chat_name || (chat_ref && listed?.chats.find((c) => c.ref === chat_ref)?.name)
+    return [account, chat, formatDue(at)].filter(Boolean).join(' · ')
+  }
+
+  return (
+    <Section title="Activity">
+      {log.isPending ? (
+        <Skeleton className="h-24" />
+      ) : !log.data ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <Failure>Could not load the activity.</Failure>
+          <Button size="sm" onClick={() => log.refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : !log.data.length ? (
+        <p className="text-[13px] text-muted">Nothing yet.</p>
+      ) : (
+        <ul aria-label="Activity" className="flex flex-col">
+          {log.data.map((e) => (
+            <li key={e.id} className="flex flex-col border-b border-line py-2 break-words last:border-0">
+              <span className="text-[13.5px]">{sentence(e)}</span>
+              <span className="text-xs text-muted">{where(e)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  )
+}

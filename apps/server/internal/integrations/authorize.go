@@ -103,17 +103,16 @@ func (g *Gate) authorize(ctx context.Context, c Call) (Verdict, error) {
 	case !on:
 		v.Reason = "source_off"
 	default:
-		grant, err := scanGrant(tx.QueryRowContext(ctx,
-			`SELECT `+grantColumns+` FROM integration_grants g WHERE g.integration_id = ? AND g.source_id = ?`, i.ID, c.SourceID))
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		grant, err := grantFor(ctx, tx, i.ID, c.SourceID)
+		if err != nil {
 			return Verdict{}, err
 		}
-		if err != nil || !grant.Covers(c.ChatRef) {
+		if grant == nil || !grant.Covers(c.ChatRef) {
 			v.Reason = "chat_not_granted"
 			break
 		}
 		var starts bool
-		v.Reason, starts = permit(grant, i.Manifest, c, at)
+		v.Reason, starts = permit(*grant, i.Manifest, c, at)
 		if v.Reason != "" || c.Op != OpSend {
 			break
 		}

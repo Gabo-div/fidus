@@ -25,6 +25,8 @@ export const keys = {
   conversationContext: (id: number) => ['conversation-context', id] as const,
   discards: (agent: number) => ['discards', agent] as const,
   reviewSettings: ['review-settings'] as const,
+  integrations: ['integrations'] as const,
+  integrationLog: (id: number) => ['integrations', id, 'log'] as const,
 }
 
 export function useMe() {
@@ -579,5 +581,130 @@ export function useSetReviewSettings() {
   return useMutation({
     mutationFn: (body: T.ReviewSettings) => api.setReviewSettings(body),
     onSuccess: (saved) => client.setQueryData(keys.reviewSettings, saved),
+  })
+}
+
+export function useIntegrations() {
+  return useQuery({ queryKey: keys.integrations, queryFn: ({ signal }) => api.listIntegrations(signal) })
+}
+
+// putIntegration shows an answer in the list before it is read again. Only the integration goes in, never a secret.
+function putIntegration(client: ReturnType<typeof useQueryClient>, next: T.Integration) {
+  client.setQueryData<T.IntegrationList>(keys.integrations, (old) => {
+    if (!old) return old
+    const known = old.integrations.some((i) => i.id === next.id)
+    return { ...old, integrations: known ? old.integrations.map((i) => (i.id === next.id ? next : i)) : [...old.integrations, next] }
+  })
+}
+
+// Not awaited, so that a dialog waiting for the answer does not also wait for the list.
+const staleIntegrations = (client: ReturnType<typeof useQueryClient>) => () => void client.invalidateQueries({ queryKey: keys.integrations })
+
+const integrationAnswer = (client: ReturnType<typeof useQueryClient>) => ({
+  onSuccess: (next: T.Integration) => putIntegration(client, next),
+  onSettled: staleIntegrations(client),
+})
+
+// The answer with a key's secret is dropped as soon as whoever asked for it is gone.
+const secretAnswer = (client: ReturnType<typeof useQueryClient>) => ({
+  gcTime: 0,
+  // Waiting for the network would send it later, with a code that has run out.
+  networkMode: 'always' as const,
+  onSuccess: (r: T.IntegrationSecret) => putIntegration(client, r.integration),
+  onSettled: staleIntegrations(client),
+})
+
+export function useCreateIntegration() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: api.createIntegration, ...secretAnswer(client) })
+}
+
+export function useDeleteIntegration() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: number) => api.deleteIntegration(id),
+    ...optimistic<number, T.IntegrationList>(keys.integrations, (old, id) => ({ ...old, integrations: old.integrations.filter((i) => i.id !== id) }))(client),
+  })
+}
+
+export function usePauseIntegration() {
+  const client = useQueryClient()
+  // Only this integration's pause is changed and put back, so one refusal does not undo another row's change.
+  const set = (id: number, pause: Pick<T.Integration, 'paused' | 'pause_reason'>) =>
+    client.setQueryData<T.IntegrationList>(
+      keys.integrations,
+      (old) => old && { ...old, integrations: old.integrations.map((i) => (i.id === id ? { ...i, ...pause } : i)) },
+    )
+  return useMutation({
+    mutationFn: ({ id, paused }: { id: number; paused: boolean }) => api.pauseIntegration(id, paused),
+    onMutate: async ({ id, paused }) => {
+      await client.cancelQueries({ queryKey: keys.integrations })
+      const before = client.getQueryData<T.IntegrationList>(keys.integrations)?.integrations.find((i) => i.id === id)
+      set(id, { paused, pause_reason: '' })
+      return { before }
+    },
+    onSuccess: (next) => putIntegration(client, next),
+    onError: (_e, { id }, ctx) => {
+      if (ctx?.before) set(id, { paused: ctx.before.paused, pause_reason: ctx.before.pause_reason })
+    },
+    onSettled: staleIntegrations(client),
+  })
+}
+
+export function usePauseAll() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (paused: boolean) => api.pauseIntegrations({ paused }),
+    ...optimistic<boolean, T.IntegrationList>(keys.integrations, (old, paused) => ({ ...old, paused }))(client),
+  })
+}
+
+export function useSetIntegrationLimits() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: T.SetLimitsRequest }) => api.setIntegrationLimits(id, body),
+    ...integrationAnswer(client),
+  })
+}
+
+export function useSetGrant() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, source, body }: { id: number; source: number; body: T.GrantRequest }) => api.setIntegrationGrant(id, source, body),
+    ...integrationAnswer(client),
+  })
+}
+
+export function useRemoveGrant() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, source }: { id: number; source: number }) => api.removeIntegrationGrant(id, source),
+    ...integrationAnswer(client),
+  })
+}
+
+export function useIssueKey() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: ({ id, body }: { id: number; body: T.IssueKeyRequest }) => api.issueIntegrationKey(id, body), ...secretAnswer(client) })
+}
+
+export function useRevokeKeys() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: (id: number) => api.revokeIntegrationKeys(id), ...integrationAnswer(client) })
+}
+
+export function useDecideChange() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, approve, body }: { id: number; approve: boolean; body: T.DecideChangeRequest }) => api.decideIntegrationChange(id, approve, body),
+    ...integrationAnswer(client),
+  })
+}
+
+export function useIntegrationLog(id: number | null) {
+  return useQuery({
+    queryKey: keys.integrationLog(id ?? 0),
+    queryFn: async ({ signal }) => (await api.integrationLog(id!, signal)).entries,
+    enabled: id !== null,
   })
 }

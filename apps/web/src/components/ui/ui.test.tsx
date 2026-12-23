@@ -141,6 +141,23 @@ describe('Select inside a Dialog', () => {
 })
 
 describe('Dialog', () => {
+  it('keeps Tab inside while nothing in it can take focus', async () => {
+    render(
+      <>
+        <button type="button">Behind</button>
+        <Dialog open title="Waiting">
+          <button type="button" disabled>
+            Confirm
+          </button>
+        </Dialog>
+      </>,
+    )
+    await userEvent.tab()
+    await userEvent.tab({ shift: true })
+    expect(screen.getByRole('button', { name: 'Behind' })).not.toHaveFocus()
+    expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
+  })
+
   function Harness() {
     const [open, setOpen] = useState(false)
     return (

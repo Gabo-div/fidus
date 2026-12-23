@@ -115,6 +115,7 @@ func Serve() fx.Option {
 					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(120, time.Minute, now) },
 					fx.ResultTags(`name:"integration_calls"`),
 				),
+				auth.NewCodeLimiter,
 				newMCP,
 				newGateway,
 				func(p *providers.Store) *providers.Checker {
@@ -183,6 +184,7 @@ type handlerDeps struct {
 	Gateway             *gateway.Server
 	IntegrationFailures *auth.Limiter `name:"integration_failures"`
 	IntegrationCalls    *auth.Limiter `name:"integration_calls"`
+	CodeLimiter         *auth.CodeLimiter
 }
 
 // newMCP builds the read-only MCP server over the same stores the app uses.
@@ -256,6 +258,7 @@ func newHandler(d handlerDeps) http.Handler {
 		IntegrationsAPI:     programs,
 		IntegrationFailures: d.IntegrationFailures,
 		IntegrationCalls:    d.IntegrationCalls,
+		CodeLimiter:         d.CodeLimiter,
 	})
 }
 
