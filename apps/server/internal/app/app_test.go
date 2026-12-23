@@ -51,6 +51,25 @@ func TestServeStartsAndAnswers(t *testing.T) {
 	}
 }
 
+func TestServeIntegrationsSwitch(t *testing.T) {
+	for value, status := range map[string]int{"": http.StatusNotFound, "true": http.StatusUnauthorized} {
+		setEnv(t)
+		t.Setenv("ASSISTANT_INTEGRATIONS", value)
+		var ln net.Listener
+		app := fxtest.New(t, Serve(), fx.Populate(&ln))
+		app.RequireStart()
+		res, err := http.Get("http://" + ln.Addr().String() + "/integrations/v1/me")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != status {
+			t.Errorf("switch %q: %d, want %d", value, res.StatusCode, status)
+		}
+		app.RequireStop()
+	}
+}
+
 func TestCoreBuildsWithoutTheServer(t *testing.T) {
 	setEnv(t)
 	var svc *auth.Service

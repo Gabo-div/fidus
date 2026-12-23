@@ -36,6 +36,8 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/health"
 	"github.com/Gabo-div/n8n-assistant/server/internal/inbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations/gateway"
 	"github.com/Gabo-div/n8n-assistant/server/internal/mcpserver"
 	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
@@ -69,6 +71,7 @@ func Core() fx.Option {
 			memory.NewStore,
 			providers.NewStore,
 			sources.NewStore,
+			integrations.NewStore,
 			activity.NewStore,
 			inbox.NewStore,
 			outputs.NewStore,
@@ -104,7 +107,16 @@ func Serve() fx.Option {
 					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(120, time.Minute, now) },
 					fx.ResultTags(`name:"mcp_calls"`),
 				),
+				fx.Annotate(
+					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(10, time.Minute, now) },
+					fx.ResultTags(`name:"integration_failures"`),
+				),
+				fx.Annotate(
+					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(120, time.Minute, now) },
+					fx.ResultTags(`name:"integration_calls"`),
+				),
 				newMCP,
+				newGateway,
 				func(p *providers.Store) *providers.Checker {
 					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second})
 				},
@@ -166,6 +178,11 @@ type handlerDeps struct {
 	MCP          *mcpserver.Server
 	MCPFailures  *auth.Limiter `name:"mcp_failures"`
 	MCPCalls     *auth.Limiter `name:"mcp_calls"`
+
+	Integrations        *integrations.Store
+	Gateway             *gateway.Server
+	IntegrationFailures *auth.Limiter `name:"integration_failures"`
+	IntegrationCalls    *auth.Limiter `name:"integration_calls"`
 }
 
 // newMCP builds the read-only MCP server over the same stores the app uses.
@@ -174,6 +191,10 @@ func newMCP(cfg config.Config, t *tasks.Store, m *memory.Store, s *sources.Store
 		Tasks: t, Facts: m, Sources: s, Agents: p, Modes: md, Activity: a,
 		Health: h.Run, Location: cfg.Location, Now: now,
 	})
+}
+
+func newGateway(s *integrations.Store, src *sources.Store) *gateway.Server {
+	return gateway.New(s, src)
 }
 
 // newConnectors reads the sources that sign in with a token or key the owner pastes.
@@ -193,6 +214,11 @@ func newHandler(d handlerDeps) http.Handler {
 	pics := map[sources.Kind]api.ChatPictures{sources.KindWhatsApp: d.WhatsApp}
 	if d.Telegram != nil {
 		pics[sources.KindTelegram] = d.Telegram
+	}
+	// Left nil when the feature is off, so the routes are not there at all.
+	var programs http.Handler
+	if d.Config.Integrations {
+		programs = d.Gateway.Handler()
 	}
 	return api.NewHandler(api.Deps{
 		Pictures:      pics,
@@ -225,6 +251,11 @@ func newHandler(d handlerDeps) http.Handler {
 		MCP:           d.MCP.Handler(),
 		MCPFailures:   d.MCPFailures,
 		MCPCalls:      d.MCPCalls,
+
+		Integrations:        d.Integrations,
+		IntegrationsAPI:     programs,
+		IntegrationFailures: d.IntegrationFailures,
+		IntegrationCalls:    d.IntegrationCalls,
 	})
 }
 

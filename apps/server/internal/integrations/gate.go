@@ -1,0 +1,146 @@
+package integrations
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"time"
+
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
+)
+
+// Inbound is a message that arrived on one of the owner's accounts, as its platform reports it.
+type Inbound struct {
+	SourceID  int64
+	ChatRef   string
+	ChatKind  sources.ChatKind
+	MessageID string
+	// SenderRef is written as the refs of person chats are, so that it can be found among the chosen people.
+	SenderRef string
+	// FromOwner is the platform's own flag, never worked out from a name or the text.
+	FromOwner bool
+	// FromIntegration is also set when what an integration sent is seen through another linked account.
+	FromIntegration bool
+	Edited          bool
+	// Forwarded is set for a forwarded message and for one sent through an inline bot.
+	Forwarded bool
+	SentAt    time.Time
+	// Text is only what the sender typed or captioned, never quoted text or a transcript.
+	Text string
+}
+
+const (
+	typeCommand = "command"
+	typeMessage = "message"
+)
+
+type Delivery struct {
+	IntegrationID, GrantID int64
+	Type                   string // "command" or "message"
+	Command, Args          string
+	By                     string // "owner" or "other"
+	Forwarded              bool   // the sender passed it on, so the words may be someone else's
+}
+
+type Routing struct {
+	Deliveries []Delivery
+	Claimed    bool // the owner's command was taken by an integration, so ingest must not read it
+}
+
+// MaxAge is how far from now a command may have been sent and still run.
+const MaxAge = 10 * time.Minute
+
+// Gate is what stands between the owner's accounts and the integrations.
+type Gate struct {
+	store *Store
+	now   func() time.Time
+}
+
+func NewGate(s *Store, now func() time.Time) *Gate {
+	return &Gate{store: s, now: now}
+}
+
+// Route decides which integrations receive a message. On an error nothing is delivered or claimed.
+func (g *Gate) Route(ctx context.Context, in Inbound) (Routing, error) {
+	// What an integration sent, or changed afterwards, must never set one off.
+	if in.Edited || in.FromIntegration {
+		return Routing{}, nil
+	}
+	// One query, so that the whole answer comes from one state.
+	rows, err := g.store.db.QueryContext(ctx, `SELECT `+grantColumns+`, i.manifest
+		FROM integration_grants g
+		JOIN integrations i ON i.id = g.integration_id
+		JOIN sources s ON s.id = g.source_id
+		WHERE g.source_id = ? AND s.enabled AND s.status = ? AND NOT i.paused
+			AND (SELECT paused FROM integration_settings WHERE id = 1) = 0
+		ORDER BY g.integration_id`, in.SourceID, sources.StatusConnected)
+	if err != nil {
+		return Routing{}, err
+	}
+	defer rows.Close()
+	// A clock that is off either way makes a command as doubtful as an old one.
+	fresh := g.now().Sub(in.SentAt).Abs() <= MaxAge
+	var out Routing
+	for rows.Next() {
+		var column string
+		grant, err := scanGrant(rows, &column)
+		if err != nil {
+			return Routing{}, err
+		}
+		var approved Manifest
+		if err := json.Unmarshal([]byte(column), &approved); err != nil {
+			return Routing{}, err
+		}
+		d, ok := deliver(grant, approved, in, fresh)
+		if !ok {
+			continue
+		}
+		out.Deliveries = append(out.Deliveries, d)
+		out.Claimed = out.Claimed || (d.Type == typeCommand && in.FromOwner)
+	}
+	if err := rows.Err(); err != nil {
+		return Routing{}, err
+	}
+	return out, nil
+}
+
+// deliver is what one grant gets of a message: its command, the message, or nothing.
+func deliver(g Grant, approved Manifest, in Inbound, fresh bool) (Delivery, bool) {
+	if !g.Covers(in.ChatRef) {
+		return Delivery{}, false
+	}
+	can := func(c Capability) bool { return Allows(g, approved, c) }
+	d := Delivery{IntegrationID: g.IntegrationID, GrantID: g.ID, By: "other", Forwarded: in.Forwarded}
+	if in.FromOwner {
+		d.By = "owner"
+	}
+	// Named one by one, so that a kind of chat added later takes no commands until someone decides.
+	talk := in.ChatKind == sources.ChatPerson || in.ChatKind == sources.ChatGroup
+	// Words the sender did not write must never run, whoever passed them on.
+	if !in.Forwarded && talk && fresh && can(EventsCommands) && mayCommand(g, in) {
+		if name, args, ok := match(in.Text, approved.Commands); ok {
+			d.Type, d.Command, d.Args = typeCommand, name, args
+			return d, true
+		}
+	}
+	if can(EventsMessages) || (in.FromOwner && can(EventsMine)) {
+		d.Type = typeMessage
+		return d, true
+	}
+	return Delivery{}, false
+}
+
+// Allows is the rule of what counts: the owner granted it and the approved manifest still asks for it.
+func Allows(g Grant, approved Manifest, c Capability) bool {
+	return g.Has(c) && slices.Contains(approved.Capabilities, c)
+}
+
+func mayCommand(g Grant, in Inbound) bool {
+	switch {
+	case in.FromOwner, g.CommandsFrom == FromAnyone:
+		return true
+	case g.CommandsFrom == FromPeople:
+		return in.SenderRef != "" && slices.Contains(g.People, in.SenderRef)
+	}
+	return false
+}

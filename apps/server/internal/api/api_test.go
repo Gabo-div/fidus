@@ -20,6 +20,8 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
 	"github.com/Gabo-div/n8n-assistant/server/internal/gmail"
 	"github.com/Gabo-div/n8n-assistant/server/internal/health"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations/gateway"
 	"github.com/Gabo-div/n8n-assistant/server/internal/mcpserver"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
@@ -43,6 +45,8 @@ type harness struct {
 	google *fakeGoogle
 	box    *secretbox.Box
 	tokens *auth.Tokens
+
+	integrations *integrations.Store
 }
 
 type fakeGoogle struct {
@@ -100,7 +104,13 @@ func newHarnessWithDB(t *testing.T, tweak func(*Deps, *sql.DB)) *harness {
 			return health.Report{Issues: []health.Issue{}, CheckedAt: clock.Now()}, nil
 		},
 	})
+	integrationStore := integrations.NewStore(conn, clock.Now)
 	deps := Deps{
+		Integrations:        integrationStore,
+		IntegrationsAPI:     gateway.New(integrationStore, sourceStore).Handler(),
+		IntegrationFailures: auth.NewLimiter(10, time.Minute, clock.Now),
+		IntegrationCalls:    auth.NewLimiter(120, time.Minute, clock.Now),
+
 		Tokens:        tokens,
 		MCP:           mcp.Handler(),
 		MCPFailures:   auth.NewLimiter(10, time.Minute, clock.Now),
@@ -123,7 +133,7 @@ func newHarnessWithDB(t *testing.T, tweak func(*Deps, *sql.DB)) *harness {
 	}
 	tweak(&deps, conn)
 	h := NewHandler(deps)
-	return &harness{t: t, h: h, clock: clock, secret: e.Secret, db: conn, google: google, box: box, tokens: tokens}
+	return &harness{t: t, h: h, clock: clock, secret: e.Secret, db: conn, google: google, box: box, tokens: tokens, integrations: integrationStore}
 }
 
 func (h *harness) do(method, path string, body any, headers ...string) *httptest.ResponseRecorder {

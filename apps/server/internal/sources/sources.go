@@ -230,6 +230,9 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 			return err
 		}
 	}
+	if err := s.logGrantsRemoved(ctx, tx, id, "the source was deleted"); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -238,6 +241,16 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return tx.Commit()
+}
+
+// logGrantsRemoved notes what each integration is about to lose with the source, on the caller's transaction.
+func (s *Store) logGrantsRemoved(ctx context.Context, tx *sql.Tx, id int64, reason string) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO integration_log (at, integration_id, integration_name, source_id, action, result, reason)
+		SELECT ?, i.id, i.name, g.source_id, 'grant_removed', 'ok', ?
+		FROM integration_grants g JOIN integrations i ON i.id = g.integration_id WHERE g.source_id = ?`,
+		s.now().Unix(), reason, id)
+	return err
 }
 
 func (s *Store) Chats(ctx context.Context, id int64) ([]Chat, error) {
@@ -368,7 +381,8 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 	if knownID != "" && identity != "" {
 		same = knownID == identity
 	}
-	// Chats and the owner's choices belong to the account that listed them; another account starts clean.
+	// Chats and the owner's choices belong to the account that listed them; another account starts clean,
+	// and what integrations were granted on the old one goes with it.
 	// An empty block list would read every chat, so it reads none until the owner picks them again.
 	if known != "" && !same {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM source_chats WHERE source_id = ?`, id); err != nil {
@@ -378,6 +392,12 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 			return Source{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE sources SET cursor = '' WHERE id = ?`, id); err != nil {
+			return Source{}, err
+		}
+		if err := s.logGrantsRemoved(ctx, tx, id, "another account was connected"); err != nil {
+			return Source{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM integration_grants WHERE source_id = ?`, id); err != nil {
 			return Source{}, err
 		}
 	}

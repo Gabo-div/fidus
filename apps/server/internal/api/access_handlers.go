@@ -31,8 +31,7 @@ func (h *handlers) mcpAccess(c *gin.Context) {
 		switch {
 		case err == nil:
 			if !h.d.MCPCalls.AllowMember(strconv.FormatInt(tok.ID, 10)) {
-				c.Header("Retry-After", "1")
-				fail(c, http.StatusTooManyRequests, "too many requests, slow down")
+				tooManyCalls(c)
 				return
 			}
 			c.Request = c.Request.WithContext(mcpserver.WithToken(ctx, tok))
@@ -43,16 +42,21 @@ func (h *handlers) mcpAccess(c *gin.Context) {
 			return
 		}
 	}
+	denyBearer(c, h.d.MCPFailures)
+}
+
+// denyBearer refuses a request whose bearer secret is missing or wrong, throttled by failures.
+func denyBearer(c *gin.Context, failures *auth.Limiter) {
 	key, member := identityBehind(c.Request, proxyPeer)
-	allow := h.d.MCPFailures.Allow
+	allow := failures.Allow
 	if member {
-		allow = h.d.MCPFailures.AllowMember
+		allow = failures.AllowMember
 	}
 	if !allow(key) {
 		tooManyAttempts(c)
 		return
 	}
-	h.d.MCPFailures.Fail()
+	failures.Fail()
 	c.Header("WWW-Authenticate", "Bearer")
 	fail(c, http.StatusUnauthorized, "missing or invalid token")
 }

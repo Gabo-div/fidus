@@ -15,6 +15,8 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/chat"
 	"github.com/Gabo-div/n8n-assistant/server/internal/connect"
 	"github.com/Gabo-div/n8n-assistant/server/internal/health"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations/gateway"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
@@ -97,6 +99,14 @@ type Deps struct {
 	// MCPFailures throttles bad tokens per client and in all; MCPCalls limits each token's calls.
 	MCPFailures *auth.Limiter
 	MCPCalls    *auth.Limiter
+
+	// Outside programs use the sources at /integrations/v1; IntegrationsAPI is gateway.Server.Handler(), or nil
+	// when the feature is off.
+	Integrations    *integrations.Store
+	IntegrationsAPI http.Handler
+	// IntegrationFailures throttles bad keys per client and in all; IntegrationCalls limits each integration's calls.
+	IntegrationFailures *auth.Limiter
+	IntegrationCalls    *auth.Limiter
 }
 
 func NewHandler(d Deps) http.Handler {
@@ -200,13 +210,20 @@ func NewHandler(d Deps) http.Handler {
 	engine.POST("/mcp", h.mcpAccess, gin.WrapH(noStore(d.MCP)))
 	engine.Match([]string{"GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"}, "/mcp", mcpOnlyPosts)
 
+	if d.IntegrationsAPI != nil {
+		door := []gin.HandlerFunc{h.integrationAccess, gin.WrapH(d.IntegrationsAPI)}
+		// The bare path too, or Gin redirects it to the one with a slash.
+		engine.Any(gateway.Prefix, door...)
+		engine.Any(gateway.Prefix+"/*path", door...)
+	}
+
 	private.GET("/health/checks", h.healthChecks)
 	private.GET("/activity", h.listActivity)
 	private.GET("/stats", h.stats)
 
 	files := static(d.Static)
 	engine.NoRoute(func(c *gin.Context) {
-		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") || forPrograms(c.Request.URL.Path) {
 			c.JSON(http.StatusNotFound, ErrorResponse{Error: "not found"})
 			return
 		}
@@ -241,7 +258,7 @@ func securityHeaders(secure bool, next http.Handler) http.Handler {
 		if secure {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp" {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp" || forPrograms(r.URL.Path) {
 			h.Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)

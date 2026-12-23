@@ -125,7 +125,7 @@ func (s *Service) SetOwner(ctx context.Context, username, password string) (Enro
 }
 
 // SaveOwner stores the owner with an enrollment the owner already confirmed, ends every session and deletes every
-// MCP token.
+// MCP token and integration key.
 func (s *Service) SaveOwner(ctx context.Context, username, password string, e Enrollment) error {
 	if err := CheckUsername(username); err != nil {
 		return err
@@ -156,8 +156,11 @@ func (s *Service) SaveOwner(ctx context.Context, username, password string, e En
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
 		return err
 	}
-	// Outside agents were let in by the old owner.
+	// Outside agents and programs were let in by the old owner.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_tokens`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM integration_keys`); err != nil {
 		return err
 	}
 	// A chat linked under the old owner must not keep receiving summaries or pressing buttons: each output waits

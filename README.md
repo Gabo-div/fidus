@@ -75,7 +75,7 @@ Each source has its own agent, read interval, chat filter and instructions. Area
 
 ## Running it with Docker Compose
 
-1. Copy `.env.example` to `.env` and set `ASSISTANT_SECRET_KEY` (`openssl rand -base64 32`). Keep a copy somewhere safe: without it, stored secrets can't be read. For Gmail also set `ASSISTANT_PUBLIC_URL`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (redirect URI `<ASSISTANT_PUBLIC_URL>/api/oauth/google/callback`); for Telegram sources, `TELEGRAM_APP_ID` and `TELEGRAM_APP_HASH` from my.telegram.org.
+1. Copy `.env.example` to `.env` and set `ASSISTANT_SECRET_KEY` (`openssl rand -base64 32`). Keep a copy somewhere safe: without it, stored secrets can't be read. For Gmail also set `ASSISTANT_PUBLIC_URL`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (redirect URI `<ASSISTANT_PUBLIC_URL>/api/oauth/google/callback`); for Telegram sources, `TELEGRAM_APP_ID` and `TELEGRAM_APP_HASH` from my.telegram.org. `ASSISTANT_INTEGRATIONS=true` turns on `/integrations/v1` for outside programs (off by default); for now a program can only read its own permissions there, and the app can't create one yet.
 2. For voice notes, put the whisper model in its volume once:
    ```sh
    docker volume create n8n_whisper-models
@@ -84,7 +84,7 @@ Each source has its own agent, read interval, chat filter and instructions. Area
    ```
    The volume name starts with the Compose project name (the folder's name).
 3. Run `docker compose up -d --build`. The whisper image is tuned for the CPU that builds it; if you build on one machine and run on another, build it with `docker compose build --build-arg GGML_NATIVE=OFF whisper` or it may crash with illegal instructions.
-4. Run `docker compose run --rm -it assistant owner` to create the owner. It asks for a username and a password (at least 12 characters, checked before you repeat it), draws a QR code for your authenticator app and saves the account only once you type a valid code from the app. If an owner already exists it warns you and changes nothing unless you type `yes`; replacing it signs out every session, unlinks every output and revokes every MCP token.
+4. Run `docker compose run --rm -it assistant owner` to create the owner. It asks for a username and a password (at least 12 characters, checked before you repeat it), draws a QR code for your authenticator app and saves the account only once you type a valid code from the app. If an owner already exists it warns you and changes nothing unless you type `yes`; replacing it signs out every session, unlinks every output and revokes every MCP token and integration key.
 5. Open `http://127.0.0.1:8090`, or publish it on the tailnet with `tailscale serve --bg 8090`. Session cookies are `Secure`, so outside `localhost` use HTTPS.
 6. In the app, add your agents (an OpenAI-compatible API such as OpenRouter, and the `claude` service with a token from `claude setup-token` pasted in its form), give each its areas, add your sources and route each to its agent, then add your bot under Outputs and press Start.
 
