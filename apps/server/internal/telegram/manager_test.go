@@ -113,7 +113,7 @@ func TestASignInThatEndsEarlySaysWhy(t *testing.T) {
 func TestAMessageThatCannotBeBufferedFailsTheUpdate(t *testing.T) {
 	m, conn, src := managerFor(t)
 	conn.Exec(`DROP TABLE inbox`)
-	if err := m.receive(context.Background(), src.ID, nil, entities(), message(&tg.PeerUser{UserID: 10}, nil, false, "hi")); err == nil {
+	if err := m.receive(context.Background(), src.ID, ownID, nil, entities(), message(&tg.PeerUser{UserID: 10}, nil, false, "hi")); err == nil {
 		t.Fatal("the update must fail so its position is not saved")
 	}
 }
@@ -121,7 +121,7 @@ func TestAMessageThatCannotBeBufferedFailsTheUpdate(t *testing.T) {
 func TestAnArrivingMessageMovesItsChatUp(t *testing.T) {
 	m, _, src := managerFor(t)
 	ctx := context.Background()
-	if err := m.receive(ctx, src.ID, nil, entities(), message(&tg.PeerUser{UserID: 10}, nil, false, "hi")); err != nil {
+	if err := m.receive(ctx, src.ID, ownID, nil, entities(), message(&tg.PeerUser{UserID: 10}, nil, false, "hi")); err != nil {
 		t.Fatal(err)
 	}
 	chats, _ := m.sources.Chats(ctx, src.ID)

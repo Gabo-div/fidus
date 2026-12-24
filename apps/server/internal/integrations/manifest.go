@@ -101,8 +101,8 @@ func (m Manifest) Validate() error {
 	return nil
 }
 
-// same ignores the order of commands and capabilities; anything else is a change the owner must see.
-func (m Manifest) same(o Manifest) bool {
+// Same ignores the order of commands and capabilities; anything else is a change the owner must see.
+func (m Manifest) Same(o Manifest) bool {
 	byName := func(a, b Command) int { return strings.Compare(a.Name, b.Name) }
 	return m.Description == o.Description &&
 		slices.Equal(slices.SortedFunc(slices.Values(m.Commands), byName), slices.SortedFunc(slices.Values(o.Commands), byName)) &&

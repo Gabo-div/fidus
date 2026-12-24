@@ -51,6 +51,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
 	"github.com/Gabo-div/n8n-assistant/server/internal/telegram"
+	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 	"github.com/Gabo-div/n8n-assistant/server/internal/web"
 	"github.com/Gabo-div/n8n-assistant/server/internal/whatsapp"
 )
@@ -117,6 +118,8 @@ func Serve() fx.Option {
 				),
 				auth.NewCodeLimiter,
 				newMCP,
+				integrations.NewGate,
+				newHub,
 				newGateway,
 				func(p *providers.Store) *providers.Checker {
 					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second})
@@ -128,7 +131,7 @@ func Serve() fx.Option {
 				newHandler,
 				listen,
 			),
-			fx.Invoke(runServer, runSyncer, runOutputs, runCompaction),
+			fx.Invoke(tidyIntegrations, runServer, runSyncer, runOutputs, runCompaction),
 		),
 	)
 }
@@ -195,8 +198,21 @@ func newMCP(cfg config.Config, t *tasks.Store, m *memory.Store, s *sources.Store
 	})
 }
 
-func newGateway(s *integrations.Store, src *sources.Store) *gateway.Server {
-	return gateway.New(s, src)
+// newHub returns nil when integrations are off, so that no connection reports to anyone.
+func newHub(cfg config.Config, s *integrations.Store, g *integrations.Gate, box *secretbox.Box, now func() time.Time) *integrations.Hub {
+	if !cfg.Integrations {
+		return nil
+	}
+	return integrations.NewHub(s, g, box, now)
+}
+
+func newGateway(s *integrations.Store, g *integrations.Gate, hub *integrations.Hub, src *sources.Store,
+	wa *whatsapp.Manager, tg *telegram.Manager) *gateway.Server {
+	files := map[sources.Kind]transport.Downloader{sources.KindWhatsApp: wa}
+	if tg != nil {
+		files[sources.KindTelegram] = tg
+	}
+	return gateway.New(gateway.Deps{Store: s, Gate: g, Hub: hub, Sources: src, Files: files})
 }
 
 // newConnectors reads the sources that sign in with a token or key the owner pastes.
@@ -266,7 +282,29 @@ func listen(cfg config.Config) (net.Listener, error) {
 	return net.Listen("tcp", cfg.Addr)
 }
 
-func runServer(lc fx.Lifecycle, sd fx.Shutdowner, ln net.Listener, handler http.Handler) {
+// tidyIntegrations runs every hour whether integrations are on or off: messages kept for programs must not stay
+// after the owner turns the feature off.
+func tidyIntegrations(lc fx.Lifecycle, s *integrations.Store) {
+	background(lc, func(ctx context.Context) {
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			if err := s.Tidy(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("integrations: tidy", "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	})
+}
+
+// shutdownGrace is how long answers still being sent may take before their connections are closed.
+const shutdownGrace = 5 * time.Second
+
+func runServer(lc fx.Lifecycle, sd fx.Shutdowner, ln net.Listener, handler http.Handler, hub *integrations.Hub) {
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -274,6 +312,10 @@ func runServer(lc fx.Lifecycle, sd fx.Shutdowner, ln net.Listener, handler http.
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
+	}
+	if hub != nil {
+		// A program waiting for events must not hold up the shutdown.
+		srv.RegisterOnShutdown(hub.Close)
 	}
 	lc.Append(fx.Hook{
 		OnStart: func(context.Context) error {
@@ -288,7 +330,16 @@ func runServer(lc fx.Lifecycle, sd fx.Shutdowner, ln net.Listener, handler http.
 			slog.Info("listening", "addr", ln.Addr().String(), "web", web.Files() != nil)
 			return nil
 		},
-		OnStop: srv.Shutdown,
+		OnStop: func(ctx context.Context) error {
+			grace, cancel := context.WithTimeout(ctx, shutdownGrace)
+			defer cancel()
+			if err := srv.Shutdown(grace); !errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			// A file on its way to a slow program, or anything else still being sent, must not use up the time
+			// the rest has to close.
+			return srv.Close()
+		},
 	})
 }
 
@@ -352,10 +403,15 @@ func newPipeline(cfg config.Config, conn *sql.DB, s *sources.Store, t *tasks.Sto
 }
 
 // newWhatsApp runs only with the HTTP server so a one-off command never opens a second session for the same device.
-func newWhatsApp(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secretbox.Box, in *inbox.Store) (*whatsapp.Manager, error) {
+func newWhatsApp(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secretbox.Box, in *inbox.Store,
+	hub *integrations.Hub) (*whatsapp.Manager, error) {
 	m, err := whatsapp.NewManager(filepath.Join(cfg.DataDir, "whatsapp.db"), s, box, in)
 	if err != nil {
 		return nil, err
+	}
+	// A nil hub inside the interface would not compare as nil.
+	if hub != nil {
+		m.PublishTo(hub)
 	}
 	lc.Append(fx.Hook{
 		OnStart: func(context.Context) error {
@@ -371,11 +427,15 @@ func newWhatsApp(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secr
 }
 
 // newTelegram returns nil when the app credentials are not set, which turns Telegram connections off.
-func newTelegram(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secretbox.Box, in *inbox.Store, now func() time.Time) *telegram.Manager {
+func newTelegram(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secretbox.Box, in *inbox.Store,
+	hub *integrations.Hub, now func() time.Time) *telegram.Manager {
 	if !cfg.TelegramEnabled() {
 		return nil
 	}
 	m := telegram.NewManager(cfg.TelegramAppID, cfg.TelegramAppHash, filepath.Join(cfg.DataDir, "telegram"), s, box, in, now)
+	if hub != nil {
+		m.PublishTo(hub)
+	}
 	lc.Append(fx.Hook{
 		OnStart: func(context.Context) error {
 			go m.Start(context.Background()) //nolint:gosec // the session outlives the start hook's context

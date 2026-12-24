@@ -194,6 +194,9 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Source, error) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM inbox WHERE source_id = ?`, id); err != nil {
 			return Source{}, err
 		}
+		if err := dropEvents(ctx, tx, id); err != nil {
+			return Source{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Source{}, err
@@ -342,6 +345,16 @@ func (s *Store) MarkRead(ctx context.Context, id int64, at time.Time) error {
 	return err
 }
 
+// Identity is the stable id of the connected account, "" when there is none.
+func (s *Store) Identity(ctx context.Context, id int64) (string, error) {
+	var identity string
+	err := s.db.QueryRowContext(ctx, `SELECT account_id FROM sources WHERE id = ?`, id).Scan(&identity)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return identity, err
+}
+
 // Connect stores the connected account and its sealed credentials; one account can back only one source of a kind.
 func (s *Store) Connect(ctx context.Context, id int64, account string, sealed []byte) (Source, error) {
 	return s.ConnectIdentity(ctx, id, "", account, sealed)
@@ -400,6 +413,10 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 		if _, err := tx.ExecContext(ctx, `DELETE FROM integration_grants WHERE source_id = ?`, id); err != nil {
 			return Source{}, err
 		}
+		// The ids programs know this source and its chats by would say that the two accounts are one.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM integration_refs WHERE source_id = ?`, id); err != nil {
+			return Source{}, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE sources SET status = ?, account = ?, account_id = ?, previous_account = '', previous_account_id = '', credentials = ?,
@@ -414,7 +431,12 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 }
 
 func (s *Store) Disconnect(ctx context.Context, id int64) (Source, error) {
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Source{}, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
 		UPDATE sources SET status = ?, previous_account = CASE WHEN account != '' THEN account ELSE previous_account END,
 			previous_account_id = CASE WHEN account != '' THEN account_id ELSE previous_account_id END,
 			account = '', account_id = '', credentials = NULL, cursor = '', last_error = '', updated_at = ? WHERE id = ?`,
@@ -425,7 +447,21 @@ func (s *Store) Disconnect(ctx context.Context, id int64) (Source, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Source{}, ErrNotFound
 	}
+	if err := dropEvents(ctx, tx, id); err != nil {
+		return Source{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Source{}, err
+	}
 	return s.Get(ctx, id)
+}
+
+// dropEvents forgets what integrations had not yet fetched of a source that is stopping, on the caller's transaction.
+// The states are those of integrations' waiting, which cannot be imported from here.
+func dropEvents(ctx context.Context, tx *sql.Tx, id int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE integration_events SET state = 'dropped', payload = NULL
+		WHERE source_id = ? AND state IN ('queued', 'handed')`, id)
+	return err
 }
 
 // SetCredentials replaces sealed credentials, for tokens a connector refreshed.

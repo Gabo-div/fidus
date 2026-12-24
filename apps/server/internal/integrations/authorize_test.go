@@ -640,3 +640,18 @@ func TestFinish(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthorizeNamesTheChat(t *testing.T) {
+	t.Parallel()
+	b := newBench(t)
+	b.exec(t, `UPDATE source_chats SET name = 'Team' WHERE ref = '1'`)
+	id := b.integration(t, "Helper", false, nil, SendStart)
+	b.allow(t, b.send(id, "1"))
+	entries, err := b.s.Log(context.Background(), &id, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Action != string(OpSend) || entries[0].ChatName != "Team" {
+		t.Fatalf("entry = %+v", entries)
+	}
+}

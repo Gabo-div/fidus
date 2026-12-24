@@ -13,6 +13,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/pictures"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
+	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 )
 
 // knownChats lists people, groups, supergroups and channels from the account's dialogs so chats can be allowed in advance.
@@ -20,9 +21,13 @@ func knownChats(users []tg.UserClass, chats []tg.ChatClass) []sources.Chat {
 	var out []sources.Chat
 	e := tg.Entities{Users: map[int64]*tg.User{}}
 	for _, u := range users {
-		if user, ok := u.(*tg.User); ok && !user.Self && !user.Bot {
+		if user, ok := u.(*tg.User); ok && !user.Bot {
 			e.Users[user.ID] = user
-			out = append(out, sources.Chat{Ref: "user:" + strconv.FormatInt(user.ID, 10), Name: chatTitle(e, user.ID), Kind: sources.ChatPerson})
+			name := chatTitle(e, user.ID)
+			if user.Self {
+				name = savedMessages
+			}
+			out = append(out, sources.Chat{Ref: "user:" + strconv.FormatInt(user.ID, 10), Name: name, Kind: sources.ChatPerson})
 		}
 	}
 	for _, c := range chats {
@@ -148,13 +153,13 @@ func (m *Manager) Picture(ctx context.Context, id int64, ref string) ([]byte, er
 // limited stops a download that grows past its limit.
 type limited struct {
 	w    io.Writer
-	left int
+	left int64
 }
 
 func (l *limited) Write(p []byte) (int, error) {
-	if len(p) > l.left {
-		return 0, errors.New("telegram: picture too large")
+	if int64(len(p)) > l.left {
+		return 0, transport.ErrTooLarge
 	}
-	l.left -= len(p)
+	l.left -= int64(len(p))
 	return l.w.Write(p)
 }

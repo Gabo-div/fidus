@@ -303,7 +303,7 @@ func TestCommandClash(t *testing.T) {
 	before := actions(t, s, &b)
 	clashes(s.ApprovePending(ctx, b, both, WithCode), "A")
 	after := get(t, s, b)
-	if after.Pending == nil || !after.Pending.same(both) || !after.Manifest.same(other) {
+	if after.Pending == nil || !after.Pending.Same(both) || !after.Manifest.Same(other) {
 		t.Fatalf("after a refused approval: %+v", after)
 	}
 	if got := actions(t, s, &b); !slices.Equal(got, before) {

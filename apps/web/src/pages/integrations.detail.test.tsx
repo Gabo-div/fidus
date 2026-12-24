@@ -385,6 +385,8 @@ describe('An integration', () => {
       [{ action: 'teleported' }, 'teleported'],
       [{ action: 'send', result: 'failed', reason: 'first' }, 'A message could not be sent'],
       [{ action: 'send', result: 'reserved', reason: 'first' }, 'A send has not finished'],
+      [{ action: 'delivered' }, 'Received a message'],
+      [{ action: 'list_chats', result: 'refused', reason: 'paused' }, 'Not allowed to list its chats: it was paused'],
     ]
     const entries = said.map(([entry], i) => ({ id: i + 1, at: stamp.created_at, result: 'ok', reason: '', chat_ref: '', chat_name: '', ...entry }))
     const { routes } = server()

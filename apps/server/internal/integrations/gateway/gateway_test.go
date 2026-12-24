@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/integrations"
+	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/testutil"
 )
@@ -20,7 +21,12 @@ func TestMe(t *testing.T) {
 	ctx := context.Background()
 	conn, clock := testutil.DB(t), testutil.NewClock()
 	store, accounts := integrations.NewStore(conn, clock.Now), sources.NewStore(conn, clock.Now)
-	server := New(store, accounts)
+	box, err := secretbox.New(make([]byte, secretbox.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := integrations.NewHub(store, integrations.NewGate(store, clock.Now), box, clock.Now)
+	server := New(Deps{Store: store, Sources: accounts, Hub: hub})
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -47,7 +53,7 @@ func TestMe(t *testing.T) {
 		check(err)
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/integrations/v1/me", nil)
-		server.Handler().ServeHTTP(rec, req.WithContext(WithIntegration(req.Context(), now)))
+		server.Handler().ServeHTTP(rec, req.WithContext(WithIntegration(req.Context(), now, nil)))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%d %s", rec.Code, rec.Body)
 		}
@@ -55,8 +61,11 @@ func TestMe(t *testing.T) {
 		check(json.Unmarshal(rec.Body.Bytes(), &out))
 		return out, rec.Body.String()
 	}
+	account, err := hub.PublicID(ctx, in.ID, integrations.RefSource, src.ID, "")
+	check(err)
 	expect := func(step, want string) {
 		t.Helper()
+		want = strings.ReplaceAll(want, `"account":`, `"source_id": "`+account+`", "account":`)
 		var wanted map[string]any
 		check(json.Unmarshal([]byte(want), &wanted))
 		got, body := get()
@@ -70,13 +79,13 @@ func TestMe(t *testing.T) {
 	const limits = `"limits": {"per_minute": 20, "per_day": 500, "per_chat_minute": 10, "new_chats_per_hour": 5}`
 
 	expect("no grants", `{"name": "Report helper", "paused": false, "pause_reason": "", "change_pending": false,
-		`+limits+`, "grants": []}`)
+		"max_file_bytes": 16777216, `+limits+`, "grants": []}`)
 
 	grant := integrations.GrantInput{SourceID: src.ID, Chats: []string{chatRef}, Capabilities: manifest.Capabilities}
 	_, err = store.SetGrant(ctx, in.ID, grant, integrations.WithCode)
 	check(err)
 	expect("granted", `{"name": "Report helper", "paused": false, "pause_reason": "", "change_pending": false,
-		`+limits+`,
+		"max_file_bytes": 16777216, `+limits+`,
 		"grants": [{"account": "Personal", "kind": "whatsapp", "all_chats": false, "chats": 1,
 			"capabilities": ["events.commands", "send.reply"], "commands_from": "owner", "ask_first": true}]}`)
 
@@ -88,13 +97,13 @@ func TestMe(t *testing.T) {
 	check(store.Declare(ctx, in.ID, narrower))
 	check(store.Pause(ctx, in.ID, "Too many refused calls"))
 	expect("paused with a change waiting", `{"name": "Report helper", "paused": true,
-		"pause_reason": "Too many refused calls", "change_pending": true, `+limits+`,
+		"pause_reason": "Too many refused calls", "change_pending": true, "max_file_bytes": 16777216, `+limits+`,
 		"grants": [{"account": "Personal", "kind": "whatsapp", "all_chats": true, "chats": 0,
 			"capabilities": ["events.commands", "send.reply"], "commands_from": "owner", "ask_first": true}]}`)
 
 	check(store.PauseAll(ctx, true))
 	expect("paused and all paused", `{"name": "Report helper", "paused": true,
-		"pause_reason": "All integrations are paused", "change_pending": true, `+limits+`,
+		"pause_reason": "All integrations are paused", "change_pending": true, "max_file_bytes": 16777216, `+limits+`,
 		"grants": [{"account": "Personal", "kind": "whatsapp", "all_chats": true, "chats": 0,
 			"capabilities": ["events.commands", "send.reply"], "commands_from": "owner", "ask_first": true}]}`)
 	check(store.PauseAll(ctx, false))
@@ -104,14 +113,14 @@ func TestMe(t *testing.T) {
 	check(store.Resume(ctx, in.ID))
 	check(store.PauseAll(ctx, true))
 	expect("all paused", `{"name": "Report helper", "paused": true, "pause_reason": "All integrations are paused",
-		"change_pending": false, `+limits+`,
+		"change_pending": false, "max_file_bytes": 16777216, `+limits+`,
 		"grants": [{"account": "Personal", "kind": "whatsapp", "all_chats": true, "chats": 0,
 			"capabilities": ["events.commands"], "commands_from": "owner", "ask_first": true}]}`)
 }
 
 // TestRefusals covers what the handler refuses by itself, before it reads anything.
 func TestRefusals(t *testing.T) {
-	handler := New(nil, nil).Handler()
+	handler := New(Deps{}).Handler()
 	for _, c := range []struct {
 		name, method string
 		status       int

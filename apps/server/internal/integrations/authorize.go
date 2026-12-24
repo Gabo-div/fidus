@@ -1,9 +1,12 @@
 package integrations
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
@@ -18,6 +21,8 @@ const (
 	OpEditOwn  Op = "edit_own"
 	OpHistory  Op = "read_history"
 	OpDownload Op = "read_file"
+	// opListChats is only logged when refused; Chats decides it.
+	opListChats Op = "list_chats"
 )
 
 // Received is an event Fidus delivered. The caller loads it; it is never taken from the request.
@@ -128,17 +133,11 @@ func (g *Gate) authorize(ctx context.Context, c Call) (Verdict, error) {
 	}
 
 	if v.Reason != "" {
-		e.Result, e.Reason = resultRefused, string(v.Reason)
-		// A program that keeps asking must not fill the log.
-		var logged bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM integration_log
-			WHERE source_id IS ? AND action = ? AND at > ? AND integration_id = ? AND chat_ref = ? AND result = ? AND reason = ?)`,
-			sourceID, e.Action, at.Add(-time.Minute).Unix(), i.ID, c.ChatRef, resultRefused, e.Reason).Scan(&logged); err != nil {
+		e.Reason = string(v.Reason)
+		if err := recordRefused(ctx, tx, at, e); err != nil {
 			return Verdict{}, err
 		}
-		if logged {
-			return v, nil
-		}
+		return v, tx.Commit()
 	}
 	id, err := record(ctx, tx, at, e)
 	if err != nil {
@@ -147,10 +146,80 @@ func (g *Gate) authorize(ctx context.Context, c Call) (Verdict, error) {
 	if err := tx.Commit(); err != nil {
 		return Verdict{}, err
 	}
-	if v.Reason == "" {
-		v.EntryID = id
-	}
+	v.EntryID = id
 	return v, nil
+}
+
+// recordRefused logs a refusal, once a minute at most: a program that keeps asking must not fill the log.
+func recordRefused(ctx context.Context, tx *sql.Tx, at time.Time, e Entry) error {
+	e.Result = resultRefused
+	var logged bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM integration_log
+		WHERE source_id IS ? AND action = ? AND at > ? AND integration_id = ? AND chat_ref = ? AND result = ? AND reason = ?)`,
+		e.SourceID, e.Action, at.Add(-time.Minute).Unix(), e.IntegrationID, e.ChatRef, e.Result, e.Reason).Scan(&logged); err != nil || logged {
+		return err
+	}
+	_, err := record(ctx, tx, at, e)
+	return err
+}
+
+// Listing is what an integration may list of one account it was granted.
+type Listing struct {
+	SourceID int64
+	Identity bool // whether names may show who people are
+	Chats    []sources.Chat
+}
+
+// Chats lists the chats an integration may see: those its grants cover, on accounts that are on and connected. A
+// paused integration reaches none, and is told so. known reads the chats of an account.
+func (g *Gate) Chats(ctx context.Context, integrationID int64,
+	known func(context.Context, int64) ([]sources.Chat, error)) ([]Listing, Reason, error) {
+	st, err := g.listing(ctx, integrationID)
+	if err != nil {
+		return nil, undecided, err
+	}
+	if st.paused {
+		return nil, "paused", nil
+	}
+	grants := slices.SortedFunc(maps.Values(st.grants), func(a, b holding) int { return cmp.Compare(a.SourceID, b.SourceID) })
+	var out []Listing
+	// Read outside the transaction of listing, since the one connection is all known has.
+	for _, held := range grants {
+		if !held.on {
+			continue
+		}
+		chats, err := known(ctx, held.SourceID)
+		// Deleted since the grants were read.
+		if errors.Is(err, sources.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, undecided, err
+		}
+		out = append(out, Listing{
+			SourceID: held.SourceID, Identity: Allows(held.Grant, st.approved, IdentityRead),
+			Chats: slices.DeleteFunc(chats, func(c sources.Chat) bool { return !held.Covers(c.Ref) }),
+		})
+	}
+	return out, "", nil
+}
+
+// listing is the standing of an integration that asks for its chats, with the refusal of a paused one logged.
+func (g *Gate) listing(ctx context.Context, integrationID int64) (standing, error) {
+	tx, err := g.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return standing{}, err
+	}
+	defer tx.Rollback()
+	st, err := standingOf(ctx, tx, integrationID)
+	if err != nil || !st.paused {
+		return st, err
+	}
+	if err := recordRefused(ctx, tx, g.now(), Entry{IntegrationID: &integrationID, IntegrationName: st.name,
+		Action: string(opListChats), Reason: "paused"}); err != nil {
+		return standing{}, err
+	}
+	return st, tx.Commit()
 }
 
 // permit is what the grant and the approved manifest say about a call. starts marks a send that

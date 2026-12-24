@@ -141,21 +141,32 @@ func TestAnotherAccountLosesTheGrants(t *testing.T) {
 			AND (integration_id, integration_name) IN (VALUES (1, 'A'), (2, 'B'))`, src.ID)
 	}
 
+	ids := func(source int64) int {
+		return count(`SELECT COUNT(*) FROM integration_refs WHERE source_id = ?`, source)
+	}
+
 	connect("42")
 	grant(1, src.ID)
 	grant(2, src.ID)
 	grant(1, other.ID)
+	for _, source := range []int64{src.ID, other.ID} {
+		exec(`INSERT INTO integration_refs (public_id, integration_id, source_id, kind, ref) VALUES ('chat_' || ?1, 1, ?1, 'chat', '1')`, source)
+	}
 
 	connect("42")
 	s.Disconnect(ctx, src.ID)
 	connect("42")
-	if grants(src.ID) != 2 || logged() != 0 {
-		t.Fatalf("the same account: %d grants, %d entries", grants(src.ID), logged())
+	if grants(src.ID) != 2 || logged() != 0 || ids(src.ID) != 1 {
+		t.Fatalf("the same account: %d grants, %d entries, %d ids", grants(src.ID), logged(), ids(src.ID))
 	}
 
 	connect("43")
 	if grants(src.ID) != 0 || grants(other.ID) != 1 || logged() != 2 {
 		t.Fatalf("another account: %d grants, %d elsewhere, %d entries", grants(src.ID), grants(other.ID), logged())
+	}
+	// The ids the programs were given would say the two accounts are one.
+	if ids(src.ID) != 0 || ids(other.ID) != 1 {
+		t.Fatalf("another account: %d ids, %d elsewhere", ids(src.ID), ids(other.ID))
 	}
 
 	// A disconnect in between does not make the next account any less another one.

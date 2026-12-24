@@ -42,7 +42,28 @@ func toMessage(e tg.Entities, msg *tg.Message) (ingest.Message, bool) {
 	if _, _, media := wanted(msg.Media); text == "" && !media {
 		return ingest.Message{}, false
 	}
-	m := ingest.Message{Body: text, SentAt: time.Unix(int64(msg.Date), 0).UTC(), Kind: tasks.ContextMessage, ChatKind: sources.ChatGroup}
+	m, ok := inChat(e, msg)
+	if !ok {
+		return ingest.Message{}, false
+	}
+	m.Body, m.SentAt, m.Kind = text, time.Unix(int64(msg.Date), 0).UTC(), tasks.ContextMessage
+	m.ExternalID = m.ChatRef + "/" + strconv.Itoa(msg.ID)
+	if msg.Out {
+		m.Author, m.FromOwner = "Me", true
+	} else if from, ok := msg.GetFromID(); ok {
+		if u, ok := from.(*tg.PeerUser); ok {
+			m.Author = userName(e, u.UserID)
+		}
+	}
+	if m.Author == "" {
+		m.Author = m.ChatName
+	}
+	return m, true
+}
+
+// inChat says which chat msg is in; false for the chats that are never read.
+func inChat(e tg.Entities, msg *tg.Message) (ingest.Message, bool) {
+	m := ingest.Message{ChatKind: sources.ChatGroup}
 	id := strconv.Itoa(msg.ID)
 	switch peer := msg.PeerID.(type) {
 	case *tg.PeerUser:
@@ -80,17 +101,6 @@ func toMessage(e tg.Entities, msg *tg.Message) (ingest.Message, bool) {
 		}
 	default:
 		return ingest.Message{}, false
-	}
-	m.ExternalID = m.ChatRef + "/" + id
-	if msg.Out {
-		m.Author, m.FromOwner = "Me", true
-	} else if from, ok := msg.GetFromID(); ok {
-		if u, ok := from.(*tg.PeerUser); ok {
-			m.Author = userName(e, u.UserID)
-		}
-	}
-	if m.Author == "" {
-		m.Author = m.ChatName
 	}
 	return m, true
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"path"
@@ -33,7 +34,12 @@ func (h *handlers) integrationAccess(c *gin.Context) {
 				tooManyCalls(c)
 				return
 			}
-			c.Request = c.Request.WithContext(gateway.WithIntegration(ctx, in))
+			// For a call that waits, which must stop answering once the key stops working.
+			again := func(ctx context.Context) error {
+				_, err := h.d.Integrations.VerifyKey(ctx, secret)
+				return err
+			}
+			c.Request = c.Request.WithContext(gateway.WithIntegration(ctx, in, again))
 			c.Next()
 			return
 		case !errors.Is(err, integrations.ErrNoKey):

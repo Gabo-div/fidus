@@ -32,6 +32,8 @@ type Inbound struct {
 const (
 	typeCommand = "command"
 	typeMessage = "message"
+	// typeGap stands for events that were lost before the program fetched them.
+	typeGap = "gap"
 )
 
 type Delivery struct {
@@ -109,25 +111,49 @@ func deliver(g Grant, approved Manifest, in Inbound, fresh bool) (Delivery, bool
 	if !g.Covers(in.ChatRef) {
 		return Delivery{}, false
 	}
-	can := func(c Capability) bool { return Allows(g, approved, c) }
 	d := Delivery{IntegrationID: g.IntegrationID, GrantID: g.ID, By: "other", Forwarded: in.Forwarded}
 	if in.FromOwner {
 		d.By = "owner"
 	}
-	// Named one by one, so that a kind of chat added later takes no commands until someone decides.
-	talk := in.ChatKind == sources.ChatPerson || in.ChatKind == sources.ChatGroup
-	// Words the sender did not write must never run, whoever passed them on.
-	if !in.Forwarded && talk && fresh && can(EventsCommands) && mayCommand(g, in) {
-		if name, args, ok := match(in.Text, approved.Commands); ok {
+	if fresh {
+		if name, args, ok := commandOf(g, approved, in); ok {
 			d.Type, d.Command, d.Args = typeCommand, name, args
 			return d, true
 		}
 	}
-	if can(EventsMessages) || (in.FromOwner && can(EventsMine)) {
+	if mayRead(g, approved, in.FromOwner) {
 		d.Type = typeMessage
 		return d, true
 	}
 	return Delivery{}, false
+}
+
+// commandOf is the command the message runs on this grant, however long ago it was sent.
+func commandOf(g Grant, approved Manifest, in Inbound) (name, args string, ok bool) {
+	// Named one by one, so that a kind of chat added later takes no commands until someone decides.
+	talk := in.ChatKind == sources.ChatPerson || in.ChatKind == sources.ChatGroup
+	// Words the sender did not write must never run, whoever passed them on.
+	if in.Forwarded || !talk || !Allows(g, approved, EventsCommands) || !mayCommand(g, in) {
+		return "", "", false
+	}
+	return match(in.Text, approved.Commands)
+}
+
+func mayRead(g Grant, approved Manifest, fromOwner bool) bool {
+	return Allows(g, approved, EventsMessages) || (fromOwner && Allows(g, approved, EventsMine))
+}
+
+// stillDelivers is deliver asked again of an event that has been waiting, since the grant or the approved
+// manifest may have changed. How long it may wait is for its expiry to say.
+func stillDelivers(g Grant, approved Manifest, in Inbound, kind, command string) bool {
+	if !g.Covers(in.ChatRef) {
+		return false
+	}
+	if kind == typeCommand {
+		name, _, ok := commandOf(g, approved, in)
+		return ok && name == command
+	}
+	return mayRead(g, approved, in.FromOwner)
 }
 
 // Allows is the rule of what counts: the owner granted it and the approved manifest still asks for it.

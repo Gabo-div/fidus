@@ -141,23 +141,23 @@ func TestDeclareChangesNothingUntilApproved(t *testing.T) {
 		}
 	}
 	i := get(t, s, id)
-	if i.Pending == nil || i.Pending.Description != "Reports" || !i.Manifest.same(base) {
+	if i.Pending == nil || i.Pending.Description != "Reports" || !i.Manifest.Same(base) {
 		t.Fatalf("after deciding on a swapped request: %+v", i)
 	}
 
 	if err := s.RejectPending(ctx, id, described); err != nil {
 		t.Fatal(err)
 	}
-	if i = declare(described); i.Pending != nil || !i.Manifest.same(base) {
+	if i = declare(described); i.Pending != nil || !i.Manifest.Same(base) {
 		t.Fatalf("rejected request came back: %+v", i)
 	}
-	if i = declare(wider); i.Pending == nil || !i.Manifest.same(base) {
+	if i = declare(wider); i.Pending == nil || !i.Manifest.Same(base) {
 		t.Fatalf("a different request: %+v", i)
 	}
 	if err := s.ApprovePending(ctx, id, wider, WithCode); err != nil {
 		t.Fatal(err)
 	}
-	if i = get(t, s, id); i.Pending != nil || !i.Manifest.same(wider) {
+	if i = get(t, s, id); i.Pending != nil || !i.Manifest.Same(wider) {
 		t.Fatalf("after approval: %+v", i)
 	}
 	// The rejection was judged against the manifest that has just been replaced.
@@ -335,7 +335,7 @@ func TestApprovalNeedsACode(t *testing.T) {
 					t.Fatalf("err = %v", err)
 				}
 				after := get(t, s, id)
-				if after.Pending == nil || !after.Manifest.same(before.Manifest) || !slices.Equal(actions(t, s, &id), logged) {
+				if after.Pending == nil || !after.Manifest.Same(before.Manifest) || !slices.Equal(actions(t, s, &id), logged) {
 					t.Fatalf("a refused approval changed things: %+v", after)
 				}
 				err = s.ApprovePending(ctx, id, c.next, WithCode)
@@ -343,7 +343,7 @@ func TestApprovalNeedsACode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if after := get(t, s, id); after.Pending != nil || !after.Manifest.same(c.next) {
+			if after := get(t, s, id); after.Pending != nil || !after.Manifest.Same(c.next) {
 				t.Fatalf("after approval: %+v", after)
 			}
 		})
@@ -415,5 +415,35 @@ func TestPausingTwiceKeepsTheReason(t *testing.T) {
 	}
 	if got := actions(t, s, &id); !slices.Equal(got, []string{"paused Helper", "created Helper"}) {
 		t.Fatalf("log = %v", got)
+	}
+}
+
+func TestDeclareIsLimited(t *testing.T) {
+	t.Parallel()
+	s, _, clock := setup(t)
+	ctx := context.Background()
+	id := create(t, s, "Helper").ID
+	wider := report()
+	wider.Description = "Reports"
+	// Each pair is a request and its withdrawal.
+	for range 5 {
+		for _, m := range []Manifest{wider, report()} {
+			if err := s.Declare(ctx, id, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := s.Declare(ctx, id, wider); !errors.Is(err, ErrDeclares) {
+		t.Fatalf("11th change: err = %v", err)
+	}
+	if i := get(t, s, id); i.Pending != nil {
+		t.Fatalf("pending = %+v", i.Pending)
+	}
+	if err := s.Declare(ctx, id, report()); err != nil {
+		t.Fatalf("the approved manifest: %v", err)
+	}
+	clock.Advance(time.Hour + time.Second)
+	if err := s.Declare(ctx, id, wider); err != nil {
+		t.Fatalf("an hour later: %v", err)
 	}
 }

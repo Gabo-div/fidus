@@ -56,7 +56,7 @@ func TestSetup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if i.Name != "Helper" || !i.Manifest.same(all()) || len(grants(t, s, i.ID)) != 2 {
+	if i.Name != "Helper" || !i.Manifest.Same(all()) || len(grants(t, s, i.ID)) != 2 {
 		t.Fatalf("integration = %+v", i)
 	}
 	if got, err := s.VerifyKey(ctx, key); err != nil || got.ID != i.ID {

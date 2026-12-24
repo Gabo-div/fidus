@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
+	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 )
 
 var ErrConnected = errors.New("whatsapp: source is already linked")
@@ -63,6 +65,10 @@ type Manager struct {
 	syncs map[int64]*chatSync
 	// download fetches a message's media; tests swap it so nothing reaches WhatsApp.
 	download func(context.Context, *whatsmeow.Client, whatsmeow.DownloadableMessage) ([]byte, error)
+	// publisher is nil unless integrations are on.
+	publisher transport.Publisher
+	// patience is how long handling one event may take; tests shorten it.
+	patience time.Duration
 }
 
 func NewManager(path string, s *sources.Store, box *secretbox.Box, in *inbox.Store) (*Manager, error) {
@@ -88,7 +94,7 @@ func NewManager(path string, s *sources.Store, box *secretbox.Box, in *inbox.Sto
 	return &Manager{
 		db: conn, container: container, sources: s, box: box, inbox: in, log: log, base: base, stop: stop,
 		clients: map[int64]*whatsmeow.Client{}, pairing: map[int64]*pairSession{}, groups: map[types.JID]string{},
-		following: map[*whatsmeow.Client]bool{}, syncs: map[int64]*chatSync{},
+		following: map[*whatsmeow.Client]bool{}, syncs: map[int64]*chatSync{}, patience: 10 * time.Second,
 		download: func(ctx context.Context, cli *whatsmeow.Client, file whatsmeow.DownloadableMessage) ([]byte, error) {
 			return cli.Download(ctx, file)
 		},
@@ -173,6 +179,9 @@ func (m *Manager) connect(id int64, cli *whatsmeow.Client) {
 func (m *Manager) client(id int64, dev *store.Device) *whatsmeow.Client {
 	cli := whatsmeow.NewClient(dev, m.log)
 	cli.SynchronousAck = true
+	if m.publisher != nil {
+		cli.SetMediaHTTPClient(mediaClient)
+	}
 	cli.AddEventHandlerWithSuccessStatus(m.handler(id, cli))
 	return cli
 }
@@ -347,32 +356,54 @@ func (m *Manager) Stop() {
 
 func (m *Manager) handler(id int64, cli *whatsmeow.Client) whatsmeow.EventHandlerWithSuccessStatus {
 	return func(e any) bool {
-		ctx, cancel := context.WithTimeout(m.base, 10*time.Second)
+		ctx, cancel := context.WithTimeout(m.base, m.patience)
 		defer cancel()
 		switch evt := e.(type) {
 		case *events.Message:
-			msg, ok := toMessage(evt, m.chatName(ctx, cli, evt))
-			if !ok {
+			name := m.chatName(ctx, cli, evt)
+			msg, keep := toMessage(evt, name)
+			var pub transport.Message
+			var publishable bool
+			if m.publisher != nil {
+				pub, publishable = describe(evt, own(cli))
+			}
+			if !keep && !publishable {
 				return true
 			}
-			// The push name is whatever the sender chose; the saved contact or the number tells who it really is.
-			if !msg.FromOwner && msg.ChatKind != sources.ChatChannel {
-				msg.Author = personName(ctx, cli, evt.Info.Sender.ToNonAD(), evt.Info.PushName)
-			}
-			if chat := evt.Info.Chat.ToNonAD(); chat.Server == types.HiddenUserServer && cli.Store.LIDs != nil {
-				if pn, err := cli.Store.LIDs.GetPNForLID(ctx, chat); err == nil {
-					msg = onPhone(msg, pn)
+			chat := phoneOf(ctx, cli, evt.Info.Chat.ToNonAD())
+			if keep {
+				// The push name is whatever the sender chose; the saved contact or the number tells who it really is.
+				if !msg.FromOwner && msg.ChatKind != sources.ChatChannel {
+					msg.Author = personName(ctx, cli, evt.Info.Sender.ToNonAD(), evt.Info.PushName)
 				}
+				msg = onPhone(msg, chat)
+				msg.ReplyTo = quote(evt.Message, own(cli), func(j types.JID) string { return personName(ctx, cli, j, "") })
 			}
-			msg.ReplyTo = quote(evt.Message, own(cli), func(j types.JID) string { return personName(ctx, cli, j, "") })
-			if on, err := m.sources.Enabled(ctx, id); err != nil {
+			on, err := m.sources.Enabled(ctx, id)
+			if err != nil {
 				slog.Warn("whatsapp: read source state", "source", id, "err", err)
-			} else if on {
+			}
+			var claimed bool
+			if on && publishable {
+				pub.SourceID, pub.ChatRef, pub.ChatName = id, chat.String(), name
+				pub.SenderRef, pub.SenderName, pub.SenderPhone = sender(ctx, cli, evt)
+				claimed = m.publish(pub)
+			}
+			if !keep {
+				return true
+			}
+			if on && !claimed {
 				msg = m.attach(id, cli, evt, msg)
 			}
-			if _, err := m.inbox.AddIfEnabled(ctx, id, msg); err != nil {
-				slog.Error("whatsapp: buffer message", "source", id, "err", err)
-				return false
+			// Publishing and downloading may have used up the time of the first context.
+			ctx, done := context.WithTimeout(m.base, m.patience)
+			defer done()
+			// A claimed command is the integration's, not news for the agent.
+			if !claimed {
+				if _, err := m.inbox.AddIfEnabled(ctx, id, msg); err != nil {
+					slog.Error("whatsapp: buffer message", "source", id, "err", err)
+					return false
+				}
 			}
 			recordActivity(ctx, m.sources, id, msg)
 		case *events.Connected:
@@ -496,11 +527,13 @@ func (m *Manager) attach(id int64, cli *whatsmeow.Client, evt *events.Message, m
 		return msg
 	}
 	data, err := m.download(ctx, cli, file)
-	if err != nil {
+	// A body over the media client's cap is oversize, not a failed download.
+	var tooBig *http.MaxBytesError
+	if err != nil && !errors.As(err, &tooBig) {
 		slog.Warn("whatsapp: media not downloaded", "source", id, "err", err)
 		return msg
 	}
-	if !fits(f.Kind, data) {
+	if err != nil || !fits(f.Kind, data) {
 		slog.Warn("whatsapp: media larger than declared", "source", id, "kind", f.Kind, "bytes", len(data))
 		msg.Body = strings.TrimSpace(msg.Body + "\n" + media.NotRead(1))
 		return msg

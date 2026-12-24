@@ -13,6 +13,10 @@ import (
 const (
 	maxIntegrations = 20
 	maxName         = 60
+	// maxDeclares is how many times an hour a program may change what it asks for.
+	maxDeclares     = 10
+	changeRequested = "change_requested"
+	changeWithdrawn = "change_withdrawn"
 )
 
 // Code says whether the caller verified a fresh authenticator code for this very request.
@@ -25,6 +29,9 @@ const (
 
 // ErrNeedsCode is the last refusal there is: a request that gets it would succeed with a code.
 var ErrNeedsCode = errors.New("integrations: enter a code from your authenticator app to allow this")
+
+// ErrDeclares keeps a program from filling the log and the owner's screen with requests.
+var ErrDeclares = errors.New("integrations: too many changes to the manifest, try again later")
 
 // Store keeps the integrations. Every change is logged in the same transaction.
 type Store struct {
@@ -196,10 +203,13 @@ func apply(ctx context.Context, tx *sql.Tx, at time.Time, i Integration, e edit)
 }
 
 func (s *Store) Pause(ctx context.Context, id int64, reason string) error {
-	return s.change(ctx, id, func(_ *sql.Tx, i Integration, at time.Time) (edit, error) {
+	return s.change(ctx, id, func(tx *sql.Tx, i Integration, at time.Time) (edit, error) {
 		// The first reason is why it stopped.
 		if i.Paused {
 			return edit{}, nil
+		}
+		if err := drop(ctx, tx, `integration_id = ?`, id); err != nil {
+			return edit{}, err
 		}
 		return edit{action: "paused", reason: reason,
 			query: `UPDATE integrations SET paused = 1, pause_reason = ?, updated_at = ? WHERE id = ?`,
@@ -228,6 +238,9 @@ func (s *Store) PauseAll(ctx context.Context, on bool) error {
 	action := "all_resumed"
 	if on {
 		action = "all_paused"
+		if err := drop(ctx, tx, `TRUE`); err != nil {
+			return err
+		}
 	}
 	if _, err := record(ctx, tx, s.now(), Entry{Action: action, Result: resultOK}); err != nil {
 		return err
@@ -274,18 +287,31 @@ func (s *Store) Declare(ctx context.Context, id int64, m Manifest) error {
 		if err != nil {
 			return edit{}, err
 		}
-		const set = `UPDATE integrations SET pending_manifest = ?, updated_at = ? WHERE id = ?`
-		if m.same(i.Manifest) || (rejected != nil && m.same(*rejected)) {
+		// Only what is written counts, so declaring the same thing again is never refused.
+		write := func(action string, pending any) (edit, error) {
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM integration_log
+				WHERE at > ? AND integration_id = ? AND action IN (?, ?)`,
+				at.Add(-time.Hour).Unix(), id, changeRequested, changeWithdrawn).Scan(&n); err != nil {
+				return edit{}, err
+			}
+			if n >= maxDeclares {
+				return edit{}, ErrDeclares
+			}
+			return edit{action: action, query: `UPDATE integrations SET pending_manifest = ?, updated_at = ? WHERE id = ?`,
+				args: []any{pending, at.Unix(), id}}, nil
+		}
+		if m.Same(i.Manifest) || (rejected != nil && m.Same(*rejected)) {
 			if i.Pending == nil {
 				return edit{}, nil
 			}
-			return edit{action: "change_withdrawn", query: set, args: []any{nil, at.Unix(), id}}, nil
+			return write(changeWithdrawn, nil)
 		}
 		// Programs declare on every start, so repeating a request is not news.
-		if i.Pending != nil && m.same(*i.Pending) {
+		if i.Pending != nil && m.Same(*i.Pending) {
 			return edit{}, nil
 		}
-		return edit{action: "change_requested", query: set, args: []any{manifest, at.Unix(), id}}, nil
+		return write(changeRequested, manifest)
 	})
 }
 
@@ -316,7 +342,7 @@ func (s *Store) decide(ctx context.Context, id int64, seen Manifest, action, que
 		if i.Pending == nil {
 			return edit{}, ErrNoPending
 		}
-		if !seen.same(*i.Pending) {
+		if !seen.Same(*i.Pending) {
 			return edit{}, ErrChanged
 		}
 		if err := allowed(tx, i); err != nil {

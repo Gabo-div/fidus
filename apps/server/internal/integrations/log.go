@@ -35,7 +35,8 @@ func record(ctx context.Context, tx *sql.Tx, at time.Time, e Entry) (int64, erro
 	var id int64
 	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO integration_log (at, integration_id, integration_name, source_id, chat_ref, chat_name, action, result, reason)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		VALUES (?1, ?2, ?3, ?4, ?5, COALESCE((SELECT name FROM source_chats WHERE source_id = ?4 AND ref = ?5), ?6), ?7, ?8, ?9)
+		RETURNING id`,
 		stored.Unix(), e.IntegrationID, e.IntegrationName, e.SourceID, e.ChatRef, e.ChatName, e.Action, e.Result, e.Reason).Scan(&id); err != nil {
 		return 0, err
 	}

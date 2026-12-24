@@ -37,10 +37,12 @@ const CALLS: Record<string, { to: string; results: Record<string, string> }> = {
       failed: 'A message could not be sent',
     },
   },
+  delivered: { to: 'receive a message', results: { ok: 'Received a message' } },
   react: { to: 'react to a message', results: { ok: 'Allowed to react to a message' } },
   edit_own: { to: 'edit or delete one of its messages', results: { ok: 'Allowed to edit or delete one of its messages' } },
   read_history: { to: 'read older messages', results: { ok: 'Allowed to read older messages' } },
   read_file: { to: 'download a file', results: { ok: 'Allowed to download a file' } },
+  list_chats: { to: 'list its chats', results: {} },
 }
 
 const REFUSALS: Record<string, string> = {
@@ -73,7 +75,8 @@ export function ActivityList({ id, sources }: { id: number; sources?: Source[] }
 
   function where({ action, source_id, chat_ref, chat_name, at }: IntegrationLogEntry) {
     // The log forgets which account it was once that one is deleted.
-    const aboutOne = action in CALLS || action === 'granted' || action === 'grant_removed'
+    // Listing chats is not about one account.
+    const aboutOne = (action in CALLS && action !== 'list_chats') || action === 'granted' || action === 'grant_removed'
     const account = source_id == null ? aboutOne && 'Removed account' : sources && (sources.find((s) => s.id === source_id)?.name ?? 'Removed account')
     // Named from what is already loaded, and left out otherwise: a ref says nothing to the owner.
     const listed = source_id == null ? undefined : client.getQueryData<Awaited<ReturnType<typeof api.sourceChats>>>(keys.chats(source_id))

@@ -105,9 +105,10 @@ func newHarnessWithDB(t *testing.T, tweak func(*Deps, *sql.DB)) *harness {
 		},
 	})
 	integrationStore := integrations.NewStore(conn, clock.Now)
+	hub := integrations.NewHub(integrationStore, integrations.NewGate(integrationStore, clock.Now), box, clock.Now)
 	deps := Deps{
 		Integrations:        integrationStore,
-		IntegrationsAPI:     gateway.New(integrationStore, sourceStore).Handler(),
+		IntegrationsAPI:     gateway.New(gateway.Deps{Store: integrationStore, Sources: sourceStore, Hub: hub}).Handler(),
 		IntegrationFailures: auth.NewLimiter(10, time.Minute, clock.Now),
 		IntegrationCalls:    auth.NewLimiter(120, time.Minute, clock.Now),
 		CodeLimiter:         auth.NewCodeLimiter(clock.Now),
