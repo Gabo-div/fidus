@@ -41,7 +41,8 @@ func newReceiving(t *testing.T, files transport.Downloader) receiving {
 			return now()
 		})
 		accounts = d.Sources
-		d.IntegrationsAPI = gateway.New(gateway.Deps{Store: d.Integrations, Gate: gate, Hub: r.hub, Sources: d.Sources,
+		outbox := integrations.NewOutbox(d.Integrations, gate, r.hub, d.Box, nil, now)
+		d.IntegrationsAPI = gateway.New(gateway.Deps{Store: d.Integrations, Gate: gate, Hub: r.hub, Sources: d.Sources, Outbox: outbox,
 			Files: map[sources.Kind]transport.Downloader{sources.KindWhatsApp: files}}).Handler()
 	})
 	check := func(err error) {
@@ -60,12 +61,13 @@ func newReceiving(t *testing.T, files transport.Downloader) receiving {
 	check(err)
 	_, err = r.db.Exec(`UPDATE sources SET provider_id = 1, enabled = 1, status = 'connected'`)
 	check(err)
-	manifest := integrations.Manifest{Capabilities: []integrations.Capability{integrations.EventsMessages, integrations.MediaRead}}
+	manifest := integrations.Manifest{Capabilities: []integrations.Capability{
+		integrations.EventsMessages, integrations.MediaRead, integrations.SendReply}}
 	in, err := r.integrations.Create(ctx, "Helper", manifest)
 	check(err)
 	r.id = in.ID
 	_, err = r.integrations.SetGrant(ctx, in.ID, integrations.GrantInput{SourceID: src.ID, AllChats: true,
-		Capabilities: manifest.Capabilities}, integrations.WithCode)
+		Capabilities: manifest.Capabilities[:2]}, integrations.WithCode)
 	check(err)
 	_, r.key, err = r.integrations.IssueKey(ctx, in.ID, 0, integrations.WithCode)
 	check(err)

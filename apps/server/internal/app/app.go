@@ -120,6 +120,8 @@ func Serve() fx.Option {
 				newMCP,
 				integrations.NewGate,
 				newHub,
+				newSenders,
+				newOutbox,
 				newGateway,
 				func(p *providers.Store) *providers.Checker {
 					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second})
@@ -206,13 +208,60 @@ func newHub(cfg config.Config, s *integrations.Store, g *integrations.Gate, box 
 	return integrations.NewHub(s, g, box, now)
 }
 
+// newSenders is what writes from each kind of account. Only the outbox may be given it.
+func newSenders(wa *whatsapp.Manager, tg *telegram.Manager) map[sources.Kind]transport.Sender {
+	senders := map[sources.Kind]transport.Sender{sources.KindWhatsApp: wa}
+	if tg != nil {
+		senders[sources.KindTelegram] = tg
+	}
+	return senders
+}
+
+// newOutbox returns nil when integrations are off. It is built after the connections it sends through, so that
+// it stops before they do.
+func newOutbox(lc fx.Lifecycle, s *integrations.Store, g *integrations.Gate, hub *integrations.Hub, box *secretbox.Box,
+	senders map[sources.Kind]transport.Sender, now func() time.Time) *integrations.Outbox {
+	if hub == nil {
+		return nil
+	}
+	o := integrations.NewOutbox(s, g, hub, box, senders, now)
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	lc.Append(fx.Hook{
+		// The server starts after this returns, so nothing is asked of the outbox until it has settled what an
+		// earlier run left behind.
+		OnStart: func(start context.Context) error {
+			go func() { ended <- o.Start(ctx) }()
+			select {
+			case <-o.Ready():
+				return nil
+			case err := <-ended:
+				return err
+			case <-start.Done():
+				cancel()
+				return start.Err()
+			}
+		},
+		OnStop: func(stop context.Context) error {
+			cancel()
+			select {
+			case err := <-ended:
+				return err
+			case <-stop.Done():
+				return nil
+			}
+		},
+	})
+	return o
+}
+
 func newGateway(s *integrations.Store, g *integrations.Gate, hub *integrations.Hub, src *sources.Store,
-	wa *whatsapp.Manager, tg *telegram.Manager) *gateway.Server {
+	wa *whatsapp.Manager, tg *telegram.Manager, outbox *integrations.Outbox) *gateway.Server {
 	files := map[sources.Kind]transport.Downloader{sources.KindWhatsApp: wa}
 	if tg != nil {
 		files[sources.KindTelegram] = tg
 	}
-	return gateway.New(gateway.Deps{Store: s, Gate: g, Hub: hub, Sources: src, Files: files})
+	return gateway.New(gateway.Deps{Store: s, Gate: g, Hub: hub, Sources: src, Files: files, Outbox: outbox})
 }
 
 // newConnectors reads the sources that sign in with a token or key the owner pastes.
@@ -285,17 +334,22 @@ func listen(cfg config.Config) (net.Listener, error) {
 // tidyIntegrations runs every hour whether integrations are on or off: messages kept for programs must not stay
 // after the owner turns the feature off.
 func tidyIntegrations(lc fx.Lifecycle, s *integrations.Store) {
+	tidy := func(ctx context.Context) {
+		if err := s.Tidy(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("integrations: tidy", "err", err)
+		}
+	}
+	// The first time before anything starts, so that nothing expired is left once the app answers.
+	lc.Append(fx.StartHook(tidy))
 	background(lc, func(ctx context.Context) {
 		tick := time.NewTicker(time.Hour)
 		defer tick.Stop()
 		for {
-			if err := s.Tidy(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("integrations: tidy", "err", err)
-			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
+				tidy(ctx)
 			}
 		}
 	})
@@ -435,6 +489,8 @@ func newTelegram(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secr
 	m := telegram.NewManager(cfg.TelegramAppID, cfg.TelegramAppHash, filepath.Join(cfg.DataDir, "telegram"), s, box, in, now)
 	if hub != nil {
 		m.PublishTo(hub)
+		// Telegram gives a sent message its id apart from the answer to the call.
+		m.ResolveTo(hub)
 	}
 	lc.Append(fx.Hook{
 		OnStart: func(context.Context) error {

@@ -44,13 +44,13 @@ func record(ctx context.Context, tx *sql.Tx, at time.Time, e Entry) (int64, erro
 	return id, err
 }
 
-// Finish says how a reserved send ended. Whatever it says, the send still counts against the limits.
+// Finish says how a reserved call ended. Whatever it says, the call still counts against the limits.
 func (s *Store) Finish(ctx context.Context, entryID int64, result string) error {
 	if result != resultOK && result != "failed" && result != "unknown" {
 		return ErrResult
 	}
-	done, err := s.db.ExecContext(ctx, `UPDATE integration_log SET result = ? WHERE id = ? AND action = ? AND result = ?`,
-		result, entryID, OpSend, resultReserved)
+	done, err := s.db.ExecContext(ctx, `UPDATE integration_log SET result = ? WHERE id = ? AND result = ?`,
+		result, entryID, resultReserved)
 	if err != nil {
 		return err
 	}
@@ -62,6 +62,30 @@ func (s *Store) Finish(ctx context.Context, entryID int64, result string) error 
 		return ErrNotReserved
 	}
 	return nil
+}
+
+// withdraw turns a reservation into a refusal, for a send that was allowed only to wait for the owner and
+// cannot: it takes no room in the limits, and its chat stays new. Like any refusal it is logged once a minute.
+func (s *Store) withdraw(ctx context.Context, entryID int64, reason Reason) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	at := s.now()
+	if _, err := tx.ExecContext(ctx, `UPDATE integration_log SET at = ?, result = ?, reason = ? WHERE id = ? AND result = ?`,
+		at.Unix(), resultRefused, reason, entryID, resultReserved); err != nil {
+		return err
+	}
+	// The same test of "logged already" as recordRefused.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM integration_log WHERE id = ?1 AND result = ?2 AND EXISTS (
+		SELECT 1 FROM integration_log o WHERE o.id <> ?1 AND o.source_id IS integration_log.source_id
+			AND o.action = integration_log.action AND o.at > ?3 AND o.integration_id = integration_log.integration_id
+			AND o.chat_ref = integration_log.chat_ref AND o.result = ?2 AND o.reason = integration_log.reason)`,
+		entryID, resultRefused, at.Add(-time.Minute).Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Log lists the newest entries, of one integration or of all when integrationID is nil.

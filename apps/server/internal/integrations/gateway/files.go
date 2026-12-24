@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -13,11 +15,77 @@ import (
 )
 
 const (
-	// maxFileBytes is the largest file a program can download.
-	maxFileBytes = 16 << 20
-	// fileTime is how long answering with a file may take: fetching it, then sending it over a slow link.
+	// MaxFileBytes is the outbox's limit, which the server also gives the body of an upload.
+	MaxFileBytes = integrations.MaxFileBytes
+	// UploadPath is where a program posts a file: the only call whose body may be that large.
+	UploadPath = Prefix + "/files"
+	// fileTime is how long moving one file may take, over a slow link, and fetching it first when it is downloaded.
 	fileTime = 5 * time.Minute
 )
+
+type uploaded struct {
+	ID        string `json:"id"`
+	Size      int64  `json:"size"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+// upload holds the body as a file to be sent. The door has checked the key, and nothing has read the body yet.
+func (s *Server) upload(w http.ResponseWriter, r *http.Request, c caller) {
+	ctx, id := r.Context(), c.integration.ID
+	if !s.mayUpload(ctx, w, id) {
+		return
+	}
+	done, ok := s.transfers.begin(id)
+	if !ok {
+		busy(w)
+		return
+	}
+	defer done()
+	// The server's own limits are too short for this one, for the body and then for the answer. A writer that
+	// cannot move them keeps them.
+	deadline, control := time.Now().Add(fileTime), http.NewResponseController(w)
+	_ = control.SetReadDeadline(deadline)
+	_ = control.SetWriteDeadline(deadline.Add(time.Minute))
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxFileBytes))
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		fail(w, http.StatusRequestEntityTooLarge, "the file is too large")
+		return
+	case err != nil:
+		fail(w, http.StatusBadRequest, "malformed request")
+		return
+	}
+	// Asked again: pausing drops what waits, and it or a change of grants may have happened while the file came in.
+	if !s.mayUpload(ctx, w, id) {
+		return
+	}
+	kept, err := s.outbox.Upload(id, r.Header.Get("Content-Type"), r.URL.Query().Get("name"), data)
+	if err != nil {
+		outboxFault(w, "upload", id, err)
+		return
+	}
+	write(w, http.StatusCreated, uploaded{ID: kept.ID, Size: kept.Size, ExpiresAt: kept.ExpiresAt.UTC().Format(time.RFC3339)})
+}
+
+// mayUpload answers an integration that could not send what it uploads, and says whether it may go on.
+func (s *Server) mayUpload(ctx context.Context, w http.ResponseWriter, integrationID int64) bool {
+	reason, err := s.gate.Uploads(ctx, integrationID)
+	if err != nil {
+		serverFault(w, "upload", integrationID, err)
+		return false
+	}
+	if reason != "" {
+		refused(w, reason)
+		return false
+	}
+	return true
+}
+
+func busy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	fail(w, http.StatusTooManyRequests, "too many files at once")
+}
 
 type file struct {
 	ID   string         `json:"id"`
@@ -89,8 +157,7 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request, c caller) {
 	// Taken before asking the gate, so that a call turned away here is not logged as an allowed one.
 	done, ok := s.transfers.begin(id)
 	if !ok {
-		w.Header().Set("Retry-After", "1")
-		fail(w, http.StatusTooManyRequests, "too many files at once")
+		busy(w)
 		return
 	}
 	defer done()
@@ -115,12 +182,12 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request, c caller) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(fileTime))
 	var data []byte
 	if from := s.files[src.Kind]; from != nil {
-		data, err = from.Download(ctx, source, list[n], maxFileBytes)
+		data, err = from.Download(ctx, source, list[n], MaxFileBytes)
 	} else {
 		err = transport.ErrNotConnected
 	}
 	// The transport was told the limit; this holds even if it did not keep to it.
-	if len(data) > maxFileBytes {
+	if len(data) > MaxFileBytes {
 		err = transport.ErrTooLarge
 	}
 	switch {

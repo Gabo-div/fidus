@@ -170,20 +170,37 @@ func sweep(ctx context.Context, tx *sql.Tx, at time.Time) error {
 		return err
 	}
 	// A gap stays until it is acknowledged or dropped, or the loss might never be told.
-	_, err = tx.ExecContext(ctx, `DELETE FROM integration_events WHERE created_at <= ? AND NOT (type = 'gap' AND state IN `+waiting+`)`,
-		at.Add(-keptFor).Unix())
+	if _, err := tx.ExecContext(ctx, `DELETE FROM integration_events WHERE created_at <= ? AND NOT (type = 'gap' AND state IN `+waiting+`)`,
+		at.Add(-keptFor).Unix()); err != nil {
+		return err
+	}
+	// What was sent is forgotten once its text no longer tells it apart, and the row later.
+	if _, err := tx.ExecContext(ctx, `UPDATE integration_messages SET content = NULL
+		WHERE content IS NOT NULL AND updated_at <= ? AND state IN ('sent', 'failed', 'unknown')`, at.Add(-echoFor).Unix()); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM integration_messages WHERE created_at <= ?`, at.Add(-keptSent).Unix())
 	return err
 }
 
 // Tidy expires and forgets what is past keeping. It also runs at startup with integrations off, so that what was
 // kept while they were on does not stay.
 func (s *Store) Tidy(ctx context.Context) error {
+	// Asked before the transaction: the outbox is never waited for while the database is held.
+	running, live := []int64{}, []int64{}
+	if s.holding != nil {
+		running, live = s.holding()
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := sweep(ctx, tx, s.now()); err != nil {
+	at := s.now()
+	if err := settleStuck(ctx, tx, at, running, live); err != nil {
+		return err
+	}
+	if err := sweep(ctx, tx, at); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -406,6 +423,26 @@ func logDelivery(ctx context.Context, tx *sql.Tx, at time.Time, name string, e E
 	_, err := record(ctx, tx, at, Entry{IntegrationID: &e.IntegrationID, IntegrationName: name, SourceID: &m.SourceID,
 		ChatRef: m.ChatRef, ChatName: m.ChatName, Action: actionDelivered, Result: resultOK})
 	return err
+}
+
+// latest is the reference of the newest message of a chat still kept for this integration, or nil.
+func (h *Hub) latest(ctx context.Context, integrationID, sourceID int64, chatRef string) ([]byte, error) {
+	e := Event{IntegrationID: integrationID}
+	var sealed []byte
+	err := h.store.db.QueryRowContext(ctx, `SELECT public_id, payload FROM integration_events
+		WHERE integration_id = ? AND source_id = ? AND chat_ref = ? AND type <> 'gap' AND payload IS NOT NULL AND created_at > ?
+		ORDER BY id DESC LIMIT 1`, integrationID, sourceID, chatRef, h.now().Add(-keptFor).Unix()).Scan(&e.ID, &sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// One that cannot be opened is no reason not to send.
+	if h.open(&e, sealed) == nil {
+		return e.Message.Raw, nil
+	}
+	return nil, nil
 }
 
 // Received loads an event by its id or its message's, once handed out and while it is still kept.

@@ -26,7 +26,7 @@ const EVENTS: Record<string, string> = {
   grant_removed: 'Access to an account removed',
 }
 
-// Only a send is finished later; for the others "ok" says it was allowed, not how it went.
+// What writes to an account is finished later, so "ok" says it happened; for the reads it says it was allowed.
 const CALLS: Record<string, { to: string; results: Record<string, string> }> = {
   send: {
     to: 'send a message',
@@ -38,10 +38,27 @@ const CALLS: Record<string, { to: string; results: Record<string, string> }> = {
     },
   },
   delivered: { to: 'receive a message', results: { ok: 'Received a message' } },
-  react: { to: 'react to a message', results: { ok: 'Allowed to react to a message' } },
-  edit_own: { to: 'edit or delete one of its messages', results: { ok: 'Allowed to edit or delete one of its messages' } },
+  react: {
+    to: 'react to a message',
+    results: {
+      ok: 'Reacted to a message',
+      reserved: 'A reaction has not finished',
+      unknown: 'Fidus cannot tell whether a reaction was made',
+      failed: 'A reaction could not be made',
+    },
+  },
+  edit_own: {
+    to: 'edit or delete one of its messages',
+    results: {
+      ok: 'Edited or deleted one of its messages',
+      reserved: 'An edit or deletion has not finished',
+      unknown: 'Fidus cannot tell whether a message was edited or deleted',
+      failed: 'A message could not be edited or deleted',
+    },
+  },
   read_history: { to: 'read older messages', results: { ok: 'Allowed to read older messages' } },
   read_file: { to: 'download a file', results: { ok: 'Allowed to download a file' } },
+  upload: { to: 'upload a file', results: {} },
   list_chats: { to: 'list its chats', results: {} },
 }
 
@@ -55,6 +72,7 @@ const REFUSALS: Record<string, string> = {
   daily: 'it reached its limit per day',
   source_rate: 'the account reached its limit per minute for all integrations together',
   new_chats: 'it reached its limit of new chats per hour',
+  approval: 'it needed your approval first',
 }
 
 function sentence({ action, result, reason }: IntegrationLogEntry) {
@@ -75,8 +93,8 @@ export function ActivityList({ id, sources }: { id: number; sources?: Source[] }
 
   function where({ action, source_id, chat_ref, chat_name, at }: IntegrationLogEntry) {
     // The log forgets which account it was once that one is deleted.
-    // Listing chats is not about one account.
-    const aboutOne = (action in CALLS && action !== 'list_chats') || action === 'granted' || action === 'grant_removed'
+    // Listing chats or uploading a file is not about one account.
+    const aboutOne = (action in CALLS && action !== 'list_chats' && action !== 'upload') || action === 'granted' || action === 'grant_removed'
     const account = source_id == null ? aboutOne && 'Removed account' : sources && (sources.find((s) => s.id === source_id)?.name ?? 'Removed account')
     // Named from what is already loaded, and left out otherwise: a ref says nothing to the owner.
     const listed = source_id == null ? undefined : client.getQueryData<Awaited<ReturnType<typeof api.sourceChats>>>(keys.chats(source_id))

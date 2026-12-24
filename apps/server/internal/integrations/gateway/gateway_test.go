@@ -13,6 +13,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/testutil"
+	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 )
 
 const phone, chatRef = "+58 412 5550199", "584125550123@s.whatsapp.net"
@@ -26,7 +27,10 @@ func TestMe(t *testing.T) {
 		t.Fatal(err)
 	}
 	hub := integrations.NewHub(store, integrations.NewGate(store, clock.Now), box, clock.Now)
-	server := New(Deps{Store: store, Sources: accounts, Hub: hub})
+	gate := integrations.NewGate(store, clock.Now)
+	outbox := integrations.NewOutbox(store, gate, hub, box,
+		map[sources.Kind]transport.Sender{sources.KindWhatsApp: &platform{}}, clock.Now)
+	server := New(Deps{Store: store, Sources: accounts, Hub: hub, Outbox: outbox})
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -87,7 +91,8 @@ func TestMe(t *testing.T) {
 	expect("granted", `{"name": "Report helper", "paused": false, "pause_reason": "", "change_pending": false,
 		"max_file_bytes": 16777216, `+limits+`,
 		"grants": [{"account": "Personal", "kind": "whatsapp", "all_chats": false, "chats": 1,
-			"capabilities": ["events.commands", "send.reply"], "commands_from": "owner", "ask_first": true}]}`)
+			"capabilities": ["events.commands", "send.reply"], "commands_from": "owner", "ask_first": true,
+			"file_kinds": ["image", "document"]}]}`)
 
 	grant.AllChats, grant.Chats = true, nil
 	_, err = store.SetGrant(ctx, in.ID, grant, integrations.WithCode)
@@ -99,13 +104,15 @@ func TestMe(t *testing.T) {
 	expect("paused with a change waiting", `{"name": "Report helper", "paused": true,
 		"pause_reason": "Too many refused calls", "change_pending": true, "max_file_bytes": 16777216, `+limits+`,
 		"grants": [{"account": "Personal", "kind": "whatsapp", "all_chats": true, "chats": 0,
-			"capabilities": ["events.commands", "send.reply"], "commands_from": "owner", "ask_first": true}]}`)
+			"capabilities": ["events.commands", "send.reply"], "commands_from": "owner", "ask_first": true,
+			"file_kinds": ["image", "document"]}]}`)
 
 	check(store.PauseAll(ctx, true))
 	expect("paused and all paused", `{"name": "Report helper", "paused": true,
 		"pause_reason": "All integrations are paused", "change_pending": true, "max_file_bytes": 16777216, `+limits+`,
 		"grants": [{"account": "Personal", "kind": "whatsapp", "all_chats": true, "chats": 0,
-			"capabilities": ["events.commands", "send.reply"], "commands_from": "owner", "ask_first": true}]}`)
+			"capabilities": ["events.commands", "send.reply"], "commands_from": "owner", "ask_first": true,
+			"file_kinds": ["image", "document"]}]}`)
 	check(store.PauseAll(ctx, false))
 
 	// What the approved manifest no longer asks for is not effective, though the grant still holds it.
@@ -115,7 +122,8 @@ func TestMe(t *testing.T) {
 	expect("all paused", `{"name": "Report helper", "paused": true, "pause_reason": "All integrations are paused",
 		"change_pending": false, "max_file_bytes": 16777216, `+limits+`,
 		"grants": [{"account": "Personal", "kind": "whatsapp", "all_chats": true, "chats": 0,
-			"capabilities": ["events.commands"], "commands_from": "owner", "ask_first": true}]}`)
+			"capabilities": ["events.commands"], "commands_from": "owner", "ask_first": true,
+			"file_kinds": ["image", "document"]}]}`)
 }
 
 // TestRefusals covers what the handler refuses by itself, before it reads anything.

@@ -30,10 +30,14 @@ type Hub struct {
 	closed  chan struct{}
 	once    sync.Once
 	swept   time.Time // when Publish last tidied the queue
+
+	stirred  chan struct{} // closed, and replaced, when a send gets its id or its result
+	patience time.Duration // echoWait, but for tests
 }
 
 func NewHub(s *Store, g *Gate, box *secretbox.Box, now func() time.Time) *Hub {
-	return &Hub{store: s, gate: g, box: box, now: now, waiters: map[int64][]chan struct{}{}, closed: make(chan struct{})}
+	return &Hub{store: s, gate: g, box: box, now: now, waiters: map[int64][]chan struct{}{}, closed: make(chan struct{}),
+		stirred: make(chan struct{}), patience: echoWait}
 }
 
 func inbound(m transport.Message) Inbound {
@@ -43,9 +47,26 @@ func inbound(m transport.Message) Inbound {
 
 // Publish implements transport.Publisher. On an error nothing is kept and nothing is claimed.
 func (h *Hub) Publish(ctx context.Context, m transport.Message) (bool, error) {
+	// Asked first: what an integration sent must not reach ingest either, whoever else may receive here.
+	back, err := h.recognise(ctx, m)
+	if err != nil {
+		return false, err
+	}
+	if back == ours {
+		return true, nil
+	}
+	// A person writing in a chat is what the breaker counts from.
+	if back == notEcho && !m.Edited {
+		if err := h.store.answered(ctx, m.SourceID, m.ChatRef); err != nil {
+			return false, err
+		}
+	}
 	routing, err := h.gate.Route(ctx, inbound(m))
 	if err != nil {
 		return false, err
+	}
+	if back == perhapsOurs {
+		routing = Routing{}
 	}
 	// Most messages are nobody's to receive, and must not cost a write.
 	if len(routing.Deliveries) == 0 && !m.FromOwner {

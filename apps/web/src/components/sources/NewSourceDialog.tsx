@@ -202,9 +202,13 @@ export function NewSourceDialog({ providers, onClose, onLink }: { providers: Pro
             </Field>
             <p className="flex gap-2.5 rounded-xl border border-hover bg-surface px-3.5 py-3 text-[13px] leading-[18px] text-ink-3">
               <Eye aria-hidden className="mt-px size-4 shrink-0" />
-              <span>
-                Fidus asks for <b className="font-medium text-ink">read-only</b> access. It never sends, deletes or marks messages.
-              </span>
+              {kind === 'whatsapp' || kind === 'telegram' ? (
+                <span>Fidus and its agents only read; only an integration you create can send, within what you allow.</span>
+              ) : (
+                <span>
+                  Fidus asks for <b className="font-medium text-ink">read-only</b> access. It never sends, deletes or marks messages.
+                </span>
+              )}
             </p>
           </>
         )}

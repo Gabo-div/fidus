@@ -532,9 +532,10 @@ func TestRefusalsAreLoggedOncePerMinute(t *testing.T) {
 		}
 		return n
 	}
-	for range 100 {
+	// Few enough that the circuit breaker, which pauses at 20, stays out of the way.
+	for range 10 {
 		b.deny(t, b.send(id, "2"), "chat_not_granted")
-		b.clock.Advance(500 * time.Millisecond)
+		b.clock.Advance(5 * time.Second)
 	}
 	if n := refused(); n != 1 {
 		t.Fatalf("entries = %d, want 1", n)
@@ -591,7 +592,7 @@ func TestFinish(t *testing.T) {
 	t.Parallel()
 	b := newBench(t)
 	ctx := context.Background()
-	id := b.integration(t, "A", false, nil, SendStart, OwnEdit)
+	id := b.integration(t, "A", false, nil, SendStart, HistoryRead)
 	entry := func(entryID int64) Entry {
 		t.Helper()
 		entries, err := b.s.Log(ctx, &id, 50)
@@ -628,10 +629,10 @@ func TestFinish(t *testing.T) {
 			t.Fatalf("finished twice: err = %v", err)
 		}
 	}
-	edit := b.send(id, "0")
-	edit.Op = OpEditOwn
-	v := b.allow(t, edit)
-	if got := entry(v.EntryID); got.Result != "ok" || got.Action != "edit_own" {
+	read := b.send(id, "0")
+	read.Op = OpHistory
+	v := b.allow(t, read)
+	if got := entry(v.EntryID); got.Result != "ok" || got.Action != "read_history" {
 		t.Fatalf("entry = %+v", got)
 	}
 	for _, entryID := range []int64{v.EntryID, 999} {

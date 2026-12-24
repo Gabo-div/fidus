@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"time"
@@ -21,8 +22,9 @@ const (
 	OpEditOwn  Op = "edit_own"
 	OpHistory  Op = "read_history"
 	OpDownload Op = "read_file"
-	// opListChats is only logged when refused; Chats decides it.
+	// opListChats and opUpload are only logged when refused; Chats and Uploads decide them.
 	opListChats Op = "list_chats"
+	opUpload    Op = "upload"
 )
 
 // Received is an event Fidus delivered. The caller loads it; it is never taken from the request.
@@ -63,12 +65,106 @@ const (
 	firstSend = "first"
 )
 
-// Authorize decides whether a call may go ahead, and logs it. A send it allows has taken its place in the
-// limits and must be ended with Finish.
+// assessment is what the state of things says about a call, before any limit.
+type assessment struct {
+	integration Integration
+	sourceID    *int64 // nil when there is no such source
+	grant       *Grant
+	refused     Reason
+	starts      bool
+}
+
+// assess is what Authorize asks first, and what is asked again before a call is made.
+func assess(ctx context.Context, tx *sql.Tx, c Call, at time.Time) (assessment, error) {
+	i, err := scan(tx.QueryRowContext(ctx, `SELECT `+columns+` FROM integrations WHERE id = ?`, c.IntegrationID))
+	if err != nil {
+		return assessment{}, err
+	}
+	a := assessment{integration: i, sourceID: &c.SourceID}
+	var allPaused, on bool
+	if err := tx.QueryRowContext(ctx, `SELECT paused FROM integration_settings WHERE id = 1`).Scan(&allPaused); err != nil {
+		return assessment{}, err
+	}
+	// The log cannot point at a source that is not there.
+	err = tx.QueryRowContext(ctx, `SELECT enabled AND status = ? FROM sources WHERE id = ?`, sources.StatusConnected, c.SourceID).Scan(&on)
+	if errors.Is(err, sql.ErrNoRows) {
+		a.sourceID = nil
+	} else if err != nil {
+		return assessment{}, err
+	}
+	switch {
+	case allPaused || i.Paused:
+		a.refused = "paused"
+	case a.sourceID == nil:
+		a.refused = "chat_not_granted"
+	case !on:
+		a.refused = "source_off"
+	default:
+		if a.grant, err = grantFor(ctx, tx, i.ID, c.SourceID); err != nil {
+			return assessment{}, err
+		}
+		if a.grant == nil || !a.grant.Covers(c.ChatRef) {
+			a.refused = "chat_not_granted"
+			break
+		}
+		a.refused, a.starts = permit(*a.grant, i.Manifest, c, at)
+	}
+	return a, nil
+}
+
+// recheck asks again about a call that was allowed and has waited since. It reserves nothing.
+func recheck(ctx context.Context, tx *sql.Tx, c Call, at time.Time) (Reason, error) {
+	a, err := assess(ctx, tx, c, at)
+	if errors.Is(err, ErrNotFound) {
+		return "capability", nil // the integration is gone
+	}
+	if err != nil {
+		return "", err
+	}
+	// The key it asked with may have been revoked since.
+	if a.refused == "" {
+		var keyed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM integration_keys WHERE integration_id = ? AND `+live+`)`,
+			c.IntegrationID, at.Unix()).Scan(&keyed); err != nil {
+			return "", err
+		}
+		if !keyed {
+			return "capability", nil
+		}
+	}
+	// A reply that has waited too long is a new conversation, which may have to ask first.
+	if a.refused == "" && c.Op == OpSend && a.starts && a.grant.AskFirst {
+		return approval, nil
+	}
+	return a.refused, nil
+}
+
+// changeLimit allows as many reactions, edits and deletions together in a minute as there may be sends.
+func changeLimit(ctx context.Context, tx *sql.Tx, i Integration, at time.Time) (Reason, error) {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM integration_log
+		WHERE action IN (?, ?) AND at > ? AND result <> 'refused' AND integration_id = ?`,
+		OpReact, OpEditOwn, at.Add(-time.Minute).Unix(), i.ID).Scan(&n); err != nil {
+		return "", err
+	}
+	if n >= i.Limits.PerMinute {
+		return "rate", nil
+	}
+	return "", nil
+}
+
+// Authorize decides whether a call may go ahead, and logs it. A send, reaction or edit it allows has taken its
+// place in the limits and must be ended with Finish.
 func (g *Gate) Authorize(ctx context.Context, c Call) (Verdict, error) {
 	v, err := g.authorize(ctx, c)
 	if err != nil {
 		return Verdict{Reason: undecided}, err
+	}
+	if v.Reason == "capability" || v.Reason == "chat_not_granted" {
+		// The call is refused either way.
+		if err := g.store.strike(context.WithoutCancel(ctx), c.IntegrationID); err != nil {
+			slog.Warn("integrations: pause", "integration", c.IntegrationID, "err", err)
+		}
 	}
 	return v, nil
 }
@@ -80,56 +176,31 @@ func (g *Gate) authorize(ctx context.Context, c Call) (Verdict, error) {
 		return Verdict{}, err
 	}
 	defer tx.Rollback()
-	i, err := scan(tx.QueryRowContext(ctx, `SELECT `+columns+` FROM integrations WHERE id = ?`, c.IntegrationID))
+	at := g.now()
+	st, err := assess(ctx, tx, c, at)
 	if err != nil {
 		return Verdict{}, err
 	}
-	var allPaused, on bool
-	if err := tx.QueryRowContext(ctx, `SELECT paused FROM integration_settings WHERE id = 1`).Scan(&allPaused); err != nil {
-		return Verdict{}, err
-	}
-	// The log cannot point at a source that is not there.
-	sourceID := &c.SourceID
-	err = tx.QueryRowContext(ctx, `SELECT enabled AND status = ? FROM sources WHERE id = ?`, sources.StatusConnected, c.SourceID).Scan(&on)
-	if errors.Is(err, sql.ErrNoRows) {
-		sourceID = nil
-	} else if err != nil {
-		return Verdict{}, err
-	}
-
-	at := g.now()
-	e := Entry{IntegrationID: &i.ID, IntegrationName: i.Name, SourceID: sourceID, ChatRef: c.ChatRef, Action: string(c.Op), Result: resultOK}
-	var v Verdict
+	i := st.integration
+	e := Entry{IntegrationID: &i.ID, IntegrationName: i.Name, SourceID: st.sourceID, ChatRef: c.ChatRef, Action: string(c.Op), Result: resultOK}
+	v := Verdict{Reason: st.refused}
 	switch {
-	case allPaused || i.Paused:
-		v.Reason = "paused"
-	case sourceID == nil:
-		v.Reason = "chat_not_granted"
-	case !on:
-		v.Reason = "source_off"
-	default:
-		grant, err := grantFor(ctx, tx, i.ID, c.SourceID)
-		if err != nil {
-			return Verdict{}, err
-		}
-		if grant == nil || !grant.Covers(c.ChatRef) {
-			v.Reason = "chat_not_granted"
-			break
-		}
-		var starts bool
-		v.Reason, starts = permit(*grant, i.Manifest, c, at)
-		if v.Reason != "" || c.Op != OpSend {
-			break
-		}
+	case v.Reason != "":
+	case c.Op == OpSend:
 		var first bool
-		if v.Reason, first, err = limit(ctx, tx, i, c, starts, at); err != nil {
+		if v.Reason, first, err = limit(ctx, tx, i, c, st.starts, at); err != nil {
 			return Verdict{}, err
 		}
-		v.Hold = v.Reason == "" && starts && grant.AskFirst
+		v.Hold = v.Reason == "" && st.starts && st.grant.AskFirst
 		e.Result = resultReserved
 		if first {
 			e.Reason = firstSend
 		}
+	case c.Op == OpReact || c.Op == OpEditOwn:
+		if v.Reason, err = changeLimit(ctx, tx, i, at); err != nil {
+			return Verdict{}, err
+		}
+		e.Result = resultReserved
 	}
 
 	if v.Reason != "" {
@@ -220,6 +291,39 @@ func (g *Gate) listing(ctx context.Context, integrationID int64) (standing, erro
 		return standing{}, err
 	}
 	return st, tx.Commit()
+}
+
+// Uploads says whether the integration may hand Fidus a file to send: it is not paused and some account lets it
+// send. A refusal is logged; which chat the file is for is decided when it is sent.
+func (g *Gate) Uploads(ctx context.Context, integrationID int64) (Reason, error) {
+	tx, err := g.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return undecided, err
+	}
+	defer tx.Rollback()
+	st, err := standingOf(ctx, tx, integrationID)
+	if err != nil {
+		return undecided, err
+	}
+	var refused Reason
+	switch {
+	case st.paused:
+		refused = "paused"
+	case !slices.ContainsFunc(slices.Collect(maps.Values(st.grants)), func(h holding) bool {
+		return Allows(h.Grant, st.approved, SendReply) || Allows(h.Grant, st.approved, SendStart)
+	}):
+		refused = "capability"
+	default:
+		return "", nil
+	}
+	if err := recordRefused(ctx, tx, g.now(), Entry{IntegrationID: &integrationID, IntegrationName: st.name,
+		Action: string(opUpload), Reason: string(refused)}); err != nil {
+		return undecided, err
+	}
+	if err := tx.Commit(); err != nil {
+		return undecided, err
+	}
+	return refused, nil
 }
 
 // permit is what the grant and the approved manifest say about a call. starts marks a send that

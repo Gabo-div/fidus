@@ -374,9 +374,9 @@ describe('An integration', () => {
         'Not allowed to send a message: the account reached its limit per minute for all integrations together',
       ],
       [{ action: 'send', result: 'refused', reason: 'new_chats' }, 'Not allowed to send a message: it reached its limit of new chats per hour'],
-      [{ action: 'react' }, 'Allowed to react to a message'],
+      [{ action: 'react' }, 'Reacted to a message'],
       [{ action: 'react', result: 'refused', reason: 'capability' }, 'Not allowed to react to a message: it does not have that permission'],
-      [{ action: 'edit_own' }, 'Allowed to edit or delete one of its messages'],
+      [{ action: 'edit_own' }, 'Edited or deleted one of its messages'],
       [{ action: 'edit_own', result: 'refused', reason: 'paused' }, 'Not allowed to edit or delete one of its messages: it was paused'],
       [{ action: 'read_history' }, 'Allowed to read older messages'],
       [{ action: 'read_history', result: 'refused', reason: 'paused' }, 'Not allowed to read older messages: it was paused'],
@@ -387,6 +387,14 @@ describe('An integration', () => {
       [{ action: 'send', result: 'reserved', reason: 'first' }, 'A send has not finished'],
       [{ action: 'delivered' }, 'Received a message'],
       [{ action: 'list_chats', result: 'refused', reason: 'paused' }, 'Not allowed to list its chats: it was paused'],
+      [{ action: 'send', result: 'refused', reason: 'approval' }, 'Not allowed to send a message: it needed your approval first'],
+      [{ action: 'react', result: 'reserved' }, 'A reaction has not finished'],
+      [{ action: 'react', result: 'unknown' }, 'Fidus cannot tell whether a reaction was made'],
+      [{ action: 'react', result: 'failed' }, 'A reaction could not be made'],
+      [{ action: 'edit_own', result: 'reserved' }, 'An edit or deletion has not finished'],
+      [{ action: 'edit_own', result: 'unknown' }, 'Fidus cannot tell whether a message was edited or deleted'],
+      [{ action: 'edit_own', result: 'failed' }, 'A message could not be edited or deleted'],
+      [{ action: 'upload', result: 'refused', reason: 'capability' }, 'Not allowed to upload a file: it does not have that permission'],
     ]
     const entries = said.map(([entry], i) => ({ id: i + 1, at: stamp.created_at, result: 'ok', reason: '', chat_ref: '', chat_name: '', ...entry }))
     const { routes } = server()
@@ -399,6 +407,8 @@ describe('An integration', () => {
     const list = within(await ui.findByRole('list', { name: 'Activity' }))
     const rows = list.getAllByRole('listitem')
     said.forEach(([, sentence], i) => expect(within(rows[i]).getByText(sentence)).toBeInTheDocument())
+    // An upload is not yet about any account.
+    expect(within(rows[said.length - 1]).queryByText(/Removed account/)).not.toBeInTheDocument()
     expect(within(rows[16]).getByText(/^Work · Ana Gomez · /)).toBeInTheDocument()
     expect(within(rows[15]).getByText(/^Removed account · /)).toBeInTheDocument()
     // A chat nobody can name is left out, not shown as its ref.

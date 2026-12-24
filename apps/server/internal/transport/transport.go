@@ -21,6 +21,8 @@ const (
 	KindVoice    Kind = "voice"
 	KindSticker  Kind = "sticker"
 	KindDocument Kind = "document"
+	// KindSoundSticker takes two files, the picture and its sound. It is only sent.
+	KindSoundSticker Kind = "sound_sticker"
 )
 
 type File struct {
@@ -74,8 +76,64 @@ type Downloader interface {
 	Download(ctx context.Context, sourceID int64, f File, max int64) ([]byte, error)
 }
 
+// Target is a message being answered, quoted or reacted to.
+type Target struct {
+	MessageID string
+	FromOwner bool
+	Raw       []byte // Message.Raw as its transport gave it
+}
+
+// Own is a message sent earlier through Send.
+type Own struct {
+	MessageID string
+	HasFile   bool
+	SentAt    time.Time // when sending began; zero counts as too old
+}
+
+type OutFile struct {
+	Kind          Kind
+	MIME, Name    string
+	Data          []byte
+	Audio         []byte  // the sound of KindSoundSticker
+	Seconds       float64 // 0 when the program did not say
+	Width, Height uint32
+}
+
+type Outgoing struct {
+	ChatRef string
+	SendID  string // from NewSendID, stored before sending
+	Text    string // the caption when there is a file
+	File    *OutFile
+	Quote   *Target
+	Peer    []byte // Raw of a message received in the chat, or nil: helps find the chat again
+}
+
+// Sender writes from the owner's account. Only the outbox of integrations calls it, for what the gate allowed.
+type Sender interface {
+	// NewSendID chooses the id a message goes out with; fixed says it is also the id the message will have.
+	NewSendID(sourceID int64) (id string, fixed bool, err error)
+	// Send returns the message's id. After ErrRefused, ErrUnsupported, ErrNotConnected, ErrUnknownChat or
+	// ErrNotSent nothing was sent; after any other error it may have been.
+	Send(ctx context.Context, sourceID int64, m Outgoing) (messageID string, err error)
+	React(ctx context.Context, sourceID int64, chatRef string, t Target, emoji string) error // "" clears
+	// Edit and Delete answer ErrUnsupported when the platform would ignore them, e.g. because m is too old.
+	Edit(ctx context.Context, sourceID int64, chatRef string, m Own, text string) error
+	Delete(ctx context.Context, sourceID int64, chatRef string, m Own) error
+	Kinds() []Kind
+}
+
+// Resolver is told the id a message got as early as the platform says it.
+type Resolver interface {
+	Resolve(ctx context.Context, sourceID int64, sendID, messageID string) error
+}
+
 var (
 	ErrTooLarge     = errors.New("transport: the file is too large")
 	ErrGone         = errors.New("transport: the file is no longer available")
 	ErrNotConnected = errors.New("transport: the account is not connected")
+	ErrRefused      = errors.New("transport: the platform refused it")
+	ErrUnsupported  = errors.New("transport: this platform cannot do that")
+	ErrUnknownChat  = errors.New("transport: the chat is not known")
+	// ErrNotSent is a failure before anything was sent that the platform did not refuse.
+	ErrNotSent = errors.New("transport: it could not be sent")
 )

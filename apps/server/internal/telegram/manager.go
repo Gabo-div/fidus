@@ -69,6 +69,10 @@ type conn struct {
 	// api and photos are set once the chats are listed, for downloading chat pictures.
 	api    *tg.Client
 	photos map[string]tg.InputFileLocationClass
+	// peers is how each chat seen so far is written to.
+	peers map[string]tg.InputPeerClass
+	// drops counts the times the connection was lost, after each of which the library asks again.
+	drops atomic.Int64
 }
 
 func (c *conn) state() Login {
@@ -81,6 +85,12 @@ func (c *conn) set(l Login) {
 	c.mu.Lock()
 	c.login = l
 	c.mu.Unlock()
+}
+
+func (c *conn) noteState(s telegram.ConnectionState) {
+	if s == telegram.ConnectionStateDisconnected {
+		c.drops.Add(1)
+	}
 }
 
 func (c *conn) serve(files *tg.Client) {
@@ -105,8 +115,9 @@ type Manager struct {
 
 	mu    sync.Mutex
 	conns map[int64]*conn
-	// publisher is nil unless integrations are on.
+	// publisher and resolver are nil unless integrations are on.
 	publisher transport.Publisher
+	resolver  transport.Resolver
 }
 
 func NewManager(appID int, appHash, dir string, s *sources.Store, box *secretbox.Box, in *inbox.Store, now func() time.Time) *Manager {
@@ -245,12 +256,7 @@ func (m *Manager) run(ctx context.Context, id int64, c *conn, st *storage, signI
 	// A message the inbox could not take stops the run before its position is saved, so the reconnect fetches it again.
 	gaps := updates.New(updates.Config{Handler: d, Storage: state, AccessHasher: state, StopOnApplyError: true})
 	watch := newLoginWatch(gaps)
-	client := m.client(telegram.Options{
-		SessionStorage: st,
-		UpdateHandler:  watch,
-		Middlewares:    []telegram.Middleware{hook.UpdateHook(gaps.Handle)},
-		Device:         telegram.DeviceConfig{DeviceModel: "Fidus", SystemVersion: "server", AppVersion: "1.0"},
-	})
+	client := m.client(m.clientOptions(id, c, st, watch, gaps.Handle))
 	api = client.API()
 	return client.Run(ctx, func(ctx context.Context) error {
 		if signIn {
@@ -267,7 +273,7 @@ func (m *Manager) run(ctx context.Context, id int64, c *conn, st *storage, signI
 			return err
 		}
 		selfID.Store(self.ID)
-		c.serve(client.API())
+		m.signedIn(c, self.ID, client.API())
 		defer c.serve(nil)
 		c.set(Login{Step: StepConnected})
 		if err := m.sources.ClearError(ctx, id, errRevoked.Error()); err != nil {
@@ -278,6 +284,23 @@ func (m *Manager) run(ctx context.Context, id int64, c *conn, st *storage, signI
 		}
 		return gaps.Run(ctx, client.API(), self.ID, updates.AuthOptions{})
 	})
+}
+
+// clientOptions are the options of a source's run.
+func (m *Manager) clientOptions(id int64, c *conn, st telegram.SessionStorage, handler telegram.UpdateHandler, updates hook.UpdateHook) telegram.Options {
+	return telegram.Options{
+		SessionStorage:    st,
+		UpdateHandler:     handler,
+		Middlewares:       m.middlewares(id, updates),
+		OnConnectionState: c.noteState,
+		Device:            telegram.DeviceConfig{DeviceModel: "Fidus", SystemVersion: "server", AppVersion: "1.0"},
+	}
+}
+
+// signedIn makes a signed-in connection ready to send and to download files.
+func (m *Manager) signedIn(c *conn, self int64, api *tg.Client) {
+	c.learn(map[string]tg.InputPeerClass{"user:" + strconv.FormatInt(self, 10): &tg.InputPeerSelf{}})
+	c.serve(api)
 }
 
 // dispatcher hands new messages to receive, as the account whose id is in the value it returns. Updates can arrive
@@ -300,6 +323,11 @@ func (m *Manager) dispatcher(ctx context.Context, id int64, signIn bool, api **t
 	})
 	d.OnNewChannelMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewChannelMessage) error {
 		return m.receive(ctx, id, selfID.Load(), *api, e, u.Message)
+	})
+	// A send whose answer was lost is named here, ahead of its message, among the updates fetched afterwards.
+	d.OnMessageID(func(ctx context.Context, _ tg.Entities, u *tg.UpdateMessageID) error {
+		m.tell(ctx, id, u.RandomID, strconv.Itoa(u.ID))
+		return nil
 	})
 	return d, selfID
 }
@@ -418,6 +446,9 @@ func (m *Manager) receive(ctx context.Context, id, self int64, api *tg.Client, e
 	msg, ok := class.(*tg.Message)
 	if !ok {
 		return nil
+	}
+	if c := m.conn(id); c != nil {
+		c.learn(seenPeer(e, msg.PeerID))
 	}
 	out, keep := toMessage(e, msg)
 	if keep && ownChat(msg.PeerID, self) {

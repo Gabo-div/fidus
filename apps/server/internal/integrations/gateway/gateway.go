@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/integrations"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
@@ -35,6 +36,8 @@ type Deps struct {
 	Sources SourceReader
 	// Files downloads from each kind of account that is connected live.
 	Files map[sources.Kind]transport.Downloader
+	// Outbox is what sends.
+	Outbox *integrations.Outbox
 }
 
 type Server struct {
@@ -43,11 +46,14 @@ type Server struct {
 	hub       *integrations.Hub
 	sources   SourceReader
 	files     map[sources.Kind]transport.Downloader
+	outbox    *integrations.Outbox
+	wait      time.Duration // sendWait, but for tests
 	transfers transfers
 }
 
 func New(d Deps) *Server {
-	return &Server{store: d.Store, gate: d.Gate, hub: d.Hub, sources: d.Sources, files: d.Files}
+	return &Server{store: d.Store, gate: d.Gate, hub: d.Hub, sources: d.Sources, files: d.Files, outbox: d.Outbox,
+		wait: sendWait}
 }
 
 type callerKey struct{}
@@ -64,7 +70,7 @@ func WithIntegration(ctx context.Context, in integrations.Integration, again fun
 
 type route struct {
 	method string
-	// path is under Prefix; a "*" at its end stands for one id, which the handler reads as "id".
+	// path is under Prefix; a "*" in it stands for one id, which the handler reads as "id".
 	path   string
 	handle func(*Server, http.ResponseWriter, *http.Request, caller)
 }
@@ -75,15 +81,22 @@ var routes = []route{
 	{http.MethodPost, "/events/poll", (*Server).poll},
 	{http.MethodGet, "/chats", (*Server).chats},
 	{http.MethodGet, "/files/*", (*Server).file},
+	{http.MethodPost, "/files", (*Server).upload},
+	{http.MethodPost, "/messages", (*Server).send},
+	{http.MethodGet, "/messages/*", (*Server).sent},
+	{http.MethodPatch, "/messages/*", (*Server).edit},
+	{http.MethodDelete, "/messages/*", (*Server).remove},
+	{http.MethodPut, "/messages/*/reaction", (*Server).react},
 }
 
 func match(shape, path string) (id string, ok bool) {
-	head, one := strings.CutSuffix(shape, "*")
+	head, tail, one := strings.Cut(shape, "*")
 	if !one {
 		return "", path == shape
 	}
-	id, ok = strings.CutPrefix(path, head)
-	return id, ok && id != "" && !strings.Contains(id, "/")
+	rest, starts := strings.CutPrefix(path, head)
+	id, ends := strings.CutSuffix(rest, tail)
+	return id, starts && ends && id != "" && !strings.Contains(id, "/")
 }
 
 // Handler routes by hand, so that no answer is ever the redirect or plain text a mux would give.
@@ -145,6 +158,8 @@ type grant struct {
 	Capabilities []integrations.Capability `json:"capabilities"`
 	CommandsFrom integrations.CommandsFrom `json:"commands_from"`
 	AskFirst     bool                      `json:"ask_first"`
+	// FileKinds is what this account can send as a file.
+	FileKinds []transport.Kind `json:"file_kinds"`
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request, c caller) {
@@ -159,7 +174,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request, c caller) {
 func (s *Server) describe(ctx context.Context, in integrations.Integration) (me, error) {
 	out := me{
 		Name: in.Name, Paused: in.Paused, PauseReason: in.PauseReason, ChangePending: in.Pending != nil,
-		MaxFileBytes: maxFileBytes, Limits: limits(in.Limits), Grants: []grant{},
+		MaxFileBytes: MaxFileBytes, Limits: limits(in.Limits), Grants: []grant{},
 	}
 	all, err := s.store.AllPaused(ctx)
 	if err != nil {
@@ -191,6 +206,7 @@ func (s *Server) describe(ctx context.Context, in integrations.Integration) (me,
 		out.Grants = append(out.Grants, grant{
 			SourceID: public, Account: src.Name, Kind: src.Kind, AllChats: g.AllChats, Chats: len(g.Chats),
 			Capabilities: effective, CommandsFrom: g.CommandsFrom, AskFirst: g.AskFirst,
+			FileKinds: append([]transport.Kind{}, s.outbox.Kinds(src.Kind)...),
 		})
 	}
 	return out, nil
@@ -272,6 +288,7 @@ var refusals = map[integrations.Reason]string{
 	"daily":            "the limit for the day is reached",
 	"source_rate":      "the account reached its limit for a minute",
 	"new_chats":        "too many new chats in an hour",
+	"approval":         "it needs the owner's approval",
 }
 
 // refused answers what the gate would not allow.

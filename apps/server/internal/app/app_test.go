@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,8 +83,10 @@ func TestServeIntegrationsSwitch(t *testing.T) {
 }
 
 func TestServeIntegrationsReceive(t *testing.T) {
-	// published tells whether a manager was handed a publisher, a typed nil included.
-	published := func(manager any) bool { return !reflect.ValueOf(manager).Elem().FieldByName("publisher").IsNil() }
+	// handed tells whether a manager was handed something, a typed nil included.
+	handed := func(manager any, field string) bool {
+		return !reflect.ValueOf(manager).Elem().FieldByName(field).IsNil()
+	}
 	for value, on := range map[string]bool{"": false, "true": true} {
 		setEnv(t)
 		t.Setenv("ASSISTANT_INTEGRATIONS", value)
@@ -90,10 +94,12 @@ func TestServeIntegrationsReceive(t *testing.T) {
 		t.Setenv("TELEGRAM_APP_HASH", "hash")
 		var wa *whatsapp.Manager
 		var tg *telegram.Manager
-		app := fxtest.New(t, Serve(), fx.Populate(&wa, &tg))
+		var outbox *integrations.Outbox
+		app := fxtest.New(t, Serve(), fx.Populate(&wa, &tg, &outbox))
 		app.RequireStart()
-		if published(wa) != on || published(tg) != on {
-			t.Errorf("switch %q: whatsapp has a publisher %v, telegram %v", value, published(wa), published(tg))
+		if handed(wa, "publisher") != on || handed(tg, "publisher") != on || handed(tg, "resolver") != on || (outbox != nil) != on {
+			t.Errorf("switch %q: whatsapp has a publisher %v, telegram %v and a resolver %v, outbox %v",
+				value, handed(wa, "publisher"), handed(tg, "publisher"), handed(tg, "resolver"), outbox != nil)
 		}
 		app.RequireStop()
 	}
@@ -149,6 +155,147 @@ func TestServeIntegrationsReceive(t *testing.T) {
 	check(err)
 	if res.StatusCode != http.StatusOK || !strings.Contains(string(body), "lunch at one") {
 		t.Fatalf("poll: %d %s", res.StatusCode, body)
+	}
+}
+
+// platform stands for a connected account: it takes what it is told to send.
+type platform struct {
+	mu   sync.Mutex
+	sent []transport.Outgoing
+}
+
+func (p *platform) NewSendID(int64) (string, bool, error) { return "out-1", true, nil }
+
+func (p *platform) Send(_ context.Context, _ int64, m transport.Outgoing) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sent = append(p.sent, m)
+	return m.SendID, nil
+}
+
+func (p *platform) React(context.Context, int64, string, transport.Target, string) error { return nil }
+func (p *platform) Edit(context.Context, int64, string, transport.Own, string) error     { return nil }
+func (p *platform) Delete(context.Context, int64, string, transport.Own) error           { return nil }
+func (p *platform) Kinds() []transport.Kind                                              { return nil }
+
+func TestServeIntegrationsSend(t *testing.T) {
+	setEnv(t)
+	t.Setenv("ASSISTANT_INTEGRATIONS", "true")
+	t.Setenv("TELEGRAM_APP_ID", "")
+	t.Setenv("TELEGRAM_APP_HASH", "")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An earlier run of Fidus stopped in the middle of a send.
+	old, err := db.Open(filepath.Join(os.Getenv("ASSISTANT_DATA_DIR"), "assistant.db"))
+	check(err)
+	for _, query := range []string{
+		`INSERT INTO sources (id, name, kind, enabled, created_at, updated_at) VALUES (100, 'Old', 'telegram', 0, 0, 0)`,
+		`INSERT INTO integrations (id, name, manifest, created_at, updated_at) VALUES (100, 'Old', '{}', 0, 0)`,
+		`INSERT INTO integration_messages (public_id, integration_id, source_id, chat_ref, idempotency_key, state,
+			fingerprint, created_at, updated_at) VALUES ('msg_old', 100, 100, 'chat:9', 'k', 'sending', x'00', unixepoch(), unixepoch())`,
+	} {
+		_, err := old.Exec(query)
+		check(err)
+	}
+	check(old.Close())
+
+	fake := &platform{}
+	var ln net.Listener
+	var conn *sql.DB
+	var accounts *sources.Store
+	var store *integrations.Store
+	var hub *integrations.Hub
+	app := fxtest.New(t, Serve(), fx.Populate(&ln, &conn, &accounts, &store, &hub),
+		fx.Decorate(func(map[sources.Kind]transport.Sender) map[sources.Kind]transport.Sender {
+			return map[sources.Kind]transport.Sender{sources.KindTelegram: fake}
+		}))
+	app.RequireStart()
+	defer app.RequireStop()
+	var left string
+	check(conn.QueryRow(`SELECT state FROM integration_messages WHERE public_id = 'msg_old'`).Scan(&left))
+	if left != "unknown" {
+		t.Errorf("the send of the earlier run is %q once the server answers", left)
+	}
+
+	ctx := context.Background()
+	src, err := accounts.Create(ctx, sources.New{Name: "Personal", Kind: sources.KindTelegram})
+	check(err)
+	check(accounts.UpsertChats(ctx, src.ID, []sources.Chat{{Ref: "chat:1", Name: "Team", Kind: sources.ChatGroup}}))
+	_, err = conn.Exec(`INSERT INTO ai_providers (id, name, kind, base_url, model, created_at, updated_at)
+		VALUES (1, 'p', 'openai', 'https://x.example/v1', 'm', 0, 0)`)
+	check(err)
+	_, err = conn.Exec(`UPDATE sources SET provider_id = 1, enabled = 1, status = 'connected' WHERE id = ?`, src.ID)
+	check(err)
+	manifest := integrations.Manifest{Commands: []integrations.Command{{Name: "!ping", Help: "Answer"}},
+		// It reads what the owner writes, so the answer coming back would reach it were it not recognised.
+		Capabilities: []integrations.Capability{integrations.EventsCommands, integrations.EventsMine, integrations.SendReply}}
+	in, err := store.Create(ctx, "Helper", manifest)
+	check(err)
+	_, err = store.SetGrant(ctx, in.ID, integrations.GrantInput{SourceID: src.ID, AllChats: true,
+		Capabilities: manifest.Capabilities}, integrations.WithCode)
+	check(err)
+	_, key, err := store.IssueKey(ctx, in.ID, 0, integrations.WithCode)
+	check(err)
+	written := transport.Message{SourceID: src.ID, ChatRef: "chat:1", ChatName: "Team", ChatKind: sources.ChatGroup,
+		ID: "1", FromOwner: true, SentAt: time.Now(), Text: "!ping"}
+	claimed, err := hub.Publish(ctx, written)
+	check(err)
+	if !claimed {
+		t.Fatal("the command was not taken")
+	}
+
+	call := func(path, body string, out any) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, "http://"+ln.Addr().String()+"/integrations/v1"+path, strings.NewReader(body))
+		check(err)
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Idempotency-Key", "answer-1")
+		res, err := http.DefaultClient.Do(req)
+		check(err)
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			said, _ := io.ReadAll(res.Body)
+			t.Fatalf("%s: %d %s", path, res.StatusCode, said)
+		}
+		check(json.NewDecoder(res.Body).Decode(out))
+	}
+	type page struct {
+		Events []struct {
+			MessageID string `json:"message_id"`
+			Chat      struct {
+				ID string `json:"id"`
+			} `json:"chat"`
+		} `json:"events"`
+		Cursor string `json:"cursor"`
+	}
+	var got page
+	call("/events/poll", `{"wait": 5}`, &got)
+	if len(got.Events) != 1 {
+		t.Fatalf("poll: %+v", got)
+	}
+	var answer struct{ Status string }
+	call("/messages", `{"chat": "`+got.Events[0].Chat.ID+`", "reply_to": "`+got.Events[0].MessageID+`", "text": "pong"}`, &answer)
+	if answer.Status != "sent" || len(fake.sent) != 1 || fake.sent[0].Text != "pong" || fake.sent[0].ChatRef != "chat:1" {
+		t.Fatalf("answer %+v, the platform got %+v", answer, fake.sent)
+	}
+
+	// The platform hands the answer back as a message of the owner, and one the owner may well have typed.
+	back := written
+	back.ID, back.Text = fake.sent[0].SendID, "pong"
+	claimed, err = hub.Publish(ctx, back)
+	check(err)
+	// Claimed is what keeps a transport from writing it to the inbox.
+	if !claimed {
+		t.Error("the returning message goes to ingest")
+	}
+	var more page
+	call("/events/poll", `{"cursor": "`+got.Cursor+`", "wait": 0}`, &more)
+	if len(more.Events) != 0 {
+		t.Errorf("the returning message reached the program: %+v", more)
 	}
 }
 

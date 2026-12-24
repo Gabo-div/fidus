@@ -97,7 +97,7 @@ function WhatsAppLink({
       open
       onClose={onClose}
       title="Link WhatsApp"
-      description="Fidus joins as one more linked device and only reads."
+      description="Fidus joins as one more linked device. It only reads; only an integration you create can send, within what you allow."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -257,7 +257,7 @@ function TelegramSignIn({
       open
       onClose={onClose}
       title="Sign in to Telegram"
-      description="Fidus signs in as one more session and only reads."
+      description="Fidus signs in as one more session. It only reads; only an integration you create can send, within what you allow."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>

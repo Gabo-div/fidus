@@ -18,10 +18,11 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
-import { NavLink } from 'react-router'
+import { Link, NavLink } from 'react-router'
 import { useFacts, useHealth, useIntegrations, useLogout, useMe, useTasks } from '@/api/queries'
 import { Logo } from '@/components/brand/Logo'
 import { Count, Kbd } from '@/components/ui/Tag'
+import { canWrite } from '@/lib/integrations'
 import { cn } from '@/lib/utils'
 import { AlertSound } from './AlertSound'
 import { DesktopAlerts } from './DesktopAlerts'
@@ -64,6 +65,10 @@ export function Sidebar({ collapsed, onToggle, onSearch, drawer, onNavigate }: P
   const review = tasks.data?.filter(waitsForOwner).length ?? 0
   const proposed = facts.data?.filter((f) => f.status === 'proposed').length ?? 0
   const asking = integrations.data?.integrations.filter((i) => i.pending).length ?? 0
+  // Read-only until the answer says otherwise, so nothing changes under the owner when the feature is off.
+  const sends = integrations.data?.enabled === true && integrations.data.integrations.some(canWrite)
+  // Without the answer there is no telling what an integration may do.
+  const unknown = integrations.isLoadingError
 
   const space: Item[] = [
     { to: '/', label: 'Overview', icon: LayoutGrid },
@@ -136,13 +141,24 @@ export function Sidebar({ collapsed, onToggle, onSearch, drawer, onNavigate }: P
       <div className="flex-1" />
       {!collapsed && (
         <div className="mb-3 flex flex-col gap-2.5 rounded-2xl bg-[#1A1A1A] px-4 py-3.5">
-          <span className="flex items-center gap-2 text-[13px] text-muted">
-            <ShieldCheck aria-hidden className="size-3.5" />
-            Read-only
-          </span>
+          {!unknown && (
+            <span className="flex items-center gap-2 text-[13px] text-muted">
+              <ShieldCheck aria-hidden className="size-3.5" />
+              {sends ? 'Sending allowed' : 'Read-only'}
+            </span>
+          )}
           <span className="text-[13px] leading-[18px] text-ink-2">
-            Fidus reads your sources and suggests. It never sends from your accounts or deletes anything.
+            {unknown
+              ? "Fidus's agents never send from your accounts."
+              : sends
+                ? "Fidus's agents never send. Integrations you created can, within what you allowed."
+                : 'Fidus reads your sources and suggests. It never sends from your accounts or deletes anything.'}
           </span>
+          {sends && (
+            <Link to="/integrations" onClick={onNavigate} className="text-[13px] text-ink underline underline-offset-2">
+              See what they can do
+            </Link>
+          )}
         </div>
       )}
       <div className={cn('flex items-center gap-2.5 rounded-[14px] border border-[#242424] bg-[#1A1A1A] p-2', collapsed && 'flex-col')}>

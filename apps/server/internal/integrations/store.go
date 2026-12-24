@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -37,10 +38,31 @@ var ErrDeclares = errors.New("integrations: too many changes to the manifest, tr
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
+
+	// onStop is told of an integration that was paused or deleted, or 0 for all; the outbox sets it.
+	onStop func(integrationID int64)
+	// holding lists the messages a worker is sending and those the outbox has a job for; the outbox sets it.
+	holding func() (running, live []int64)
+
+	mu      sync.Mutex
+	strikes map[int64][]time.Time // recent calls to what was not granted
 }
 
 func NewStore(db *sql.DB, now func() time.Time) *Store {
-	return &Store{db: db, now: now}
+	return &Store{db: db, now: now, strikes: map[int64][]time.Time{}}
+}
+
+func (s *Store) stopped(integrationID int64) {
+	if s.onStop != nil {
+		s.onStop(integrationID)
+	}
+}
+
+// unsend drops the messages that wait to go out, so that resuming does not send them.
+func unsend(ctx context.Context, tx *sql.Tx, at time.Time, where string, args ...any) error {
+	query := `UPDATE integration_messages SET state = 'failed', reason = ?, updated_at = ? WHERE state = 'queued' AND (` + where + `)` //nolint:gosec // where is always a constant of this package
+	_, err := tx.ExecContext(ctx, query, append([]any{refusals["paused"], at.Unix()}, args...)...)
+	return err
 }
 
 const columns = `id, name, manifest, pending_manifest, paused, pause_reason,
@@ -203,7 +225,7 @@ func apply(ctx context.Context, tx *sql.Tx, at time.Time, i Integration, e edit)
 }
 
 func (s *Store) Pause(ctx context.Context, id int64, reason string) error {
-	return s.change(ctx, id, func(tx *sql.Tx, i Integration, at time.Time) (edit, error) {
+	err := s.change(ctx, id, func(tx *sql.Tx, i Integration, at time.Time) (edit, error) {
 		// The first reason is why it stopped.
 		if i.Paused {
 			return edit{}, nil
@@ -211,18 +233,35 @@ func (s *Store) Pause(ctx context.Context, id int64, reason string) error {
 		if err := drop(ctx, tx, `integration_id = ?`, id); err != nil {
 			return edit{}, err
 		}
+		if err := unsend(ctx, tx, at, `integration_id = ?`, id); err != nil {
+			return edit{}, err
+		}
 		return edit{action: "paused", reason: reason,
 			query: `UPDATE integrations SET paused = 1, pause_reason = ?, updated_at = ? WHERE id = ?`,
 			args:  []any{reason, at.Unix(), id}}, nil
 	})
+	if err == nil {
+		s.stopped(id)
+	}
+	return err
 }
 
 func (s *Store) Resume(ctx context.Context, id int64) error {
-	return s.change(ctx, id, func(_ *sql.Tx, _ Integration, at time.Time) (edit, error) {
+	err := s.change(ctx, id, func(tx *sql.Tx, _ Integration, at time.Time) (edit, error) {
+		// The breaker starts counting again.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM integration_streaks WHERE integration_id = ?`, id); err != nil {
+			return edit{}, err
+		}
 		return edit{action: "resumed",
-			query: `UPDATE integrations SET paused = 0, pause_reason = '', updated_at = ? WHERE id = ?`,
+			query: `UPDATE integrations SET paused = 0, pause_reason = '', failures = 0, updated_at = ? WHERE id = ?`,
 			args:  []any{at.Unix(), id}}, nil
 	})
+	if err == nil {
+		s.mu.Lock()
+		delete(s.strikes, id)
+		s.mu.Unlock()
+	}
+	return err
 }
 
 // PauseAll switches the stop for every integration, leaving each one's own pause as it was.
@@ -241,11 +280,20 @@ func (s *Store) PauseAll(ctx context.Context, on bool) error {
 		if err := drop(ctx, tx, `TRUE`); err != nil {
 			return err
 		}
+		if err := unsend(ctx, tx, s.now(), `TRUE`); err != nil {
+			return err
+		}
 	}
 	if _, err := record(ctx, tx, s.now(), Entry{Action: action, Result: resultOK}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if on {
+		s.stopped(0)
+	}
+	return nil
 }
 
 func (s *Store) AllPaused(ctx context.Context) (bool, error) {
@@ -354,7 +402,15 @@ func (s *Store) decide(ctx context.Context, id int64, seen Manifest, action, que
 
 // Delete removes an integration with its keys and grants. Its log stays.
 func (s *Store) Delete(ctx context.Context, id int64) error {
-	return s.change(ctx, id, func(*sql.Tx, Integration, time.Time) (edit, error) {
+	err := s.change(ctx, id, func(*sql.Tx, Integration, time.Time) (edit, error) {
 		return edit{action: "deleted", query: `DELETE FROM integrations WHERE id = ?`, args: []any{id}}, nil
 	})
+	if err == nil {
+		s.stopped(id)
+		// The next integration made may get this id, and starts with no strikes.
+		s.mu.Lock()
+		delete(s.strikes, id)
+		s.mu.Unlock()
+	}
+	return err
 }

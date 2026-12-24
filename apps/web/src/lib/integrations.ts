@@ -1,5 +1,5 @@
 import type { Source } from '@/api/client'
-import type { IntegrationGrant } from '@/api/types/api'
+import type { Integration, IntegrationGrant } from '@/api/types/api'
 import type { Command, Manifest } from '@/api/types/integrations'
 
 // The server's list; the generated type only says string.
@@ -113,6 +113,11 @@ const asked = (grant: IntegrationGrant, manifest: Manifest): IntegrationGrant =>
   ...grant,
   capabilities: grant.capabilities.filter((c) => manifest.capabilities.includes(c)),
 })
+
+const WRITES: Capability[] = ['send.reply', 'send.start', 'react', 'own.edit']
+
+// canWrite says whether this integration may change anything in an account, paused or not: resuming needs no code.
+export const canWrite = (i: Integration) => i.grants.some((g) => asked(g, i.manifest).capabilities.some((c) => WRITES.includes(c as Capability)))
 
 // grantSummary is one line for one account; a grant outlives the account only until the list is read again.
 export function grantSummary(grant: IntegrationGrant, manifest: Manifest, source?: Source): string {

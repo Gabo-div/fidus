@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="docs/cover.svg" alt="Fidus: reads your messages, suggests what to do, never sends a thing" width="100%">
+  <img src="docs/cover.svg" alt="Fidus: reads your messages, suggests what to do, and its agents never send" width="100%">
 </p>
 
 <p align="center">
   <b>A self-hosted personal assistant</b> that reads your chats, email and work tools, turns what matters into tasks and memory facts, and waits for you to review them.<br>
-  It only reads: it never sends, deletes or marks anything as read in your accounts.
+  Fidus and its agents only read: they never send, delete or mark anything as read in your accounts. Only an integration you create can send, within what you allow, and integrations are off by default.
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
   <a href="#developing-fidus">Develop</a>
 </p>
 
-Everything runs in Docker on your own machine: one Go service with its web app, a local `whisper` service for voice notes, and a runner for Claude Code. The only data that leaves it goes to the model providers you configure as agents (for example OpenRouter for personal sources and Claude for work ones).
+Everything runs in Docker on your own machine: one Go service with its web app, a local `whisper` service for voice notes, and a runner for Claude Code. The only data that leaves it goes to the model providers you configure as agents (for example OpenRouter for personal sources and Claude for work ones) and to the integrations you create, which receive the messages you granted them.
 
 ## How it works
 
@@ -75,7 +75,7 @@ Each source has its own agent, read interval, chat filter and instructions. Area
 
 ## Running it with Docker Compose
 
-1. Copy `.env.example` to `.env` and set `ASSISTANT_SECRET_KEY` (`openssl rand -base64 32`). Keep a copy somewhere safe: without it, stored secrets can't be read. For Gmail also set `ASSISTANT_PUBLIC_URL`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (redirect URI `<ASSISTANT_PUBLIC_URL>/api/oauth/google/callback`); for Telegram sources, `TELEGRAM_APP_ID` and `TELEGRAM_APP_HASH` from my.telegram.org. `ASSISTANT_INTEGRATIONS=true` turns on `/integrations/v1` for outside programs (off by default). You create each one on the Integrations page, where you choose its account, chats and permissions and get its key once; creating it or giving it more access than it had asks for a code from your authenticator app. With that key a program receives the messages you allowed it, and their files if you allowed that; it cannot send anything yet.
+1. Copy `.env.example` to `.env` and set `ASSISTANT_SECRET_KEY` (`openssl rand -base64 32`). Keep a copy somewhere safe: without it, stored secrets can't be read. For Gmail also set `ASSISTANT_PUBLIC_URL`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (redirect URI `<ASSISTANT_PUBLIC_URL>/api/oauth/google/callback`); for Telegram sources, `TELEGRAM_APP_ID` and `TELEGRAM_APP_HASH` from my.telegram.org. `ASSISTANT_INTEGRATIONS=true` turns on `/integrations/v1` for outside programs (off by default). You create each one on the Integrations page, where you choose its account, chats and permissions and get its key once; creating it or giving it more access than it had asks for a code from your authenticator app. With that key a program receives the messages you allowed it, and their files if you allowed that. Where you allowed it to write, it can reply, start conversations, send files (the kinds `/me` lists), react, and edit or delete what it sent, only in the chats you chose and within its limits. While it has to ask you before starting a conversation, which is the default, such a send is refused: approving it from the app is not built yet.
 2. For voice notes, put the whisper model in its volume once:
    ```sh
    docker volume create n8n_whisper-models

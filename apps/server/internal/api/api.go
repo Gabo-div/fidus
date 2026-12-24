@@ -252,7 +252,12 @@ func NewHandler(d Deps) http.Handler {
 }
 
 func limitBody(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+	limit := int64(maxBodyBytes)
+	// The one call that carries a file. Its door checks the key before anything reads it.
+	if c.Request.Method == http.MethodPost && c.Request.URL.Path == gateway.UploadPath {
+		limit = gateway.MaxFileBytes
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	c.Next()
 }
 

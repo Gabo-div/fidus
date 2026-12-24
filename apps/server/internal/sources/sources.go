@@ -413,6 +413,11 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 		if _, err := tx.ExecContext(ctx, `DELETE FROM integration_grants WHERE source_id = ?`, id); err != nil {
 			return Source{}, err
 		}
+		// What integrations sent from the old account is not theirs to edit on this one, where an id may be
+		// another message.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM integration_messages WHERE source_id = ?`, id); err != nil {
+			return Source{}, err
+		}
 		// The ids programs know this source and its chats by would say that the two accounts are one.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM integration_refs WHERE source_id = ?`, id); err != nil {
 			return Source{}, err

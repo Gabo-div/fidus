@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,41 @@ import (
 )
 
 var ErrConnected = errors.New("whatsapp: source is already linked")
+
+var (
+	webAddress = regexp.MustCompile(`(?i)\b(?:https?|wss?)://[^\s"']+`)
+	// longNumber finds phone numbers, LIDs and group ids.
+	longNumber = regexp.MustCompile(`[0-9]{7,}`)
+	// nodeStart is where the library begins to print an XML node, and nodeTag one of its tags with its attributes.
+	nodeStart = regexp.MustCompile(`</?[a-z]`)
+	nodeTag   = regexp.MustCompile(`<(/?[a-z][a-z0-9_:.-]*)(?:\s+[a-z0-9_:.-]+="[^"]*")*\s*(/?)>`)
+)
+
+// redacted drops from the library's words what names a person, a chat or the address of a file.
+func redacted(s string) string {
+	return longNumber.ReplaceAllString(webAddress.ReplaceAllString(withoutNodes(s), "[address]"), "[number]")
+}
+
+// withoutNodes keeps only the tags of the nodes a line prints: their attributes and content hold names and words.
+func withoutNodes(s string) string {
+	start := nodeStart.FindStringIndex(s)
+	if start == nil {
+		return s
+	}
+	nodes := s[start[0]:]
+	var out strings.Builder
+	out.WriteString(s[:start[0]])
+	end := 0
+	for _, t := range nodeTag.FindAllStringSubmatchIndex(nodes, -1) {
+		out.WriteString("<" + nodes[t[2]:t[3]] + nodes[t[4]:t[5]] + ">")
+		end = t[1]
+	}
+	// What follows the last tag is kept unless it may be the rest of a tag that could not be read.
+	if rest := nodes[end:]; !strings.ContainsAny(rest, `<>="`) {
+		out.WriteString(rest)
+	}
+	return out.String()
+}
 
 const loggedOut = "WhatsApp logged this device out; reconnect the source"
 
@@ -67,6 +103,8 @@ type Manager struct {
 	download func(context.Context, *whatsmeow.Client, whatsmeow.DownloadableMessage) ([]byte, error)
 	// publisher is nil unless integrations are on.
 	publisher transport.Publisher
+	// online gives what a connected client sends through.
+	online func(*whatsmeow.Client) (wire, bool)
 	// patience is how long handling one event may take; tests shorten it.
 	patience time.Duration
 }
@@ -94,7 +132,7 @@ func NewManager(path string, s *sources.Store, box *secretbox.Box, in *inbox.Sto
 	return &Manager{
 		db: conn, container: container, sources: s, box: box, inbox: in, log: log, base: base, stop: stop,
 		clients: map[int64]*whatsmeow.Client{}, pairing: map[int64]*pairSession{}, groups: map[types.JID]string{},
-		following: map[*whatsmeow.Client]bool{}, syncs: map[int64]*chatSync{}, patience: 10 * time.Second,
+		following: map[*whatsmeow.Client]bool{}, syncs: map[int64]*chatSync{}, patience: 10 * time.Second, online: online,
 		download: func(ctx context.Context, cli *whatsmeow.Client, file whatsmeow.DownloadableMessage) ([]byte, error) {
 			return cli.Download(ctx, file)
 		},
@@ -387,6 +425,9 @@ func (m *Manager) handler(id int64, cli *whatsmeow.Client) whatsmeow.EventHandle
 			if on && publishable {
 				pub.SourceID, pub.ChatRef, pub.ChatName = id, chat.String(), name
 				pub.SenderRef, pub.SenderName, pub.SenderPhone = sender(ctx, cli, evt)
+				if pub.SenderPhone == "" {
+					pub.SenderPhone = m.linkedPhone(pub.SenderRef)
+				}
 				claimed = m.publish(pub)
 			}
 			if !keep {
@@ -504,6 +545,23 @@ func personName(ctx context.Context, cli *whatsmeow.Client, jid types.JID, push 
 	return fallbackName(contact, push)
 }
 
+// linkedPhone is the number of the account linked here whose LID ref is, so the owner's other account is
+// recognised before WhatsApp has said which number is behind it.
+func (m *Manager) linkedPhone(ref string) string {
+	jid, err := types.ParseJID(ref)
+	if err != nil || jid.Server != types.HiddenUserServer {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cli := range m.clients {
+		if id := cli.Store.ID; id != nil && cli.Store.GetLID().User == jid.User {
+			return "+" + id.User
+		}
+	}
+	return ""
+}
+
 // own tells whether a sender is this linked account, by phone number or by LID.
 func own(cli *whatsmeow.Client) func(types.JID) bool {
 	return func(j types.JID) bool {
@@ -530,7 +588,7 @@ func (m *Manager) attach(id int64, cli *whatsmeow.Client, evt *events.Message, m
 	// A body over the media client's cap is oversize, not a failed download.
 	var tooBig *http.MaxBytesError
 	if err != nil && !errors.As(err, &tooBig) {
-		slog.Warn("whatsapp: media not downloaded", "source", id, "err", err)
+		slog.Warn("whatsapp: media not downloaded", "source", id, "err", redacted(err.Error()))
 		return msg
 	}
 	if err != nil || !fits(f.Kind, data) {
@@ -545,8 +603,8 @@ func (m *Manager) attach(id int64, cli *whatsmeow.Client, evt *events.Message, m
 
 type slogLogger struct{ l *slog.Logger }
 
-func (s slogLogger) Warnf(msg string, args ...any)  { s.l.Warn(fmt.Sprintf(msg, args...)) }
-func (s slogLogger) Errorf(msg string, args ...any) { s.l.Error(fmt.Sprintf(msg, args...)) }
+func (s slogLogger) Warnf(msg string, args ...any)  { s.l.Warn(redacted(fmt.Sprintf(msg, args...))) }
+func (s slogLogger) Errorf(msg string, args ...any) { s.l.Error(redacted(fmt.Sprintf(msg, args...))) }
 func (s slogLogger) Infof(string, ...any)           {}
 func (s slogLogger) Debugf(string, ...any)          {}
 func (s slogLogger) Sub(module string) waLog.Logger { return slogLogger{s.l.With("module", module)} }

@@ -116,6 +116,7 @@ func (m *Manager) loadChats(ctx context.Context, id int64, c *conn, api *tg.Clie
 	c.mu.Lock()
 	c.api, c.photos = api, photoLocations(d.GetUsers(), d.GetChats())
 	c.mu.Unlock()
+	c.learn(inputPeers(d.GetUsers(), d.GetChats()))
 	chats := knownChats(d.GetUsers(), d.GetChats())
 	dates := dialogDates(d.GetDialogs(), d.GetMessages())
 	for i := range chats {

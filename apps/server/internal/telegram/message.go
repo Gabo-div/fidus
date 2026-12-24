@@ -1,5 +1,5 @@
 // Package telegram signs in to Telegram accounts as a client and copies incoming messages to the inbox.
-// It never sends messages or marks anything as read.
+// It sends only what an integration was allowed to, and never marks anything as read.
 package telegram
 
 import (

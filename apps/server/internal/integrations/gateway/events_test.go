@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,8 @@ type bench struct {
 	hub      *integrations.Hub
 	server   *Server
 	files    *downloads
+	platform *platform
+	outbox   *integrations.Outbox
 	source   int64
 	// looked is signalled when the hub reads its clock, which a poll does at every look at its queue.
 	looked chan struct{}
@@ -40,7 +43,7 @@ func newBench(t *testing.T) *bench {
 	t.Helper()
 	conn, clock := testutil.DB(t), testutil.NewClock()
 	b := &bench{t: t, db: conn, clock: clock, store: integrations.NewStore(conn, clock.Now),
-		accounts: sources.NewStore(conn, clock.Now), files: &downloads{}, looked: make(chan struct{}, 2)}
+		accounts: sources.NewStore(conn, clock.Now), files: &downloads{}, platform: &platform{}, looked: make(chan struct{}, 2)}
 	box, err := secretbox.New(make([]byte, secretbox.KeySize))
 	b.check(err)
 	gate := integrations.NewGate(b.store, clock.Now)
@@ -51,7 +54,9 @@ func newBench(t *testing.T) *bench {
 		}
 		return clock.Now()
 	})
-	b.server = New(Deps{Store: b.store, Gate: gate, Hub: b.hub, Sources: b.accounts,
+	b.outbox = integrations.NewOutbox(b.store, gate, b.hub, box,
+		map[sources.Kind]transport.Sender{sources.KindWhatsApp: b.platform}, clock.Now)
+	b.server = New(Deps{Store: b.store, Gate: gate, Hub: b.hub, Sources: b.accounts, Outbox: b.outbox,
 		Files: map[sources.Kind]transport.Downloader{sources.KindWhatsApp: b.files}})
 
 	src, err := b.accounts.Create(context.Background(), sources.New{Name: "Personal", Kind: sources.KindWhatsApp})
@@ -444,9 +449,10 @@ func TestRouting(t *testing.T) {
 	id := b.integration("Helper", nil, integrations.EventsMessages)
 	for path, allowed := range map[string]string{
 		"/me": "GET", "/manifest": "PUT", "/events/poll": "POST", "/chats": "GET", "/files/file_x_0": "GET",
+		"/files": "POST", "/messages": "POST", "/messages/msg_x": "GET, PATCH, DELETE", "/messages/msg_x/reaction": "PUT",
 	} {
 		for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} {
-			if method == allowed {
+			if slices.Contains(strings.Split(allowed, ", "), method) {
 				continue
 			}
 			rec := b.call(id, method, path, "", nil)
@@ -457,7 +463,8 @@ func TestRouting(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"", "/", "/me/", "/manifest/x", "/events", "/events/poll/", "/chats/", "/chats/chat_x/messages",
-		"/files", "/files/", "/files/file_x_0/", "/files/a/b", "/nothing"} {
+		"/files/", "/files/file_x_0/", "/files/a/b", "/messages/", "/messages/a/b", "/messages/msg_x/reaction/",
+		"/messages//reaction", "/nothing"} {
 		for _, method := range []string{"GET", "POST", "PUT", "DELETE"} {
 			b.refusal(method+" "+path, b.call(id, method, path, "", nil), http.StatusNotFound)
 		}
