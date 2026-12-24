@@ -95,6 +95,7 @@ describe('IntegrationsPage', () => {
     open()
     expect(await screen.findByText('No integrations yet')).toBeInTheDocument()
     expect(screen.getByText(/A program that you run/)).toBeInTheDocument()
+    expect(screen.getByText(/docs\/integrations\.md/)).toBeInTheDocument()
   })
 
   it('says how to turn integrations on', async () => {

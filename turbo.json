@@ -17,6 +17,14 @@
     "coverage": {
       "outputs": ["coverage/**"]
     },
+    "@fidus/server#test": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/integrations.md"],
+      "outputs": []
+    },
+    "@fidus/server#coverage": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/integrations.md"],
+      "outputs": ["coverage/**"]
+    },
     "lint": {
       "outputs": []
     },

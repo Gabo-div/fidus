@@ -162,7 +162,7 @@ export default function IntegrationsPage() {
       ) : list.length === 0 ? (
         <Empty title="No integrations yet" action={add}>
           A program that you run, such as a bot, can receive and send messages on your WhatsApp and Telegram with its own key, only in the chats and with the
-          permissions you give it.
+          permissions you give it. To write one, read docs/integrations.md in Fidus&apos;s repository.
         </Empty>
       ) : (
         <>
