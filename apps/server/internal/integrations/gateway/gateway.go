@@ -38,6 +38,8 @@ type Deps struct {
 	Files map[sources.Kind]transport.Downloader
 	// Outbox is what sends.
 	Outbox *integrations.Outbox
+	// History reads chats back; without it that call answers 404.
+	History *integrations.History
 }
 
 type Server struct {
@@ -47,13 +49,16 @@ type Server struct {
 	sources   SourceReader
 	files     map[sources.Kind]transport.Downloader
 	outbox    *integrations.Outbox
+	history   *integrations.History
 	wait      time.Duration // sendWait, but for tests
-	transfers transfers
+	transfers places        // files being moved, in either direction
+	waits     places        // reads of confirmations that wait
 }
 
 func New(d Deps) *Server {
 	return &Server{store: d.Store, gate: d.Gate, hub: d.Hub, sources: d.Sources, files: d.Files, outbox: d.Outbox,
-		wait: sendWait}
+		history: d.History, wait: sendWait, transfers: places{perOne: maxTransfersEach, inAll: maxTransfers},
+		waits: places{perOne: maxConfirmationWaits}}
 }
 
 type callerKey struct{}
@@ -80,6 +85,7 @@ var routes = []route{
 	{http.MethodPut, "/manifest", (*Server).declare},
 	{http.MethodPost, "/events/poll", (*Server).poll},
 	{http.MethodGet, "/chats", (*Server).chats},
+	{http.MethodGet, historyPath, (*Server).past},
 	{http.MethodGet, "/files/*", (*Server).file},
 	{http.MethodPost, "/files", (*Server).upload},
 	{http.MethodPost, "/messages", (*Server).send},
@@ -87,6 +93,8 @@ var routes = []route{
 	{http.MethodPatch, "/messages/*", (*Server).edit},
 	{http.MethodDelete, "/messages/*", (*Server).remove},
 	{http.MethodPut, "/messages/*/reaction", (*Server).react},
+	{http.MethodPost, "/confirmations", (*Server).confirm},
+	{http.MethodGet, "/confirmations/*", (*Server).confirmed},
 }
 
 func match(shape, path string) (id string, ok bool) {
@@ -106,7 +114,7 @@ func (s *Server) Handler() http.Handler {
 		var allowed []string
 		for _, to := range routes {
 			id, ok := match(to.path, path)
-			if !under || !ok {
+			if !under || !ok || (to.path == historyPath && s.history == nil) {
 				continue
 			}
 			if r.Method != to.method {
@@ -289,13 +297,17 @@ var refusals = map[integrations.Reason]string{
 	"source_rate":      "the account reached its limit for a minute",
 	"new_chats":        "too many new chats in an hour",
 	"approval":         "it needs the owner's approval",
+	"approvals":        "too many requests wait for the owner",
 }
+
+// Explain is why a call is refused, in the words its program gets.
+func Explain(reason integrations.Reason) string { return refusals[reason] }
 
 // refused answers what the gate would not allow.
 func refused(w http.ResponseWriter, reason integrations.Reason) {
 	status := http.StatusForbidden
 	switch reason {
-	case "rate", "daily", "source_rate", "new_chats":
+	case "rate", "daily", "source_rate", "new_chats", "approvals":
 		status = http.StatusTooManyRequests
 	}
 	write(w, status, map[string]string{"error": refusals[reason], "reason": string(reason)})

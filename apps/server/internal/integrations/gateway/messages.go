@@ -53,7 +53,12 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c caller) {
 		outboxFault(w, "send", id, err)
 		return
 	}
-	write(w, http.StatusOK, showSent(sent))
+	status := http.StatusOK
+	// Accepted, and nothing is done with it until the owner answers.
+	if sent.State == integrations.StateWaiting {
+		status = http.StatusAccepted
+	}
+	write(w, status, showSent(sent))
 }
 
 func (s *Server) sent(w http.ResponseWriter, r *http.Request, c caller) {

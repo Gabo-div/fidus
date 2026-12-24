@@ -103,6 +103,8 @@ type Manager struct {
 	download func(context.Context, *whatsmeow.Client, whatsmeow.DownloadableMessage) ([]byte, error)
 	// publisher is nil unless integrations are on.
 	publisher transport.Publisher
+	// kept is what arrived while there is a publisher, the oldest first; guarded by mu.
+	kept []heard
 	// online gives what a connected client sends through.
 	online func(*whatsmeow.Client) (wire, bool)
 	// patience is how long handling one event may take; tests shorten it.
@@ -353,6 +355,7 @@ func (m *Manager) Disconnect(ctx context.Context, id int64) error {
 	m.mu.Lock()
 	cli := m.clients[id]
 	delete(m.clients, id)
+	m.forget(id)
 	if sess := m.pairing[id]; sess != nil {
 		sess.cancel()
 		sess.client.Disconnect()
@@ -404,6 +407,7 @@ func (m *Manager) handler(id int64, cli *whatsmeow.Client) whatsmeow.EventHandle
 			var publishable bool
 			if m.publisher != nil {
 				pub, publishable = describe(evt, own(cli))
+				m.amend(ctx, id, cli, evt)
 			}
 			if !keep && !publishable {
 				return true
@@ -428,6 +432,8 @@ func (m *Manager) handler(id int64, cli *whatsmeow.Client) whatsmeow.EventHandle
 				if pub.SenderPhone == "" {
 					pub.SenderPhone = m.linkedPhone(pub.SenderRef)
 				}
+				// Before publishing, so that a program woken by the event can read it back.
+				m.remember(cli, evt, pub)
 				claimed = m.publish(pub)
 			}
 			if !keep {
@@ -470,10 +476,24 @@ func (m *Manager) handler(id int64, cli *whatsmeow.Client) whatsmeow.EventHandle
 			if cli != nil {
 				go m.loadChats(id, cli)
 			}
+		case *events.DeleteForMe:
+			if m.publisher != nil && cli != nil {
+				m.unhear(ctx, id, cli, evt.ChatJID, func(old transport.Message) bool { return old.ID == evt.MessageID })
+			}
+		// A clearing may be replayed long after, so it takes only what was there then.
+		case *events.ClearChat:
+			if m.publisher != nil && cli != nil {
+				m.unhear(ctx, id, cli, evt.JID, func(old transport.Message) bool { return !old.SentAt.After(evt.Timestamp) })
+			}
+		case *events.DeleteChat:
+			if m.publisher != nil && cli != nil {
+				m.unhear(ctx, id, cli, evt.JID, func(old transport.Message) bool { return !old.SentAt.After(evt.Timestamp) })
+			}
 		case *events.LoggedOut:
 			m.mu.Lock()
 			if m.clients[id] == cli {
 				delete(m.clients, id)
+				m.forget(id)
 			}
 			m.mu.Unlock()
 			m.fail(ctx, id, loggedOut)

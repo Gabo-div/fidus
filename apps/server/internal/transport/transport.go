@@ -10,6 +10,12 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 )
 
+// Closed says whether no integration may reach a chat, whatever it was granted: Telegram's own account is where
+// the login codes arrive. A sender's ref is asked the same way, being in the form of a person's chat.
+func Closed(kind sources.Kind, chatRef string) bool {
+	return kind == sources.KindTelegram && chatRef == "user:777000"
+}
+
 // Kind is what sort of file a message carries.
 type Kind string
 
@@ -72,6 +78,11 @@ type Publisher interface {
 	Publish(ctx context.Context, m Message) (claimed bool, err error)
 }
 
+// Historian reads what the platform session still holds, the oldest first. It marks nothing as read.
+type Historian interface {
+	History(ctx context.Context, sourceID int64, chatRef string, limit int) ([]Message, error)
+}
+
 type Downloader interface {
 	Download(ctx context.Context, sourceID int64, f File, max int64) ([]byte, error)
 }
@@ -120,6 +131,8 @@ type Sender interface {
 	Edit(ctx context.Context, sourceID int64, chatRef string, m Own, text string) error
 	Delete(ctx context.Context, sourceID int64, chatRef string, m Own) error
 	Kinds() []Kind
+	// Takes says whether a file of this kind can be sent, with text or without. Send refuses one it does not take.
+	Takes(kind Kind, text bool) bool
 }
 
 // Resolver is told the id a message got as early as the platform says it.

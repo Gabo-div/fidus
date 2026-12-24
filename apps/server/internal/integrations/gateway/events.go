@@ -144,28 +144,49 @@ func (s *Server) show(ctx context.Context, e integrations.Event) (event, error) 
 	if err != nil {
 		return event{}, err
 	}
-	text := func(written string) string { return hideMentions(written, m.Mentions, identity) }
+	words, err := s.words(ctx, e.IntegrationID, m, e.By, e.ID, identity)
+	if err != nil {
+		return event{}, err
+	}
 	d := &delivered{
 		SourceID: source, MessageID: e.MessageID, SentAt: m.SentAt.UTC().Format(time.RFC3339), Forwarded: m.Forwarded,
 		Chat:    chat{ID: chatID, Name: shownName(m.ChatName, m.ChatRef, identity), Kind: m.ChatKind},
-		Trigger: trigger{By: e.By},
-		Content: content{Text: text(m.Text), Files: showFiles(e.ID, false, m.Files)},
+		Trigger: trigger{By: e.By, Sender: words.sender},
+		Content: words.content, Quoted: words.quoted,
 	}
 	if e.Command != "" {
-		args := text(e.Args)
+		args := hideMentions(e.Args, m.Mentions, identity)
 		d.Command, d.Args = e.Command, &args
 	}
-	if e.By != "owner" && (m.SenderRef != "" || m.SenderName != "") {
+	out.delivered = d
+	return out, nil
+}
+
+// words is who and what a message says, as a program may see it, in an event or read back from its chat.
+type words struct {
+	sender  *sender // of someone else's message, when the platform says who
+	content content
+	quoted  *quoted
+}
+
+// words writes m for a program. eventID is the event that delivered it to the program, "" for none.
+func (s *Server) words(ctx context.Context, integrationID int64, m transport.Message, by, eventID string,
+	identity bool) (words, error) {
+	text := func(written string) string { return hideMentions(written, m.Mentions, identity) }
+	out := words{content: content{Text: text(m.Text), Files: showFiles(eventID, false, m.Files)}}
+	if by == "other" && (m.SenderRef != "" || m.SenderName != "") {
 		who := &sender{Name: shownName(m.SenderName, m.SenderRef, identity)}
 		if m.SenderRef != "" {
-			if who.ID, err = public(integrations.RefUser, m.SenderRef); err != nil {
-				return event{}, err
+			id, err := s.hub.PublicID(ctx, integrationID, integrations.RefUser, m.SourceID, m.SenderRef)
+			if err != nil {
+				return words{}, err
 			}
+			who.ID = id
 		}
 		if identity {
 			who.Phone, who.Username = m.SenderPhone, m.SenderUsername
 		}
-		d.Trigger.Sender = who
+		out.sender = who
 	}
 	if q := m.Quoted; q != nil {
 		written := text(q.Text)
@@ -173,9 +194,8 @@ func (s *Server) show(ctx context.Context, e integrations.Event) (event, error) 
 		if !identity {
 			written = numberMention.ReplaceAllString(written, hidden)
 		}
-		d.Quoted = &quoted{By: q.By, content: content{Text: written, Files: showFiles(e.ID, true, q.Files)}}
+		out.quoted = &quoted{By: q.By, content: content{Text: written, Files: showFiles(eventID, true, q.Files)}}
 	}
-	out.delivered = d
 	return out, nil
 }
 

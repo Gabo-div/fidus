@@ -5,12 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"log/slog"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
+	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 )
 
 // Op is something an integration asks to do.
@@ -39,11 +39,14 @@ type Call struct {
 	ChatRef                 string
 	Op                      Op
 	Media                   bool      // the send carries a file
+	Approved                bool      // the owner clicked yes to this very message
 	Event                   *Received // what it answers, or nil
+	// Rewrites is, for an edit, when the message whose words change was sent.
+	Rewrites time.Time
 }
 
 // Reason is why a call is refused: "paused", "source_off", "chat_not_granted", "capability", "expired",
-// "rate", "daily", "source_rate" or "new_chats".
+// "rate", "daily", "source_rate", "new_chats" or "approvals".
 type Reason string
 
 // undecided comes with an error, so that the verdict next to it cannot be read as allowed.
@@ -61,8 +64,9 @@ func (v Verdict) Allowed() bool { return v.Reason == "" && v.EntryID != 0 }
 const (
 	// perSourceMinute protects the account from all the integrations together.
 	perSourceMinute = 30
-	// firstSend marks, in the reason of a send's log entry, one that started a chat.
-	firstSend = "first"
+	firstSend       = sources.FirstSend
+	// rewriteFor is how long a program that has to ask may still edit what it sent without asking.
+	rewriteFor = 10 * time.Minute
 )
 
 // assessment is what the state of things says about a call, before any limit.
@@ -82,11 +86,13 @@ func assess(ctx context.Context, tx *sql.Tx, c Call, at time.Time) (assessment, 
 	}
 	a := assessment{integration: i, sourceID: &c.SourceID}
 	var allPaused, on bool
+	var platform sources.Kind
 	if err := tx.QueryRowContext(ctx, `SELECT paused FROM integration_settings WHERE id = 1`).Scan(&allPaused); err != nil {
 		return assessment{}, err
 	}
 	// The log cannot point at a source that is not there.
-	err = tx.QueryRowContext(ctx, `SELECT enabled AND status = ? FROM sources WHERE id = ?`, sources.StatusConnected, c.SourceID).Scan(&on)
+	err = tx.QueryRowContext(ctx, `SELECT enabled AND status = ?, kind FROM sources WHERE id = ?`, sources.StatusConnected, c.SourceID).
+		Scan(&on, &platform)
 	if errors.Is(err, sql.ErrNoRows) {
 		a.sourceID = nil
 	} else if err != nil {
@@ -103,11 +109,15 @@ func assess(ctx context.Context, tx *sql.Tx, c Call, at time.Time) (assessment, 
 		if a.grant, err = grantFor(ctx, tx, i.ID, c.SourceID); err != nil {
 			return assessment{}, err
 		}
-		if a.grant == nil || !a.grant.Covers(c.ChatRef) {
+		if a.grant == nil || !a.grant.Covers(c.ChatRef) || transport.Closed(platform, c.ChatRef) {
 			a.refused = "chat_not_granted"
 			break
 		}
 		a.refused, a.starts = permit(*a.grant, i.Manifest, c, at)
+		// With Ask me first on, no words change that the owner approved, nor any that are not just said.
+		if a.refused == "" && !c.Rewrites.IsZero() && a.grant.AskFirst && (c.Approved || at.Sub(c.Rewrites) > rewriteFor) {
+			a.refused = approval
+		}
 	}
 	return a, nil
 }
@@ -133,7 +143,7 @@ func recheck(ctx context.Context, tx *sql.Tx, c Call, at time.Time) (Reason, err
 		}
 	}
 	// A reply that has waited too long is a new conversation, which may have to ask first.
-	if a.refused == "" && c.Op == OpSend && a.starts && a.grant.AskFirst {
+	if a.refused == "" && c.Op == OpSend && a.starts && a.grant.AskFirst && !c.Approved {
 		return approval, nil
 	}
 	return a.refused, nil
@@ -160,12 +170,7 @@ func (g *Gate) Authorize(ctx context.Context, c Call) (Verdict, error) {
 	if err != nil {
 		return Verdict{Reason: undecided}, err
 	}
-	if v.Reason == "capability" || v.Reason == "chat_not_granted" {
-		// The call is refused either way.
-		if err := g.store.strike(context.WithoutCancel(ctx), c.IntegrationID); err != nil {
-			slog.Warn("integrations: pause", "integration", c.IntegrationID, "err", err)
-		}
-	}
+	g.strike(ctx, c.IntegrationID, v.Reason)
 	return v, nil
 }
 
@@ -192,6 +197,15 @@ func (g *Gate) authorize(ctx context.Context, c Call) (Verdict, error) {
 			return Verdict{}, err
 		}
 		v.Hold = v.Reason == "" && st.starts && st.grant.AskFirst
+		if v.Hold {
+			waiting, err := waitingFor(ctx, tx, i.ID, at)
+			if err != nil {
+				return Verdict{}, err
+			}
+			if waiting >= maxAsked {
+				v.Reason, v.Hold = tooManyAsked, false
+			}
+		}
 		e.Result = resultReserved
 		if first {
 			e.Reason = firstSend
@@ -221,17 +235,33 @@ func (g *Gate) authorize(ctx context.Context, c Call) (Verdict, error) {
 	return v, nil
 }
 
+// asksFirst says whether the owner asks to see what the integration of c starts saying in its chat.
+func (g *Gate) asksFirst(ctx context.Context, c Call) (bool, error) {
+	tx, err := g.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	st, err := assess(ctx, tx, c, g.now())
+	return err == nil && st.refused == "" && st.grant.AskFirst, err
+}
+
 // recordRefused logs a refusal, once a minute at most: a program that keeps asking must not fill the log.
 func recordRefused(ctx context.Context, tx *sql.Tx, at time.Time, e Entry) error {
 	e.Result = resultRefused
+	_, err := recordOnce(ctx, tx, at, e)
+	return err
+}
+
+// recordOnce logs e unless the same was logged in the last minute, and returns the entry's id, or 0.
+func recordOnce(ctx context.Context, tx *sql.Tx, at time.Time, e Entry) (int64, error) {
 	var logged bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM integration_log
 		WHERE source_id IS ? AND action = ? AND at > ? AND integration_id = ? AND chat_ref = ? AND result = ? AND reason = ?)`,
 		e.SourceID, e.Action, at.Add(-time.Minute).Unix(), e.IntegrationID, e.ChatRef, e.Result, e.Reason).Scan(&logged); err != nil || logged {
-		return err
+		return 0, err
 	}
-	_, err := record(ctx, tx, at, e)
-	return err
+	return record(ctx, tx, at, e)
 }
 
 // Listing is what an integration may list of one account it was granted.
@@ -269,7 +299,7 @@ func (g *Gate) Chats(ctx context.Context, integrationID int64,
 		}
 		out = append(out, Listing{
 			SourceID: held.SourceID, Identity: Allows(held.Grant, st.approved, IdentityRead),
-			Chats: slices.DeleteFunc(chats, func(c sources.Chat) bool { return !held.Covers(c.Ref) }),
+			Chats: slices.DeleteFunc(chats, func(c sources.Chat) bool { return !held.Covers(c.Ref) || transport.Closed(held.kind, c.Ref) }),
 		})
 	}
 	return out, "", nil
@@ -377,12 +407,14 @@ func limit(ctx context.Context, tx *sql.Tx, i Integration, c Call, starts bool, 
 			COUNT(*) FILTER (WHERE integration_id = ?1 AND at > ?3 AND source_id = ?2 AND chat_ref = ?4),
 			COUNT(*) FILTER (WHERE integration_id = ?1),
 			COUNT(*) FILTER (WHERE source_id = ?2 AND at > ?3),
-			COUNT(*) FILTER (WHERE integration_id = ?1 AND at > ?5 AND reason = ?7),
+			COUNT(*) FILTER (WHERE integration_id = ?1 AND at > ?5 AND (reason = ?7 OR reason LIKE ?7 || ' %')),
 			EXISTS (SELECT 1 FROM integration_log
 				WHERE source_id = ?2 AND action = ?8 AND integration_id = ?1 AND chat_ref = ?4 AND result <> 'refused')
-		FROM integration_log WHERE at > ?6 AND action = ?8 AND result <> 'refused'`,
+		FROM integration_log WHERE at > ?6 AND action = ?8 AND result <> 'refused'
+			-- A held send has its own entry; these only tell what was asked and answered.
+			AND result NOT IN (?9, ?10)`,
 		i.ID, c.SourceID, at.Add(-time.Minute).Unix(), c.ChatRef, at.Add(-time.Hour).Unix(), at.Add(-24*time.Hour).Unix(),
-		firstSend, OpSend).Scan(&minute, &chat, &day, &source, &newChats, &known); err != nil {
+		firstSend, OpSend, resultAsked, resultApproved).Scan(&minute, &chat, &day, &source, &newChats, &known); err != nil {
 		return "", false, err
 	}
 	first = starts && !known

@@ -1,8 +1,9 @@
 import { Pause, Play, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { Source } from '@/api/client'
-import { useDeleteIntegration, useIntegrations, usePauseAll, usePauseIntegration, useSources } from '@/api/queries'
+import { useApprovals, useDeleteIntegration, useIntegrations, usePauseAll, usePauseIntegration, useSources } from '@/api/queries'
 import type { Integration } from '@/api/types/api'
+import { Approvals } from '@/components/integrations/Approvals'
 import { IntegrationSheet } from '@/components/integrations/IntegrationSheet'
 import { NewIntegrationDialog } from '@/components/integrations/NewIntegrationDialog'
 import { DELETE_WARNING } from '@/components/integrations/parts'
@@ -32,10 +33,10 @@ function useTogglePause() {
   }
 }
 
-type RowProps = { integration: Integration; sources?: Source[]; onOpen: () => void; onDelete: () => void }
+type RowProps = { integration: Integration; waiting: number; sources?: Source[]; onOpen: () => void; onDelete: () => void }
 
 // sources is undefined until the accounts are read, so none of them is called removed before then.
-function IntegrationRow({ integration, sources, onOpen, onDelete }: RowProps) {
+function IntegrationRow({ integration, waiting, sources, onOpen, onDelete }: RowProps) {
   const togglePause = useTogglePause()
   const { name, manifest, paused, pause_reason, pending, grants, last_seen_at } = integration
   const Toggle = paused ? Play : Pause
@@ -47,6 +48,7 @@ function IntegrationRow({ integration, sources, onOpen, onDelete }: RowProps) {
           <button type="button" onClick={onOpen} className="max-w-full truncate rounded text-left text-[15px] font-medium hover:underline">
             {name}
           </button>
+          {waiting > 0 && <Badge accent>{`${waiting} waiting for you`}</Badge>}
           {paused && <Badge>Paused</Badge>}
           {pending && <Badge accent>Asks for changes</Badge>}
           {grants.some((g) => isFullAccess(g, manifest)) && <Badge accent>Full access</Badge>}
@@ -89,6 +91,7 @@ function IntegrationRow({ integration, sources, onOpen, onDelete }: RowProps) {
 export default function IntegrationsPage() {
   const integrations = useIntegrations()
   const sources = useSources()
+  const approvals = useApprovals()
   const remove = useDeleteIntegration()
   const pauseAll = usePauseAll()
   const toast = useToast()
@@ -149,6 +152,7 @@ export default function IntegrationsPage() {
         }
       />
       {allPaused && <p className="text-[13px] text-accent-ink">All integrations are paused.</p>}
+      {data?.enabled && <Approvals watching />}
       {integrations.isPending ? (
         <Skeleton className="h-40" />
       ) : integrations.isError ? (
@@ -165,7 +169,14 @@ export default function IntegrationsPage() {
           {sources.isError && <p className="text-[13px] text-accent-ink">Could not load the accounts, so what each one may do is not shown.</p>}
           <ul aria-label="Integrations" className="rounded-2xl border border-line bg-[#1A1A1A]">
             {list.map((i) => (
-              <IntegrationRow key={i.id} integration={i} sources={sources.data} onOpen={() => setOpenId(i.id)} onDelete={() => setDeleting(i)} />
+              <IntegrationRow
+                key={i.id}
+                integration={i}
+                waiting={approvals.data?.filter((a) => a.integration_id === i.id).length ?? 0}
+                sources={sources.data}
+                onOpen={() => setOpenId(i.id)}
+                onDelete={() => setDeleting(i)}
+              />
             ))}
           </ul>
         </>

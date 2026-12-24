@@ -12,7 +12,9 @@ const MaxFileBytes = 16 << 20
 const (
 	maxWaiting = 2
 	maxHeld    = 64 << 20
-	uploadFor  = 10 * time.Minute
+	// maxHeldEach keeps one integration from using up the room of all of them.
+	maxHeldEach = 32 << 20
+	uploadFor   = 10 * time.Minute
 )
 
 // ErrUploads says there is no room for another file now.
@@ -38,6 +40,9 @@ func (o *Outbox) Upload(integrationID int64, mime, name string, data []byte) (Up
 		return Upload{}, InputError{"The file is empty"}
 	case len(data) > MaxFileBytes:
 		return Upload{}, InputError{"The file is larger than 16 MiB"}
+	// The owner reads the name of a file before saying yes to it.
+	case misleading(name):
+		return Upload{}, InputError{"The file name has control or invisible characters"}
 	}
 	id, err := newID("file_")
 	if err != nil {
@@ -52,13 +57,16 @@ func (o *Outbox) Upload(integrationID int64, mime, name string, data []byte) (Up
 			waiting++
 		}
 	}
-	// held also counts the files of messages that have not gone out yet.
-	if waiting >= maxWaiting || o.held+int64(len(data)) > maxHeld {
+	// Both counts include the files of messages that wait, for the owner or for their turn to go out. Every file
+	// comes in here, so a send that takes one adds nothing to them.
+	size := int64(len(data))
+	if waiting >= maxWaiting || o.held+size > maxHeld || o.heldBy[integrationID]+size > maxHeldEach {
 		return Upload{}, ErrUploads
 	}
 	u := upload{integrationID: integrationID, mime: mime, name: name, data: data, expires: o.now().Add(uploadFor)}
 	o.uploads[id] = u
-	o.held += int64(len(data))
+	o.held += size
+	o.heldBy[integrationID] += size
 	return Upload{ID: id, Size: int64(len(data)), ExpiresAt: u.expires}, nil
 }
 
@@ -74,8 +82,16 @@ func (o *Outbox) expire() {
 
 // forget drops a waiting file; the caller holds mu.
 func (o *Outbox) forget(id string) {
-	o.held -= int64(len(o.uploads[id].data))
+	o.give(o.uploads[id].integrationID, int64(len(o.uploads[id].data)))
 	delete(o.uploads, id)
+}
+
+// give returns the room of files that are no longer held; the caller holds mu.
+func (o *Outbox) give(integrationID, bytes int64) {
+	o.held -= bytes
+	if o.heldBy[integrationID] -= bytes; o.heldBy[integrationID] == 0 {
+		delete(o.heldBy, integrationID)
+	}
 }
 
 // dropUploads forgets the waiting files of an integration that stops, or of all with 0.
@@ -116,9 +132,9 @@ func (o *Outbox) claimFiles(integrationID int64, ids ...string) ([]upload, error
 	return out, nil
 }
 
-// release gives back the room of files that are no longer held.
-func (o *Outbox) release(bytes int64) {
+// release is give for a caller that does not hold mu.
+func (o *Outbox) release(integrationID, bytes int64) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.held -= bytes
+	o.give(integrationID, bytes)
 }

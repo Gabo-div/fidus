@@ -200,6 +200,9 @@ func (s *Store) Tidy(ctx context.Context) error {
 	if err := settleStuck(ctx, tx, at, running, live); err != nil {
 		return err
 	}
+	if err := tidyAsked(ctx, tx, at); err != nil {
+		return err
+	}
 	if err := sweep(ctx, tx, at); err != nil {
 		return err
 	}
@@ -219,6 +222,7 @@ type holding struct {
 	Grant
 	on     bool // enabled and connected
 	broken bool // enabled, with a connection that may recover
+	kind   sources.Kind
 }
 
 func standingOf(ctx context.Context, tx *sql.Tx, integrationID int64) (standing, error) {
@@ -231,7 +235,7 @@ func standingOf(ctx context.Context, tx *sql.Tx, integrationID int64) (standing,
 		return standing{}, err
 	}
 	out := standing{name: i.Name, approved: i.Manifest, paused: all || i.Paused, grants: map[int64]holding{}}
-	rows, err := tx.QueryContext(ctx, `SELECT `+grantColumns+`, s.enabled AND s.status = ?, s.enabled AND s.status = ?
+	rows, err := tx.QueryContext(ctx, `SELECT `+grantColumns+`, s.enabled AND s.status = ?, s.enabled AND s.status = ?, s.kind
 		FROM integration_grants g JOIN sources s ON s.id = g.source_id WHERE g.integration_id = ?`,
 		sources.StatusConnected, sources.StatusError, integrationID)
 	if err != nil {
@@ -240,7 +244,7 @@ func standingOf(ctx context.Context, tx *sql.Tx, integrationID int64) (standing,
 	defer rows.Close()
 	for rows.Next() {
 		var h holding
-		if h.Grant, err = scanGrant(rows, &h.on, &h.broken); err != nil {
+		if h.Grant, err = scanGrant(rows, &h.on, &h.broken, &h.kind); err != nil {
 			return standing{}, err
 		}
 		out.grants[h.ID] = h
@@ -390,7 +394,7 @@ func (h *Hub) list(ctx context.Context, tx *sql.Tx, integrationID int64, st stan
 				unreadable = append(unreadable, r)
 				continue
 			}
-			if !stillDelivers(grant.Grant, st.approved, inbound(r.event.Message), r.event.Type, r.event.Command) {
+			if !stillDelivers(grant.Grant, grant.kind, st.approved, inbound(r.event.Message), r.event.Type, r.event.Command) {
 				refused = append(refused, r.id)
 				continue
 			}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
+	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 )
 
 const maxGrantChats = 200
@@ -143,12 +144,15 @@ func checkSource(ctx context.Context, tx *sql.Tx, g Grant) error {
 		return deny("Only WhatsApp and Telegram accounts can be granted")
 	}
 	chat := func(ref string) (sources.ChatKind, error) {
-		var kind sources.ChatKind
-		err := tx.QueryRowContext(ctx, `SELECT kind FROM source_chats WHERE source_id = ? AND ref = ?`, g.SourceID, ref).Scan(&kind)
+		if transport.Closed(kind, ref) {
+			return "", deny("That chat cannot be given to an integration")
+		}
+		var of sources.ChatKind
+		err := tx.QueryRowContext(ctx, `SELECT kind FROM source_chats WHERE source_id = ? AND ref = ?`, g.SourceID, ref).Scan(&of)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", deny("The account has no chat %q", ref)
 		}
-		return kind, err
+		return of, err
 	}
 	for _, ref := range g.Chats {
 		if _, err := chat(ref); err != nil {
@@ -221,7 +225,7 @@ func (s *Store) SetGrant(ctx context.Context, integrationID int64, in GrantInput
 	if err != nil {
 		return Grant{}, err
 	}
-	err = s.change(ctx, integrationID, func(tx *sql.Tx, i Integration, _ time.Time) (edit, error) {
+	err = s.change(ctx, integrationID, func(tx *sql.Tx, i Integration, at time.Time) (edit, error) {
 		// Read here and not taken from the caller: what they last saw may be wider than what is there now.
 		old, err := grantFor(ctx, tx, i.ID, g.SourceID)
 		if err != nil {
@@ -233,12 +237,31 @@ func (s *Store) SetGrant(ctx context.Context, integrationID int64, in GrantInput
 		if code == NoCode && Widens(old, in) {
 			return edit{}, ErrNeedsCode
 		}
+		if old != nil && narrows(*old, g) {
+			if err := voidOn(ctx, tx, at, i.ID, g.SourceID); err != nil {
+				return edit{}, err
+			}
+		}
 		return granted(g), nil
 	})
 	if err != nil {
 		return Grant{}, err
 	}
+	s.narrowed()
 	return g, nil
+}
+
+// narrows reports whether next lacks anything old had: the reverse of Widens.
+func narrows(old, next Grant) bool {
+	return Widens(&next, GrantInput{SourceID: old.SourceID, AllChats: old.AllChats, Chats: old.Chats,
+		Capabilities: old.Capabilities, CommandsFrom: old.CommandsFrom, People: old.People, AskFirst: &old.AskFirst})
+}
+
+// voidOn ends what a narrowed or removed grant takes with it: the sends held for that account, and every
+// confirmation, which no account is named in.
+func voidOn(ctx context.Context, tx *sql.Tx, at time.Time, integrationID, sourceID int64) error {
+	return void(ctx, tx, at, "capability", `integration_id = ? AND (kind = 'confirmation'
+		OR message_row IN (SELECT id FROM integration_messages WHERE source_id = ?))`, integrationID, sourceID)
 }
 
 func granted(g Grant) edit { return edit{action: "granted", sourceID: &g.SourceID} }
@@ -298,7 +321,7 @@ func putGrant(ctx context.Context, tx *sql.Tx, i Integration, g Grant) (Grant, e
 
 // RemoveGrant takes away everything the integration had on the source.
 func (s *Store) RemoveGrant(ctx context.Context, integrationID, sourceID int64) error {
-	return s.change(ctx, integrationID, func(tx *sql.Tx, _ Integration, _ time.Time) (edit, error) {
+	err := s.change(ctx, integrationID, func(tx *sql.Tx, _ Integration, at time.Time) (edit, error) {
 		var found bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM integration_grants WHERE integration_id = ? AND source_id = ?)`,
 			integrationID, sourceID).Scan(&found); err != nil {
@@ -307,10 +330,17 @@ func (s *Store) RemoveGrant(ctx context.Context, integrationID, sourceID int64) 
 		if !found {
 			return edit{}, ErrNotFound
 		}
+		if err := voidOn(ctx, tx, at, integrationID, sourceID); err != nil {
+			return edit{}, err
+		}
 		return edit{action: "grant_removed", sourceID: &sourceID,
 			query: `DELETE FROM integration_grants WHERE integration_id = ? AND source_id = ?`,
 			args:  []any{integrationID, sourceID}}, nil
 	})
+	if err == nil {
+		s.narrowed()
+	}
+	return err
 }
 
 // grantColumns reads a grant of integration_grants g whole, for scanGrant.

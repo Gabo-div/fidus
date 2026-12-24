@@ -24,6 +24,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
 	"github.com/Gabo-div/n8n-assistant/server/internal/telegram"
+	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 	"github.com/Gabo-div/n8n-assistant/server/internal/whatsapp"
 )
 
@@ -228,6 +229,11 @@ func (h *handlers) sourceChats(c *gin.Context) {
 		return
 	}
 	out := ChatList{Chats: chats}
+	for _, chat := range chats {
+		if transport.Closed(src.Kind, chat.Ref) {
+			out.Closed = append(out.Closed, chat.Ref)
+		}
+	}
 	if s := h.d.ChatSync[src.Kind]; s != nil {
 		out.Syncing, out.Progress = s.ChatSync(id)
 	}

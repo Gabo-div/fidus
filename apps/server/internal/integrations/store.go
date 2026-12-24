@@ -41,6 +41,8 @@ type Store struct {
 
 	// onStop is told of an integration that was paused or deleted, or 0 for all; the outbox sets it.
 	onStop func(integrationID int64)
+	// onNarrow is told that an integration may now do less; the outbox sets it.
+	onNarrow func()
 	// holding lists the messages a worker is sending and those the outbox has a job for; the outbox sets it.
 	holding func() (running, live []int64)
 
@@ -58,8 +60,18 @@ func (s *Store) stopped(integrationID int64) {
 	}
 }
 
-// unsend drops the messages that wait to go out, so that resuming does not send them.
+func (s *Store) narrowed() {
+	if s.onNarrow != nil {
+		s.onNarrow()
+	}
+}
+
+// unsend drops the messages that wait to go out, so that resuming does not send them, and what waits for the
+// owner. where names no column but integration_id.
 func unsend(ctx context.Context, tx *sql.Tx, at time.Time, where string, args ...any) error {
+	if err := void(ctx, tx, at, "paused", where, args...); err != nil {
+		return err
+	}
 	query := `UPDATE integration_messages SET state = 'failed', reason = ?, updated_at = ? WHERE state = 'queued' AND (` + where + `)` //nolint:gosec // where is always a constant of this package
 	_, err := tx.ExecContext(ctx, query, append([]any{refusals["paused"], at.Unix()}, args...)...)
 	return err
@@ -224,22 +236,27 @@ func apply(ctx context.Context, tx *sql.Tx, at time.Time, i Integration, e edit)
 	return err
 }
 
-func (s *Store) Pause(ctx context.Context, id int64, reason string) error {
-	err := s.change(ctx, id, func(tx *sql.Tx, i Integration, at time.Time) (edit, error) {
+// pausing is the plan that stops one integration, with all that waits of it.
+func pausing(ctx context.Context, reason string) func(*sql.Tx, Integration, time.Time) (edit, error) {
+	return func(tx *sql.Tx, i Integration, at time.Time) (edit, error) {
 		// The first reason is why it stopped.
 		if i.Paused {
 			return edit{}, nil
 		}
-		if err := drop(ctx, tx, `integration_id = ?`, id); err != nil {
+		if err := drop(ctx, tx, `integration_id = ?`, i.ID); err != nil {
 			return edit{}, err
 		}
-		if err := unsend(ctx, tx, at, `integration_id = ?`, id); err != nil {
+		if err := unsend(ctx, tx, at, `integration_id = ?`, i.ID); err != nil {
 			return edit{}, err
 		}
 		return edit{action: "paused", reason: reason,
 			query: `UPDATE integrations SET paused = 1, pause_reason = ?, updated_at = ? WHERE id = ?`,
-			args:  []any{reason, at.Unix(), id}}, nil
-	})
+			args:  []any{reason, at.Unix(), i.ID}}, nil
+	}
+}
+
+func (s *Store) Pause(ctx context.Context, id int64, reason string) error {
+	err := s.change(ctx, id, pausing(ctx, reason))
 	if err == nil {
 		s.stopped(id)
 	}
@@ -253,7 +270,7 @@ func (s *Store) Resume(ctx context.Context, id int64) error {
 			return edit{}, err
 		}
 		return edit{action: "resumed",
-			query: `UPDATE integrations SET paused = 0, pause_reason = '', failures = 0, updated_at = ? WHERE id = ?`,
+			query: `UPDATE integrations SET paused = 0, pause_reason = '', failures = 0, rejections = 0, updated_at = ? WHERE id = ?`,
 			args:  []any{at.Unix(), id}}, nil
 	})
 	if err == nil {
@@ -364,7 +381,7 @@ func (s *Store) Declare(ctx context.Context, id int64, m Manifest) error {
 }
 
 func (s *Store) ApprovePending(ctx context.Context, id int64, seen Manifest, code Code) error {
-	return s.decide(ctx, id, seen, "change_approved",
+	err := s.decide(ctx, id, seen, "change_approved",
 		`UPDATE integrations SET manifest = pending_manifest, pending_manifest = NULL, rejected_manifest = NULL, updated_at = ? WHERE id = ?`,
 		func(tx *sql.Tx, i Integration) error {
 			// New commands may land in chats where another integration already answers them.
@@ -374,8 +391,16 @@ func (s *Store) ApprovePending(ctx context.Context, id int64, seen Manifest, cod
 			if code == NoCode && i.Pending.adds(i.Manifest) {
 				return ErrNeedsCode
 			}
+			// What it no longer asks for, it no longer may.
+			if i.Manifest.adds(*i.Pending) {
+				return void(ctx, tx, s.now(), "capability", `integration_id = ?`, id)
+			}
 			return nil
 		})
+	if err == nil {
+		s.narrowed()
+	}
+	return err
 }
 
 func (s *Store) RejectPending(ctx context.Context, id int64, seen Manifest) error {
@@ -402,7 +427,11 @@ func (s *Store) decide(ctx context.Context, id int64, seen Manifest, action, que
 
 // Delete removes an integration with its keys and grants. Its log stays.
 func (s *Store) Delete(ctx context.Context, id int64) error {
-	err := s.change(ctx, id, func(*sql.Tx, Integration, time.Time) (edit, error) {
+	err := s.change(ctx, id, func(tx *sql.Tx, _ Integration, at time.Time) (edit, error) {
+		// Its messages stay, so what waits is ended before the requests go with it.
+		if err := void(ctx, tx, at, "capability", `integration_id = ?`, id); err != nil {
+			return edit{}, err
+		}
 		return edit{action: "deleted", query: `DELETE FROM integrations WHERE id = ?`, args: []any{id}}, nil
 	})
 	if err == nil {

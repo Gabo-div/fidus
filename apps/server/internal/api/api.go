@@ -109,6 +109,8 @@ type Deps struct {
 	IntegrationCalls    *auth.Limiter
 	// CodeLimiter throttles the authenticator codes tried to widen an integration's access.
 	CodeLimiter *auth.CodeLimiter
+	// Outbox holds what waits for the owner's click; nil when integrations are off.
+	Outbox *integrations.Outbox
 }
 
 func NewHandler(d Deps) http.Handler {
@@ -209,7 +211,11 @@ func NewHandler(d Deps) http.Handler {
 	private.DELETE("/access/tokens/:id", h.revokeAccessToken)
 
 	private.GET("/integrations", h.listIntegrations)
+	private.GET("/integrations/approvals", h.listApprovals)
 	managed := private.Group("", h.integrationsOn)
+	managed.GET("/integrations/approvals/:id/file", h.approvalFile)
+	managed.POST("/integrations/approvals/:id/approve", decideApproval(d.Outbox.Approve))
+	managed.POST("/integrations/approvals/:id/reject", decideApproval(d.Outbox.Reject))
 	managed.POST("/integrations", h.createIntegration)
 	managed.DELETE("/integrations/:id", h.deleteIntegration)
 	managed.POST("/integrations/:id/pause", h.onIntegration(h.pauseIntegration))

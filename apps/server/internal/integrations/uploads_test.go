@@ -100,6 +100,49 @@ func TestUploads(t *testing.T) {
 		eventually(t, func() bool { _, err := d.out.Upload(ids[4], "image/png", "a", big); return err == nil })
 	})
 
+	t.Run("one integration's share", func(t *testing.T) {
+		t.Parallel()
+		d := newDesk(t)
+		a, b := d.asker(t, "A", nil), d.asker(t, "B", nil)
+		big := make([]byte, 16<<20)
+		ask := func(key string) {
+			t.Helper()
+			in := SendInput{Key: key, Chat: d.chat(t, a, "1"), File: upload(t, d, a, big).ID, Kind: transport.KindImage}
+			if got := d.post(t, a, in, settles); got.State != StateWaiting {
+				t.Fatalf("sent = %+v", got)
+			}
+		}
+		// What waits for the owner counts with what is uploaded, and with what waits for its turn to go out.
+		ask("one")
+		upload(t, d, a, big)
+		full(t, d, a, []byte("x"))
+		upload(t, d, b, big)
+		release := d.platform.hold()
+		defer release()
+		if err := d.out.Approve(ctx, d.approvals(t)[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		<-d.platform.entered
+		full(t, d, a, []byte("x"))
+		release()
+		eventually(t, func() bool { _, err := d.out.Upload(a, "image/png", "a", []byte("x")); return err == nil })
+	})
+
+	t.Run("a name that hides something", func(t *testing.T) {
+		t.Parallel()
+		d := newDesk(t)
+		id := d.program(t, "A", nil, SendStart, SendMedia)
+		for _, name := range []string{"a\nb.pdf", "gpj\u202eexe.pdf", "a\u200b.pdf", "a\u2028.pdf", "a\u3164.pdf", "a\u2800.pdf"} {
+			var bad InputError
+			if _, err := d.out.Upload(id, "application/pdf", name, []byte("a")); !errors.As(err, &bad) || bad.Msg == "" {
+				t.Errorf("%q: %v", name, err)
+			}
+		}
+		if _, err := d.out.Upload(id, "application/pdf", "informe año (2).pdf", []byte("a")); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("pausing and deleting drop them", func(t *testing.T) {
 		t.Parallel()
 		for name, stop := range map[string]func(desk, int64) error{

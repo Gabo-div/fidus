@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -48,6 +49,9 @@ var ErrBadArchive = errors.New("sources: keep messages between 0 and 365 days")
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
+
+	mu       sync.Mutex
+	watchers map[*func()]struct{}
 }
 
 func NewStore(db *sql.DB, now func() time.Time) *Store {
@@ -194,12 +198,15 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Source, error) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM inbox WHERE source_id = ?`, id); err != nil {
 			return Source{}, err
 		}
-		if err := dropEvents(ctx, tx, id); err != nil {
+		if err := s.dropStopped(ctx, tx, id); err != nil {
 			return Source{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Source{}, err
+	}
+	if !current.Enabled {
+		s.stopped()
 	}
 	return s.Get(ctx, id)
 }
@@ -236,6 +243,9 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 	if err := s.logGrantsRemoved(ctx, tx, id, "the source was deleted"); err != nil {
 		return err
 	}
+	if err := s.dropRemoved(ctx, tx, id); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -243,8 +253,15 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.stopped()
+	return nil
 }
+
+// AccountSwitched is the reason logged for what an integration loses when another account takes a source.
+const AccountSwitched = "another account was connected"
 
 // logGrantsRemoved notes what each integration is about to lose with the source, on the caller's transaction.
 func (s *Store) logGrantsRemoved(ctx context.Context, tx *sql.Tx, id int64, reason string) error {
@@ -397,7 +414,8 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 	// Chats and the owner's choices belong to the account that listed them; another account starts clean,
 	// and what integrations were granted on the old one goes with it.
 	// An empty block list would read every chat, so it reads none until the owner picks them again.
-	if known != "" && !same {
+	switched := known != "" && !same
+	if switched {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM source_chats WHERE source_id = ?`, id); err != nil {
 			return Source{}, err
 		}
@@ -407,7 +425,10 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 		if _, err := tx.ExecContext(ctx, `UPDATE sources SET cursor = '' WHERE id = ?`, id); err != nil {
 			return Source{}, err
 		}
-		if err := s.logGrantsRemoved(ctx, tx, id, "another account was connected"); err != nil {
+		if err := s.logGrantsRemoved(ctx, tx, id, AccountSwitched); err != nil {
+			return Source{}, err
+		}
+		if err := s.dropRemoved(ctx, tx, id); err != nil {
 			return Source{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM integration_grants WHERE source_id = ?`, id); err != nil {
@@ -432,6 +453,9 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 	if err := tx.Commit(); err != nil {
 		return Source{}, err
 	}
+	if switched {
+		s.stopped()
+	}
 	return s.Get(ctx, id)
 }
 
@@ -452,12 +476,13 @@ func (s *Store) Disconnect(ctx context.Context, id int64) (Source, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Source{}, ErrNotFound
 	}
-	if err := dropEvents(ctx, tx, id); err != nil {
+	if err := s.dropStopped(ctx, tx, id); err != nil {
 		return Source{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Source{}, err
 	}
+	s.stopped()
 	return s.Get(ctx, id)
 }
 

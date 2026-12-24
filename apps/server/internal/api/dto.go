@@ -198,6 +198,8 @@ type ChatList struct {
 	// Syncing is true while a newly linked account is still sending its chats; Progress is 0 to 100.
 	Syncing  bool `json:"syncing"`
 	Progress int  `json:"progress"`
+	// Closed lists the refs no integration may be given, whatever it is granted.
+	Closed []string `json:"closed,omitempty"`
 }
 
 type SetFilterRequest struct {
@@ -479,4 +481,42 @@ type IntegrationLogEntry struct {
 	SourceID *int64    `json:"source_id" tstype:"number | null"`
 	ChatRef  string    `json:"chat_ref"`
 	ChatName string    `json:"chat_name"`
+}
+
+// ApprovalList is what waits for the owner's click, the oldest first.
+type ApprovalList struct {
+	Approvals []Approval `json:"approvals"`
+}
+
+// Approval is one message or action a program asks the owner to allow. Its text is the program's own.
+type Approval struct {
+	ID              int64                     `json:"id"`
+	Kind            integrations.ApprovalKind `json:"kind" tstype:"'send' | 'confirmation'"`
+	IntegrationID   int64                     `json:"integration_id"`
+	IntegrationName string                    `json:"integration_name"`
+	SourceName      string                    `json:"source_name"`
+	ChatName        string                    `json:"chat_name"`
+	ChatKind        string                    `json:"chat_kind" tstype:"'' | 'person' | 'group' | 'channel'"`
+	Text            string                    `json:"text"`
+	Quoted          *ApprovalQuote            `json:"quoted" tstype:"ApprovalQuote | null,required"`
+	File            *ApprovalFile             `json:"file" tstype:"ApprovalFile | null,required"`
+	AskedAt         time.Time                 `json:"asked_at"`
+	ExpiresAt       time.Time                 `json:"expires_at"`
+}
+
+// ApprovalFile describes the file of a message that waits.
+type ApprovalFile struct {
+	Kind string `json:"kind"`
+	MIME string `json:"mime"` // what the program said it is
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	// Preview says the file route shows it in place, as a picture, rather than saving it.
+	Preview bool `json:"preview"`
+}
+
+// ApprovalQuote is the message a waiting one answers.
+type ApprovalQuote struct {
+	By    string   `json:"by" tstype:"'owner' | 'other' | 'unknown'"`
+	Text  string   `json:"text"`
+	Files []string `json:"files"`
 }

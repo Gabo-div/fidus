@@ -11,16 +11,19 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/pquerna/otp/totp"
 	"go.uber.org/fx"
 	"go.uber.org/fx/fxtest"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
 	"github.com/Gabo-div/n8n-assistant/server/internal/db"
+	"github.com/Gabo-div/n8n-assistant/server/internal/health"
 	"github.com/Gabo-div/n8n-assistant/server/internal/integrations"
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
@@ -95,11 +98,18 @@ func TestServeIntegrationsReceive(t *testing.T) {
 		var wa *whatsapp.Manager
 		var tg *telegram.Manager
 		var outbox *integrations.Outbox
-		app := fxtest.New(t, Serve(), fx.Populate(&wa, &tg, &outbox))
+		var history *integrations.History
+		var readers map[sources.Kind]transport.Historian
+		var checker *health.Checker
+		app := fxtest.New(t, Serve(), fx.Populate(&wa, &tg, &outbox, &history, &readers, &checker))
 		app.RequireStart()
 		if handed(wa, "publisher") != on || handed(tg, "publisher") != on || handed(tg, "resolver") != on || (outbox != nil) != on {
 			t.Errorf("switch %q: whatsapp has a publisher %v, telegram %v and a resolver %v, outbox %v",
 				value, handed(wa, "publisher"), handed(tg, "publisher"), handed(tg, "resolver"), outbox != nil)
+		}
+		if (history != nil) != on || len(readers) != 2 || (checker.Integrations != nil) != on || checker.WrongCodes == nil {
+			t.Errorf("switch %q: history %v of %d transports, health told of integrations %v and of wrong codes %v",
+				value, history != nil, len(readers), checker.Integrations != nil, checker.WrongCodes != nil)
 		}
 		app.RequireStop()
 	}
@@ -177,6 +187,7 @@ func (p *platform) React(context.Context, int64, string, transport.Target, strin
 func (p *platform) Edit(context.Context, int64, string, transport.Own, string) error     { return nil }
 func (p *platform) Delete(context.Context, int64, string, transport.Own) error           { return nil }
 func (p *platform) Kinds() []transport.Kind                                              { return nil }
+func (p *platform) Takes(transport.Kind, bool) bool                                      { return true }
 
 func TestServeIntegrationsSend(t *testing.T) {
 	setEnv(t)
@@ -296,6 +307,121 @@ func TestServeIntegrationsSend(t *testing.T) {
 	call("/events/poll", `{"cursor": "`+got.Cursor+`", "wait": 0}`, &more)
 	if len(more.Events) != 0 {
 		t.Errorf("the returning message reached the program: %+v", more)
+	}
+}
+
+// A conversation a program starts waits for the owner's click, and goes out once.
+func TestServeIntegrationsAskFirst(t *testing.T) {
+	setEnv(t)
+	t.Setenv("ASSISTANT_INTEGRATIONS", "true")
+	t.Setenv("TELEGRAM_APP_ID", "")
+	t.Setenv("TELEGRAM_APP_HASH", "")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := &platform{}
+	var ln net.Listener
+	var conn *sql.DB
+	var accounts *sources.Store
+	var store *integrations.Store
+	var hub *integrations.Hub
+	var owner *auth.Service
+	app := fxtest.New(t, Serve(), fx.Populate(&ln, &conn, &accounts, &store, &hub, &owner),
+		fx.Decorate(func(map[sources.Kind]transport.Sender) map[sources.Kind]transport.Sender {
+			return map[sources.Kind]transport.Sender{sources.KindTelegram: fake}
+		}))
+	app.RequireStart()
+	defer app.RequireStop()
+
+	ctx := context.Background()
+	// First, since a new owner ends every key there is.
+	enrolled, err := owner.SetOwner(ctx, "owner", "correct horse battery")
+	check(err)
+	src, err := accounts.Create(ctx, sources.New{Name: "Personal", Kind: sources.KindTelegram})
+	check(err)
+	check(accounts.UpsertChats(ctx, src.ID, []sources.Chat{{Ref: "chat:1", Name: "Team", Kind: sources.ChatGroup}}))
+	_, err = conn.Exec(`INSERT INTO ai_providers (id, name, kind, base_url, model, created_at, updated_at)
+		VALUES (1, 'p', 'openai', 'https://x.example/v1', 'm', 0, 0)`)
+	check(err)
+	_, err = conn.Exec(`UPDATE sources SET provider_id = 1, enabled = 1, status = 'connected'`)
+	check(err)
+	manifest := integrations.Manifest{Capabilities: []integrations.Capability{
+		integrations.EventsMessages, integrations.SendStart, integrations.HistoryRead}}
+	in, err := store.Create(ctx, "Helper", manifest)
+	check(err)
+	_, err = store.SetGrant(ctx, in.ID, integrations.GrantInput{SourceID: src.ID, AllChats: true,
+		Capabilities: manifest.Capabilities}, integrations.WithCode)
+	check(err)
+	_, key, err := store.IssueKey(ctx, in.ID, 0, integrations.WithCode)
+	check(err)
+	chat, err := hub.PublicID(ctx, in.ID, integrations.RefChat, src.ID, "chat:1")
+	check(err)
+
+	var session *http.Cookie
+	call := func(method, path, body string, status int) []byte {
+		t.Helper()
+		req, err := http.NewRequest(method, "http://"+ln.Addr().String()+path, strings.NewReader(body))
+		check(err)
+		if strings.HasPrefix(path, "/api/") {
+			req.Header.Set("Content-Type", "application/json")
+			if session != nil {
+				req.AddCookie(session)
+			}
+		} else {
+			req.Header.Set("Authorization", "Bearer "+key)
+			req.Header.Set("Idempotency-Key", "first")
+		}
+		res, err := http.DefaultClient.Do(req)
+		check(err)
+		defer res.Body.Close()
+		said, err := io.ReadAll(res.Body)
+		check(err)
+		if res.StatusCode != status {
+			t.Fatalf("%s %s: %d %s", method, path, res.StatusCode, said)
+		}
+		if cookies := res.Cookies(); len(cookies) == 1 {
+			session = cookies[0]
+		}
+		return said
+	}
+	sent := func() int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return len(fake.sent)
+	}
+
+	// The history is wired, and a transport that is not set up is only not connected.
+	call("GET", "/integrations/v1/chats/"+chat+"/messages", "", http.StatusServiceUnavailable)
+
+	var held struct{ ID, Status string }
+	check(json.Unmarshal(call("POST", "/integrations/v1/messages", `{"chat": "`+chat+`", "text": "hello"}`, http.StatusAccepted), &held))
+	if held.Status != "waiting_approval" || sent() != 0 {
+		t.Fatalf("%+v, the platform got %d", held, sent())
+	}
+
+	code, err := totp.GenerateCode(enrolled.Secret, time.Now())
+	check(err)
+	call("POST", "/api/auth/login",
+		`{"username": "owner", "password": "correct horse battery", "code": "`+code+`"}`, http.StatusNoContent)
+	var list struct{ Approvals []struct{ ID int64 } }
+	check(json.Unmarshal(call("GET", "/api/integrations/approvals", "", http.StatusOK), &list))
+	if len(list.Approvals) != 1 || sent() != 0 {
+		t.Fatalf("waiting %+v, the platform got %d", list, sent())
+	}
+	approve := "/api/integrations/approvals/" + strconv.FormatInt(list.Approvals[0].ID, 10) + "/approve"
+	call("POST", approve, "", http.StatusNoContent)
+	for end := time.Now().Add(10 * time.Second); held.Status != "sent"; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("still %q", held.Status)
+		}
+		check(json.Unmarshal(call("GET", "/integrations/v1/messages/"+held.ID, "", http.StatusOK), &held))
+	}
+	call("POST", approve, "", http.StatusConflict)
+	if sent() != 1 || fake.sent[0].Text != "hello" || fake.sent[0].ChatRef != "chat:1" {
+		t.Fatalf("the platform got %+v", fake.sent)
 	}
 }
 

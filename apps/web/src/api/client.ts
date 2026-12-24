@@ -186,6 +186,8 @@ export const api = {
   revokeIntegrationKeys: (id: number) => request<T.Integration>('DELETE', `/api/integrations/${id}/keys`),
   decideIntegrationChange: (id: number, approve: boolean, body: T.DecideChangeRequest) =>
     request<T.Integration>('POST', `/api/integrations/${id}/change/${approve ? 'approve' : 'reject'}`, body),
+  listApprovals: (signal?: AbortSignal) => request<T.ApprovalList>('GET', '/api/integrations/approvals', undefined, signal),
+  decideApproval: (id: number, approve: boolean) => request('POST', `/api/integrations/approvals/${id}/${approve ? 'approve' : 'reject'}`),
   integrationLog: (id: number, signal?: AbortSignal) => request<T.IntegrationLog>('GET', `/api/integrations/${id}/log`, undefined, signal),
 
   healthChecks: (signal?: AbortSignal) => request<HealthReport>('GET', '/api/health/checks', undefined, signal),

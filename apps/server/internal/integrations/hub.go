@@ -135,7 +135,7 @@ func (h *Hub) enqueue(ctx context.Context, tx *sql.Tx, at time.Time, d Delivery,
 		return false, err
 	}
 	held, ok := st.grants[d.GrantID]
-	if st.paused || !ok || !held.on || !stillDelivers(held.Grant, st.approved, inbound(m), d.Type, d.Command) {
+	if st.paused || !ok || !held.on || !stillDelivers(held.Grant, held.kind, st.approved, inbound(m), d.Type, d.Command) {
 		return false, nil
 	}
 

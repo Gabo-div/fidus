@@ -41,7 +41,7 @@ func newReceiving(t *testing.T, files transport.Downloader) receiving {
 			return now()
 		})
 		accounts = d.Sources
-		outbox := integrations.NewOutbox(d.Integrations, gate, r.hub, d.Box, nil, now)
+		outbox := integrations.NewOutbox(d.Integrations, gate, r.hub, d.Box, nil, d.Sources, now)
 		d.IntegrationsAPI = gateway.New(gateway.Deps{Store: d.Integrations, Gate: gate, Hub: r.hub, Sources: d.Sources, Outbox: outbox,
 			Files: map[sources.Kind]transport.Downloader{sources.KindWhatsApp: files}}).Handler()
 	})

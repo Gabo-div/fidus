@@ -37,7 +37,8 @@ func enroll(ctx context.Context, p prompter, out io.Writer, store ownerStore, no
 	}
 	if exists {
 		fmt.Fprintf(out, "Warning: Fidus already has an owner account, %q.\n", existing)
-		fmt.Fprintln(out, "Going on replaces it: the old password and authenticator stop working and every session is signed out.")
+		fmt.Fprintln(out, "Going on replaces it: the old password and authenticator stop working, every session is signed out,")
+		fmt.Fprintln(out, "and integration keys, MCP tokens and the links to your outputs have to be made again.")
 		answer, err := p.Ask("Type yes to replace it: ")
 		if err != nil {
 			return err

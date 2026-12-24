@@ -73,6 +73,8 @@ func (p *platform) Delete(_ context.Context, _ int64, _ string, m transport.Own)
 	return p.act("delete " + m.MessageID)
 }
 
+func (p *platform) Takes(transport.Kind, bool) bool { return true }
+
 func (p *platform) Kinds() []transport.Kind {
 	return []transport.Kind{transport.KindImage, transport.KindDocument}
 }
@@ -316,8 +318,16 @@ func TestMessages(t *testing.T) {
 	// Without AskFirst named, a new conversation has to ask the owner.
 	b.grant(id, nil, caps...)
 	b.clock.Advance(11 * time.Minute)
-	fails("asks first", send("k9", `{"chat": "`+chatID+`", "text": "x"}`),
-		http.StatusForbidden, "it needs the owner's approval", "approval")
+	// What waits for the owner is accepted, not done.
+	for _, step := range []string{"asks first", "the same key again"} {
+		rec := send("k9", `{"chat": "`+chatID+`", "text": "x"}`)
+		var held answered
+		if err := json.Unmarshal(rec.Body.Bytes(), &held); err != nil || rec.Code != http.StatusAccepted ||
+			!strings.HasPrefix(held.ID, "msg_") || held.Status != "waiting_approval" || held.Reason != "" {
+			t.Fatalf("%s: %d %s", step, rec.Code, rec.Body)
+		}
+		message("read while it waits", do(id, http.MethodGet, "/messages/"+held.ID, ""), "waiting_approval", "")
+	}
 
 	// uploads is what the log says of the uploads of an integration, newest first.
 	uploads := func(who int64) (out []string) {

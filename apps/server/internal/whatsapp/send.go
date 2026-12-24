@@ -88,13 +88,14 @@ func (m *Manager) Kinds() []transport.Kind {
 		transport.KindSticker, transport.KindDocument, transport.KindSoundSticker}
 }
 
-// captioned tells whether a message of this kind can carry text.
-func captioned(k transport.Kind) bool {
+// Takes says whether a file of this kind can be sent: text goes only with a picture, a video, a GIF or a document,
+// and with another kind it would be lost without anyone knowing.
+func (m *Manager) Takes(k transport.Kind, text bool) bool {
 	switch k {
 	case transport.KindImage, transport.KindVideo, transport.KindGIF, transport.KindDocument:
 		return true
 	}
-	return false
+	return !text && slices.Contains(m.Kinds(), k)
 }
 
 func (m *Manager) Send(ctx context.Context, sourceID int64, o transport.Outgoing) (string, error) {
@@ -102,8 +103,7 @@ func (m *Manager) Send(ctx context.Context, sourceID int64, o transport.Outgoing
 	if err != nil {
 		return "", err
 	}
-	// Text that the kind cannot carry would be lost without anyone knowing.
-	if f := o.File; f != nil && (!slices.Contains(m.Kinds(), f.Kind) || (o.Text != "" && !captioned(f.Kind))) {
+	if f := o.File; f != nil && !m.Takes(f.Kind, o.Text != "") {
 		return "", transport.ErrUnsupported
 	}
 	cli, w, err := m.account(sourceID)
@@ -140,6 +140,7 @@ func (m *Manager) Send(ctx context.Context, sourceID int64, o transport.Outgoing
 	if _, err := w.SendMessage(ctx, chat, msg, whatsmeow.SendRequestExtra{ID: o.SendID, Timeout: sendTimeout}); err != nil {
 		return "", sendError(err)
 	}
+	m.rememberSent(ctx, sourceID, cli, chat, o.SendID, msg)
 	return o.SendID, nil
 }
 
@@ -422,7 +423,11 @@ func (m *Manager) Edit(ctx context.Context, sourceID int64, chatRef string, own 
 	if err != nil {
 		return err
 	}
-	return change(ctx, w, chat, cli.BuildEdit(chat, own.MessageID, &waE2E.Message{Conversation: proto.String(text)}))
+	if err := change(ctx, w, chat, cli.BuildEdit(chat, own.MessageID, &waE2E.Message{Conversation: proto.String(text)})); err != nil {
+		return err
+	}
+	m.reword(ctx, sourceID, cli, chat, own.MessageID, text)
+	return nil
 }
 
 func (m *Manager) Delete(ctx context.Context, sourceID int64, chatRef string, own transport.Own) error {
@@ -437,7 +442,11 @@ func (m *Manager) Delete(ctx context.Context, sourceID int64, chatRef string, ow
 	if err != nil {
 		return err
 	}
-	return change(ctx, w, chat, cli.BuildRevoke(chat, types.EmptyJID, own.MessageID))
+	if err := change(ctx, w, chat, cli.BuildRevoke(chat, types.EmptyJID, own.MessageID)); err != nil {
+		return err
+	}
+	m.unhear(ctx, sourceID, cli, chat, func(old transport.Message) bool { return old.FromOwner && old.ID == own.MessageID })
+	return nil
 }
 
 // change sends a message that acts on an earlier one.

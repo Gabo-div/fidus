@@ -16,6 +16,7 @@ import { canSend, grantable, grantChoice, MAX_CHATS, presetCapabilities, toggled
 import { FullAccessWarning } from './FullAccessWarning'
 
 const ASK = 'Ask me before it starts a conversation'
+const RECEIVES = ['events.commands', 'events.mine', 'events.messages']
 
 const WHO = [
   { value: 'owner', label: 'Only me' },
@@ -36,6 +37,8 @@ function Chats({ source, value, onChange, people }: ChatsProps) {
   const query = useSourceChats(source.id)
   // Channels are left out: hardly anyone can write in one.
   const listing = useChatListing(source, { channels: false })
+  // The server refuses a grant that holds one of these.
+  const offered = listing.chats?.filter((c) => !query.data?.closed?.includes(c.ref))
 
   if (query.isError && !query.data)
     return (
@@ -54,7 +57,7 @@ function Chats({ source, value, onChange, people }: ChatsProps) {
           <legend className={legend}>Chats</legend>
           <ChatPicker
             source={source}
-            listing={listing}
+            listing={{ ...listing, chats: offered }}
             picked={new Set(value.chats)}
             onToggle={(ref) => onChange({ ...value, chats: toggled(value.chats, ref) })}
             full={value.chats.length >= MAX_CHATS}
@@ -69,7 +72,7 @@ function Chats({ source, value, onChange, people }: ChatsProps) {
           <legend className={legend}>People who may use its commands</legend>
           <ChatPicker
             source={source}
-            listing={{ ...listing, chats: listing.chats?.filter((c) => c.kind === 'person') }}
+            listing={{ ...listing, chats: offered?.filter((c) => c.kind === 'person') }}
             kinds={['person']}
             picked={new Set(value.people)}
             onToggle={(ref) => onChange({ ...value, people: toggled(value.people, ref) })}
@@ -203,12 +206,24 @@ export function GrantForm({ manifest, sources, value, onChange, lockSource }: Pr
             </fieldset>
           )}
           {has('send.start') && (
-            <div className="flex items-center justify-between gap-3">
-              <span aria-hidden className="text-sm font-medium">
-                {ASK}
-              </span>
-              <Switch label={ASK} checked={value.ask_first} onChange={(ask_first) => onChange({ ...value, ask_first })} />
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-3">
+                <span aria-hidden className="text-sm font-medium">
+                  {ASK}
+                </span>
+                <Switch label={ASK} checked={value.ask_first} onChange={(ask_first) => onChange({ ...value, ask_first })} />
+              </div>
+              <p className="text-[12.5px] leading-[17px] text-muted">
+                While it is on, a message that starts a conversation waits in Integrations until you send it, for up to 10 minutes. A reply skips the wait only
+                with the permission to reply and within 10 minutes of the message it answers.
+              </p>
             </div>
+          )}
+          {(has('send.start') || RECEIVES.some(has)) && (
+            <p className="text-[12.5px] leading-[17px] text-muted">
+              If this program acts on other systems when you write to it, keep commands to yourself, give it one chat of its own, and have it ask for
+              confirmations.
+            </p>
           )}
         </>
       )}

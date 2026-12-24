@@ -19,7 +19,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { Link, NavLink } from 'react-router'
-import { useFacts, useHealth, useIntegrations, useLogout, useMe, useTasks } from '@/api/queries'
+import { useApprovals, useFacts, useHealth, useIntegrations, useLogout, useMe, useTasks } from '@/api/queries'
 import { Logo } from '@/components/brand/Logo'
 import { Count, Kbd } from '@/components/ui/Tag'
 import { canWrite } from '@/lib/integrations'
@@ -62,9 +62,11 @@ export function Sidebar({ collapsed, onToggle, onSearch, drawer, onNavigate }: P
   const facts = useFacts()
   const health = useHealth()
   const integrations = useIntegrations()
+  const approvals = useApprovals()
   const review = tasks.data?.filter(waitsForOwner).length ?? 0
   const proposed = facts.data?.filter((f) => f.status === 'proposed').length ?? 0
   const asking = integrations.data?.integrations.filter((i) => i.pending).length ?? 0
+  const waiting = approvals.data?.length ?? 0
   // Read-only until the answer says otherwise, so nothing changes under the owner when the feature is off.
   const sends = integrations.data?.enabled === true && integrations.data.integrations.some(canWrite)
   // Without the answer there is no telling what an integration may do.
@@ -83,7 +85,7 @@ export function Sidebar({ collapsed, onToggle, onSearch, drawer, onNavigate }: P
     { to: '/agents', label: 'Agents', icon: Bot },
     { to: '/outputs', label: 'Outputs', icon: Send },
     { to: '/access', label: 'Access', icon: KeyRound },
-    { to: '/integrations', label: 'Integrations', icon: Blocks, count: asking, tone: 'accent' },
+    { to: '/integrations', label: 'Integrations', icon: Blocks, count: asking + waiting, tone: 'accent' },
     { to: '/health', label: 'Health', icon: HeartPulse, count: health.data?.errors ?? 0, tone: 'accent' },
   ]
 

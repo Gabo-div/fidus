@@ -27,6 +27,8 @@ export const keys = {
   reviewSettings: ['review-settings'] as const,
   integrations: ['integrations'] as const,
   integrationLog: (id: number) => ['integrations', id, 'log'] as const,
+  // Under integrations, so that a pause or a narrowed grant, which drops requests, also reads them again.
+  approvals: ['integrations', 'approvals'] as const,
 }
 
 export function useMe() {
@@ -706,5 +708,42 @@ export function useIntegrationLog(id: number | null) {
     queryKey: keys.integrationLog(id ?? 0),
     queryFn: async ({ signal }) => (await api.integrationLog(id!, signal)).entries,
     enabled: id !== null,
+  })
+}
+
+// What waits for the owner: read often while they look at the Integrations page (watching), and once a minute
+// otherwise, also in a hidden tab. While integrations are off nothing can wait, so it is not asked again.
+export function useApprovals({ watching = false } = {}) {
+  const off = useIntegrations().data?.enabled === false
+  return useQuery({
+    queryKey: keys.approvals,
+    queryFn: async ({ signal }) => (await api.listApprovals(signal)).approvals,
+    refetchInterval: off ? false : watching ? 10_000 : 60_000,
+    refetchIntervalInBackground: !watching,
+  })
+}
+
+export function useDecideApproval() {
+  const client = useQueryClient()
+  const drop = (id: number) => client.setQueryData<T.Approval[]>(keys.approvals, (old) => old?.filter((a) => a.id !== id))
+  return useMutation({
+    // Waiting for the network would send the answer later, when the owner no longer means it.
+    networkMode: 'always',
+    // Answers whether a refusal left the integration paused, as a third one in a row does.
+    mutationFn: async ({ id, approve, integrationId }: { id: number; approve: boolean; integrationId: number }) => {
+      await api.decideApproval(id, approve)
+      if (approve) return false
+      const list = await api.listIntegrations().catch(() => undefined)
+      return !!list?.integrations.find((i) => i.id === integrationId)?.paused
+    },
+    // A read on its way would bring the request back.
+    onMutate: () => client.cancelQueries({ queryKey: keys.approvals }),
+    onSuccess: (_d, v) => void drop(v.id),
+    // Decided, expired, gone or no longer allowed: it waits no more.
+    onError: (e, v) => {
+      if (e instanceof ApiError && [403, 404, 409].includes(e.status)) drop(v.id)
+    },
+    // A third refusal pauses the integration, and a decision adds to its log.
+    onSettled: staleIntegrations(client),
   })
 }

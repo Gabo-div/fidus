@@ -87,10 +87,11 @@ func busy(w http.ResponseWriter) {
 	fail(w, http.StatusTooManyRequests, "too many files at once")
 }
 
+// file is a file of a message. Only one the program received has an id, and with it the type.
 type file struct {
-	ID   string         `json:"id"`
+	ID   string         `json:"id,omitempty"`
 	Kind transport.Kind `json:"kind"`
-	MIME string         `json:"mime"`
+	MIME *string        `json:"mime,omitempty"`
 	Name string         `json:"name"`
 	Size int64          `json:"size"`
 }
@@ -121,7 +122,11 @@ func parseFileID(id string) (eventID string, ofQuoted bool, n int, ok bool) {
 func showFiles(eventID string, ofQuoted bool, list []transport.File) []file {
 	out := []file{}
 	for n, f := range list {
-		out = append(out, file{ID: fileID(eventID, ofQuoted, n), Kind: f.Kind, MIME: f.MIME, Name: f.Name, Size: f.Size})
+		shown := file{Kind: f.Kind, Name: f.Name, Size: f.Size}
+		if eventID != "" {
+			shown.ID, shown.MIME = fileID(eventID, ofQuoted, n), &f.MIME
+		}
+		out = append(out, shown)
 	}
 	return out
 }

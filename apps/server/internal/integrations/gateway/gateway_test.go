@@ -29,7 +29,7 @@ func TestMe(t *testing.T) {
 	hub := integrations.NewHub(store, integrations.NewGate(store, clock.Now), box, clock.Now)
 	gate := integrations.NewGate(store, clock.Now)
 	outbox := integrations.NewOutbox(store, gate, hub, box,
-		map[sources.Kind]transport.Sender{sources.KindWhatsApp: &platform{}}, clock.Now)
+		map[sources.Kind]transport.Sender{sources.KindWhatsApp: &platform{}}, accounts, clock.Now)
 	server := New(Deps{Store: store, Sources: accounts, Hub: hub, Outbox: outbox})
 	check := func(err error) {
 		t.Helper()

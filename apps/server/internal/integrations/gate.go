@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
+	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 )
 
 // Inbound is a message that arrived on one of the owner's accounts, as its platform reports it.
@@ -69,7 +70,7 @@ func (g *Gate) Route(ctx context.Context, in Inbound) (Routing, error) {
 		return Routing{}, nil
 	}
 	// One query, so that the whole answer comes from one state.
-	rows, err := g.store.db.QueryContext(ctx, `SELECT `+grantColumns+`, i.manifest
+	rows, err := g.store.db.QueryContext(ctx, `SELECT `+grantColumns+`, i.manifest, s.kind
 		FROM integration_grants g
 		JOIN integrations i ON i.id = g.integration_id
 		JOIN sources s ON s.id = g.source_id
@@ -85,9 +86,14 @@ func (g *Gate) Route(ctx context.Context, in Inbound) (Routing, error) {
 	var out Routing
 	for rows.Next() {
 		var column string
-		grant, err := scanGrant(rows, &column)
+		var kind sources.Kind
+		grant, err := scanGrant(rows, &column, &kind)
 		if err != nil {
 			return Routing{}, err
+		}
+		// Asked of the sender too: what Telegram's own account writes elsewhere is just as closed.
+		if transport.Closed(kind, in.ChatRef) || transport.Closed(kind, in.SenderRef) {
+			continue
 		}
 		var approved Manifest
 		if err := json.Unmarshal([]byte(column), &approved); err != nil {
@@ -145,8 +151,8 @@ func mayRead(g Grant, approved Manifest, fromOwner bool) bool {
 
 // stillDelivers is deliver asked again of an event that has been waiting, since the grant or the approved
 // manifest may have changed. How long it may wait is for its expiry to say.
-func stillDelivers(g Grant, approved Manifest, in Inbound, kind, command string) bool {
-	if !g.Covers(in.ChatRef) {
+func stillDelivers(g Grant, platform sources.Kind, approved Manifest, in Inbound, kind, command string) bool {
+	if transport.Closed(platform, in.ChatRef) || transport.Closed(platform, in.SenderRef) || !g.Covers(in.ChatRef) {
 		return false
 	}
 	if kind == typeCommand {

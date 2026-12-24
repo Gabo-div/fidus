@@ -122,6 +122,8 @@ func Serve() fx.Option {
 				newHub,
 				newSenders,
 				newOutbox,
+				newHistoryReaders,
+				newHistory,
 				newGateway,
 				func(p *providers.Store) *providers.Checker {
 					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second})
@@ -190,6 +192,7 @@ type handlerDeps struct {
 	IntegrationFailures *auth.Limiter `name:"integration_failures"`
 	IntegrationCalls    *auth.Limiter `name:"integration_calls"`
 	CodeLimiter         *auth.CodeLimiter
+	Outbox              *integrations.Outbox
 }
 
 // newMCP builds the read-only MCP server over the same stores the app uses.
@@ -220,11 +223,11 @@ func newSenders(wa *whatsapp.Manager, tg *telegram.Manager) map[sources.Kind]tra
 // newOutbox returns nil when integrations are off. It is built after the connections it sends through, so that
 // it stops before they do.
 func newOutbox(lc fx.Lifecycle, s *integrations.Store, g *integrations.Gate, hub *integrations.Hub, box *secretbox.Box,
-	senders map[sources.Kind]transport.Sender, now func() time.Time) *integrations.Outbox {
+	senders map[sources.Kind]transport.Sender, accounts *sources.Store, now func() time.Time) *integrations.Outbox {
 	if hub == nil {
 		return nil
 	}
-	o := integrations.NewOutbox(s, g, hub, box, senders, now)
+	o := integrations.NewOutbox(s, g, hub, box, senders, accounts, now)
 	ctx, cancel := context.WithCancel(context.Background())
 	ended := make(chan error, 1)
 	lc.Append(fx.Hook{
@@ -255,13 +258,32 @@ func newOutbox(lc fx.Lifecycle, s *integrations.Store, g *integrations.Gate, hub
 	return o
 }
 
+// newHistoryReaders is what reads a chat back from each kind of account.
+func newHistoryReaders(wa *whatsapp.Manager, tg *telegram.Manager) map[sources.Kind]transport.Historian {
+	readers := map[sources.Kind]transport.Historian{sources.KindWhatsApp: wa}
+	if tg != nil {
+		readers[sources.KindTelegram] = tg
+	}
+	return readers
+}
+
+// newHistory returns nil when integrations are off.
+func newHistory(s *integrations.Store, g *integrations.Gate, hub *integrations.Hub,
+	readers map[sources.Kind]transport.Historian, now func() time.Time) *integrations.History {
+	if hub == nil {
+		return nil
+	}
+	return integrations.NewHistory(s, g, hub, readers, now)
+}
+
 func newGateway(s *integrations.Store, g *integrations.Gate, hub *integrations.Hub, src *sources.Store,
-	wa *whatsapp.Manager, tg *telegram.Manager, outbox *integrations.Outbox) *gateway.Server {
+	wa *whatsapp.Manager, tg *telegram.Manager, outbox *integrations.Outbox, history *integrations.History) *gateway.Server {
 	files := map[sources.Kind]transport.Downloader{sources.KindWhatsApp: wa}
 	if tg != nil {
 		files[sources.KindTelegram] = tg
 	}
-	return gateway.New(gateway.Deps{Store: s, Gate: g, Hub: hub, Sources: src, Files: files, Outbox: outbox})
+	return gateway.New(gateway.Deps{Store: s, Gate: g, Hub: hub, Sources: src, Files: files, Outbox: outbox,
+		History: history})
 }
 
 // newConnectors reads the sources that sign in with a token or key the owner pastes.
@@ -324,6 +346,7 @@ func newHandler(d handlerDeps) http.Handler {
 		IntegrationFailures: d.IntegrationFailures,
 		IntegrationCalls:    d.IntegrationCalls,
 		CodeLimiter:         d.CodeLimiter,
+		Outbox:              d.Outbox,
 	})
 }
 
@@ -520,10 +543,34 @@ func newOutputs(cfg config.Config, s *outputs.Store, box *secretbox.Box, t *task
 	})
 }
 
-func newHealth(cfg config.Config, conn *sql.DB, s *sources.Store, p *providers.Store, checker *providers.Checker, out *outputs.Service, now func() time.Time) *health.Checker {
-	return &health.Checker{
+func newHealth(cfg config.Config, conn *sql.DB, s *sources.Store, p *providers.Store, checker *providers.Checker,
+	out *outputs.Service, integrated *integrations.Store, codes *auth.CodeLimiter, now func() time.Time) *health.Checker {
+	c := &health.Checker{
 		Config: cfg, Sources: s, Providers: p, Outputs: out.List, Reach: checker.Check,
-		Ping: health.PingHTTP(&http.Client{}), Areas: health.HandMadeAreas(conn), Now: now,
+		Ping: health.PingHTTP(&http.Client{}), Areas: health.HandMadeAreas(conn), WrongCodes: codes.Wrong, Now: now,
+	}
+	if cfg.Integrations {
+		c.Integrations = attention(integrated, cfg.Location)
+	}
+	return c
+}
+
+// attention tells the health report about integrations, which it knows nothing of.
+func attention(s *integrations.Store, zone *time.Location) func(context.Context) ([]health.Attention, error) {
+	return func(ctx context.Context) ([]health.Attention, error) {
+		list, err := s.Attention(ctx, zone)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]health.Attention, 0, len(list))
+		for _, a := range list {
+			severity := health.SeverityInfo
+			if a.Warning {
+				severity = health.SeverityWarning
+			}
+			out = append(out, health.Attention{Subject: a.Subject, Message: a.Message, Fix: a.Fix, Severity: severity})
+		}
+		return out, nil
 	}
 }
 

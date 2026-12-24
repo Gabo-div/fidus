@@ -17,6 +17,7 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 )
 
@@ -72,6 +73,19 @@ func relayed(msg *tg.Message) bool {
 	return forwarded || inline || business || guest
 }
 
+// fromService tells whether msg is of Telegram's service account: in its chat, written by it or passed on from it.
+func fromService(msg *tg.Message) bool {
+	from, _ := msg.GetFromID()
+	peers := []tg.PeerClass{msg.PeerID, from}
+	if fwd, ok := msg.GetFwdFrom(); ok {
+		source, _ := fwd.GetFromID()
+		chat, _ := fwd.GetSavedFromPeer()
+		author, _ := fwd.GetSavedFromID()
+		peers = append(peers, source, chat, author)
+	}
+	return slices.ContainsFunc(peers, func(p tg.PeerClass) bool { return transport.Closed(sources.KindTelegram, peerRef(p)) })
+}
+
 // senderID is the person who wrote msg, or 0 when a chat or a channel did.
 func senderID(msg *tg.Message, self int64) int64 {
 	if from, ok := msg.GetFromID(); ok {
@@ -94,7 +108,7 @@ func senderID(msg *tg.Message, self int64) int64 {
 func describe(e tg.Entities, msg *tg.Message, self int64) (transport.Message, bool) {
 	chat, ok := inChat(e, msg)
 	text, attached := strings.TrimSpace(msg.Message), files(e, msg)
-	if !ok || (text == "" && len(attached) == 0) {
+	if !ok || fromService(msg) || (text == "" && len(attached) == 0) {
 		return transport.Message{}, false
 	}
 	_, edited := msg.GetEditDate()
@@ -121,7 +135,7 @@ func describe(e tg.Entities, msg *tg.Message, self int64) (transport.Message, bo
 // quotedFrom describes old, the message msg replies to. A reply to another chat is left out: an id only finds
 // the right message in its own chat, and that chat may not be one an integration was granted.
 func quotedFrom(e tg.Entities, msg, old *tg.Message, self int64) *transport.Quoted {
-	if old == nil {
+	if old == nil || fromService(old) {
 		return nil
 	}
 	chat := peerRef(msg.PeerID)

@@ -1,21 +1,65 @@
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router'
 import type { Task } from '@/api/client'
-import { useTasks } from '@/api/queries'
+import { useApprovals, useTasks } from '@/api/queries'
 import { useToast } from '@/components/ui/toast-context'
 import { waitsForOwner } from '@/lib/board'
 import { chime } from '@/lib/chime'
 import { soundOn } from '@/lib/sound'
 import { isSnoozed } from '@/lib/snooze'
 
-// useTaskAlerts tells the owner what agents brought while the page stayed open: a toast with a chime they can mute, a desktop notification when
-// they turned those on and the tab is hidden, and the count of what waits for them in the tab title.
-export function useTaskAlerts() {
-  const tasks = useTasks()
+// useTell shows what is new: a toast with a chime they can mute, and a desktop notification when they turned those
+// on and the tab is hidden. A later notification of the same tag replaces the one before it.
+function useTell() {
   const toast = useToast()
   const navigate = useNavigate()
+  return useCallback(
+    (alerts: { text: string; to: string }[], tag: string) => {
+      if (alerts.length > 0 && soundOn()) chime()
+      for (const a of alerts) {
+        const open = () => navigate(a.to)
+        toast.show(a.text, { action: { label: 'Open', run: open } })
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
+          const n = new Notification('Fidus', { body: a.text, tag })
+          n.onclick = () => {
+            window.focus()
+            open()
+          }
+        }
+      }
+    },
+    [toast, navigate],
+  )
+}
+
+// useApprovalAlerts tells about requests that began to wait while the app stayed open. It names the integration and
+// nothing else, since the rest comes from a program.
+export function useApprovalAlerts() {
+  const approvals = useApprovals()
+  const tell = useTell()
+  const seen = useRef<Set<number> | null>(null)
+
+  useEffect(() => {
+    if (!approvals.data) return
+    const before = seen.current
+    seen.current = new Set([...(before ?? []), ...approvals.data.map((a) => a.id)])
+    if (!before) return
+    const names = new Set(approvals.data.filter((a) => !before.has(a.id)).map((a) => a.integration_name))
+    tell(
+      [...names].map((name) => ({ text: `${name} is waiting for you`, to: '/integrations' })),
+      'fidus-approvals',
+    )
+  }, [approvals.data, tell])
+}
+
+// useTaskAlerts tells the owner what agents brought while the page stayed open: a toast with a chime they can mute, a desktop notification when
+// they turned those on and the tab is hidden. The tab title counts what waits for them, programs' requests included.
+export function useTaskAlerts() {
+  const tasks = useTasks()
+  const requests = useApprovals().data?.length ?? 0
+  const tell = useTell()
   const known = useRef<Map<number, Pick<Task, 'status' | 'proposed_due'> & { snoozed: boolean }> | null>(null)
-  const waiting = tasks.data?.filter(waitsForOwner).length ?? 0
+  const waiting = (tasks.data?.filter(waitsForOwner).length ?? 0) + requests
 
   useEffect(() => {
     document.title = waiting > 0 ? `(${waiting}) Fidus` : 'Fidus'
@@ -43,17 +87,9 @@ export function useTaskAlerts() {
     else if (dated.length > 1) alerts.push({ text: `${dated.length} new dates proposed` })
     if (woke.length === 1) alerts.push({ text: `Back from snooze: ${woke[0].title}`, id: woke[0].id })
     else if (woke.length > 1) alerts.push({ text: `${woke.length} tasks are back from snooze` })
-    if (alerts.length > 0 && soundOn()) chime()
-    for (const a of alerts) {
-      const open = () => navigate(a.id ? `/board?task=${a.id}` : '/board')
-      toast.show(a.text, { action: { label: 'Open', run: open } })
-      if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
-        const n = new Notification('Fidus', { body: a.text, tag: 'fidus-tasks' })
-        n.onclick = () => {
-          window.focus()
-          open()
-        }
-      }
-    }
-  }, [tasks.data, tasks.dataUpdatedAt, toast, navigate])
+    tell(
+      alerts.map((a) => ({ text: a.text, to: a.id ? `/board?task=${a.id}` : '/board' })),
+      'fidus-tasks',
+    )
+  }, [tasks.data, tasks.dataUpdatedAt, tell])
 }

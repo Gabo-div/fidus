@@ -82,7 +82,7 @@ func (h *Hub) stir() {
 // can be: others choose their message ids on some platforms, and must not be able to hide what they write.
 func (h *Hub) recognise(ctx context.Context, m transport.Message) (echo, error) {
 	if !m.FromOwner {
-		return h.fromLinked(ctx, m)
+		return h.fromLinked(ctx, m, h.now())
 	}
 	patience := time.NewTimer(h.patience)
 	defer patience.Stop()
@@ -109,6 +109,7 @@ type candidate struct {
 	waiting bool // being sent, with no id the platform has confirmed
 	settled bool // sent, under an id its text told: the real one may still arrive
 	open    bool // its text may tell it
+	began   int64
 	sealed  []byte
 }
 
@@ -180,7 +181,7 @@ func (h *Hub) unsettled(ctx context.Context, m transport.Message) ([]candidate, 
 	at := h.now()
 	rows, err := h.store.db.QueryContext(ctx, `
 		SELECT id, public_id, state = 'sending' AND updated_at > ?1, state = 'sent',
-			(message_id IS NULL OR guessed = 1) AND (file_kind <> '') = ?2, content
+			(message_id IS NULL OR guessed = 1) AND (file_kind <> '') = ?2, COALESCE(began_at, created_at), content
 		FROM integration_messages
 		WHERE source_id = ?3 AND chat_ref = ?4 AND updated_at > ?5
 			AND (state = 'unknown' OR (state = 'sending' AND (message_id IS NULL OR guessed = 1)) OR (state = 'sent' AND guessed = 1))
@@ -193,7 +194,7 @@ func (h *Hub) unsettled(ctx context.Context, m transport.Message) ([]candidate, 
 	var out []candidate
 	for rows.Next() {
 		var c candidate
-		if err := rows.Scan(&c.id, &c.public, &c.waiting, &c.settled, &c.open, &c.sealed); err != nil {
+		if err := rows.Scan(&c.id, &c.public, &c.waiting, &c.settled, &c.open, &c.began, &c.sealed); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -233,8 +234,9 @@ func (h *Hub) senders(ctx context.Context, m transport.Message) ([]linked, error
 }
 
 // fromLinked matches a message another linked account sent. It changes nothing of the send: the ids of the two
-// accounts may differ, and the sending one still has to recognise its own.
-func (h *Hub) fromLinked(ctx context.Context, m transport.Message) (echo, error) {
+// accounts may differ, and the sending one still has to recognise its own. Only its text tells a send that had
+// begun by beganBy.
+func (h *Hub) fromLinked(ctx context.Context, m transport.Message, beganBy time.Time) (echo, error) {
 	list, err := h.senders(ctx, m)
 	if err != nil {
 		return notEcho, err
@@ -250,7 +252,7 @@ func (h *Hub) fromLinked(ctx context.Context, m transport.Message) (echo, error)
 		if known {
 			return ours, nil
 		}
-		told, err := h.saidBy(ctx, l, m)
+		told, err := h.saidBy(ctx, l, m, beganBy)
 		if err != nil || told == ours {
 			return told, err
 		}
@@ -263,7 +265,7 @@ func (h *Hub) fromLinked(ctx context.Context, m transport.Message) (echo, error)
 
 // saidBy tells a send by its text, where the two accounts have their own ids for one message. A file without a
 // caption can only be told by its kind, which is not enough to keep it from ingest.
-func (h *Hub) saidBy(ctx context.Context, l linked, m transport.Message) (echo, error) {
+func (h *Hub) saidBy(ctx context.Context, l linked, m transport.Message, beganBy time.Time) (echo, error) {
 	chats := []string{m.ChatRef}
 	if m.ChatKind == sources.ChatPerson {
 		chats = l.inPrivate
@@ -275,9 +277,9 @@ func (h *Hub) saidBy(ctx context.Context, l linked, m transport.Message) (echo, 
 	rows, err := h.store.db.QueryContext(ctx, `
 		SELECT public_id, file_kind, content FROM integration_messages
 		WHERE source_id = ? AND (message_id IS NULL OR message_id <> send_id)
-			AND state IN ('sending', 'sent', 'unknown') AND updated_at > ?
+			AND state IN ('sending', 'sent', 'unknown') AND updated_at > ? AND COALESCE(began_at, created_at) <= ?
 			AND chat_ref IN (SELECT value FROM json_each(?))`,
-		l.sender, h.now().Add(-echoFor).Unix(), string(refs))
+		l.sender, h.now().Add(-echoFor).Unix(), beganBy.Unix(), string(refs))
 	if err != nil {
 		return notEcho, err
 	}

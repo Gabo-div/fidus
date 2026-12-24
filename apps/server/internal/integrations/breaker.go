@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 )
@@ -32,6 +33,17 @@ func (s *Store) strike(ctx context.Context, integrationID int64) error {
 		return nil
 	}
 	return s.Pause(ctx, integrationID, pausedStrikes)
+}
+
+// strike counts a refusal of what was not granted; other refusals are not a sign of a broken program.
+func (g *Gate) strike(ctx context.Context, integrationID int64, refused Reason) {
+	if refused != "capability" && refused != "chat_not_granted" {
+		return
+	}
+	// The call is refused either way.
+	if err := g.store.strike(context.WithoutCancel(ctx), integrationID); err != nil {
+		slog.Warn("integrations: pause", "integration", integrationID, "err", err)
+	}
 }
 
 // answered ends the streaks of a chat where a person wrote.

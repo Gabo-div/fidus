@@ -2,6 +2,7 @@ package auth
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +21,8 @@ type CodeLimiter struct {
 	now   func() time.Time
 	tries *rate.Limiter
 	wrong *rate.Limiter
+	// failed is when the wrong codes of the last day were tried, the oldest first; the budget keeps it short.
+	failed []time.Time
 }
 
 func NewCodeLimiter(now func() time.Time) *CodeLimiter {
@@ -41,6 +44,22 @@ func (l *CodeLimiter) Try(confirm func() error) error {
 	err := confirm()
 	if errors.Is(err, ErrWrongCode) {
 		l.wrong.AllowN(now, 1)
+		l.failed = append(lastDay(l.failed, now), now)
 	}
 	return err
+}
+
+// Wrong counts the wrong codes of the last 24 hours and says when the latest was. A restart forgets them.
+func (l *CodeLimiter) Wrong() (count int, last time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failed = lastDay(l.failed, l.now())
+	if len(l.failed) == 0 {
+		return 0, time.Time{}
+	}
+	return len(l.failed), l.failed[len(l.failed)-1]
+}
+
+func lastDay(times []time.Time, now time.Time) []time.Time {
+	return slices.DeleteFunc(times, func(then time.Time) bool { return now.Sub(then) >= 24*time.Hour })
 }

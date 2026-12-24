@@ -85,7 +85,7 @@ var (
 	ErrNoAnswer = errors.New("integrations: no answer from the platform; it may have happened")
 )
 
-// approval is the reason of a send that would have to ask the owner first, which is not possible yet.
+// approval is why a send that would have to wait for the owner, and cannot, is refused.
 const approval Reason = "approval"
 
 // The reasons a program is told. They name no chat, person or error of a platform.
@@ -98,7 +98,7 @@ const (
 
 var refusals = map[Reason]string{
 	"paused":           "it was paused",
-	"source_off":       "the account is off or not connected",
+	"source_off":       sources.OffReason,
 	"chat_not_granted": "the chat is no longer granted",
 	"capability":       "this is no longer allowed",
 	"expired":          "it is too late to answer that message",
@@ -112,7 +112,9 @@ type Outbox struct {
 	hub     *Hub
 	box     *secretbox.Box
 	senders map[sources.Kind]transport.Sender
-	now     func() time.Time
+	// accounts is the store through which sources are changed, asked to tell of one that stops.
+	accounts *sources.Store
+	now      func() time.Time
 
 	// retryWait is the pause before a result that could not be stored is tried again.
 	retryWait func()
@@ -127,9 +129,14 @@ type Outbox struct {
 	busy    map[int64]bool
 	live    map[int64]*job // by row, until settled
 	uploads map[string]upload
-	held    int64 // bytes of files in memory
+	held    int64           // bytes of files in memory
+	heldBy  map[int64]int64 // the same bytes, by integration
 	wg      sync.WaitGroup
 	ready   chan struct{}
+	asked   map[int64]*job // held sends, by the id of the request that waits
+	decided chan struct{}  // closed, and replaced, when a request is decided or dropped
+	// tick is how often what has expired is tidied; a field for tests.
+	tick time.Duration
 }
 
 // job is one message on its way.
@@ -142,15 +149,22 @@ type job struct {
 	size                      int64          // of its files
 	kind                      transport.Kind // as its file comes back, "" without one
 	done                      chan struct{}
+	approval                  int64          // the request it waits or waited under, 0 if it never did
+	quoted                    *QuotedMessage // what it quotes, for the owner to see
 }
 
 func NewOutbox(s *Store, g *Gate, h *Hub, box *secretbox.Box, senders map[sources.Kind]transport.Sender,
-	now func() time.Time) *Outbox {
-	o := &Outbox{store: s, gate: g, hub: h, box: box, senders: senders, now: now, retryWait: func() { time.Sleep(time.Second) },
-		ready:  make(chan struct{}),
+	accounts *sources.Store, now func() time.Time) *Outbox {
+	o := &Outbox{store: s, gate: g, hub: h, box: box, senders: senders, accounts: accounts, now: now, retryWait: func() { time.Sleep(time.Second) },
+		ready: make(chan struct{}), asked: map[int64]*job{}, decided: make(chan struct{}), tick: time.Minute,
+		heldBy: map[int64]int64{},
 		queues: map[int64][]*job{}, busy: map[int64]bool{}, live: map[int64]*job{}, uploads: map[string]upload{}}
 	// A paused or deleted integration keeps no files.
-	s.onStop = o.dropUploads
+	s.onStop = func(integrationID int64) {
+		o.dropUploads(integrationID)
+		o.changed()
+	}
+	s.onNarrow = o.changed
 	s.holding = o.holding
 	return o
 }
@@ -168,6 +182,8 @@ func (o *Outbox) Ready() <-chan struct{} { return o.ready }
 
 // Start settles what a restart left behind, then sends until ctx ends.
 func (o *Outbox) Start(ctx context.Context) error {
+	// Asked for here, so that an outbox that never runs leaves nothing behind.
+	defer o.accounts.OnStop(o.changed)()
 	if err := o.settle(ctx); err != nil {
 		return err
 	}
@@ -178,7 +194,7 @@ func (o *Outbox) Start(ctx context.Context) error {
 	}
 	o.mu.Unlock()
 	close(o.ready)
-	tick := time.NewTicker(time.Minute)
+	tick := time.NewTicker(o.tick)
 	defer tick.Stop()
 	for ctx.Err() == nil {
 		select {
@@ -191,6 +207,8 @@ func (o *Outbox) Start(ctx context.Context) error {
 			o.mu.Lock()
 			o.expire()
 			o.mu.Unlock()
+			// Whoever waits for an answer is told of one that expired.
+			o.changed()
 		}
 	}
 	o.mu.Lock()
@@ -204,17 +222,43 @@ func (o *Outbox) Start(ctx context.Context) error {
 	for _, j := range waiting {
 		o.finish(context.WithoutCancel(ctx), j, StateFailed, stoppedFirst, "", false)
 	}
+	o.dropHeld(context.WithoutCancel(ctx))
 	o.wg.Wait()
 	return nil
 }
 
-// settle ends what an earlier run of Fidus left unfinished. What was queued never went out; what was being sent
-// may have.
+// dropHeld ends what waits for the owner when Fidus stops: the files of the held sends do not outlive it.
+func (o *Outbox) dropHeld(ctx context.Context) {
+	drop := func() error {
+		tx, err := o.store.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := sources.DropAsked(ctx, tx, o.now(), shutDown, `TRUE`); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if err := drop(); err != nil {
+		slog.Warn("integrations: drop what waits", "err", err)
+	}
+	for id := range o.heldJobs() {
+		o.abandon(ctx, id)
+	}
+}
+
+// settle ends what an earlier run of Fidus left unfinished. What was queued or waited for the owner never went
+// out; what was being sent may have.
 func (o *Outbox) settle(ctx context.Context) error {
 	o.mu.Lock()
 	rows, entries := []int64{}, []int64{}
 	for row, j := range o.live {
 		rows, entries = append(rows, row), append(entries, j.entry)
+	}
+	requests := []int64{}
+	for id, j := range o.asked {
+		requests, entries = append(requests, id), append(entries, j.entry)
 	}
 	o.mu.Unlock()
 	mine, err := json.Marshal(rows)
@@ -225,12 +269,24 @@ func (o *Outbox) settle(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	waiting, err := json.Marshal(requests)
+	if err != nil {
+		return err
+	}
 	tx, err := o.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	const notMine = `id NOT IN (SELECT value FROM json_each(?))`
+	// What ran out of time before now did not end for the restart.
+	if err := expireAsked(ctx, tx, o.now()); err != nil {
+		return err
+	}
+	// Confirmations too: the program asks again.
+	if err := sources.DropAsked(ctx, tx, o.now(), leftBehind, notMine, string(waiting)); err != nil {
+		return err
+	}
 	if err := failQueued(ctx, tx, o.now(), stoppedFirst, notMine, string(mine)); err != nil {
 		return err
 	}
@@ -365,6 +421,18 @@ func (o *Outbox) Send(ctx context.Context, integrationID int64, in SendInput, wa
 
 // Get is what became of a message of this integration.
 func (o *Outbox) Get(ctx context.Context, integrationID int64, id string) (Sent, error) {
+	s, err := o.stored(ctx, integrationID, id)
+	if err != nil || s.State != StateWaiting {
+		return s, err
+	}
+	// It may have expired, or lost its permission, since it was last looked at.
+	if err := o.review(ctx); err != nil {
+		return Sent{}, err
+	}
+	return o.stored(ctx, integrationID, id)
+}
+
+func (o *Outbox) stored(ctx context.Context, integrationID int64, id string) (Sent, error) {
 	s := Sent{ID: id}
 	var at int64
 	err := o.store.db.QueryRowContext(ctx, `SELECT state, reason, updated_at FROM integration_messages
@@ -438,6 +506,10 @@ func (o *Outbox) accept(ctx context.Context, integrationID int64, in SendInput) 
 		}
 		return "", nil, err
 	}
+	// Nothing to wait for while the owner has not answered.
+	if j.approval != 0 {
+		return id, nil, nil
+	}
 	return id, j.done, nil
 }
 
@@ -453,7 +525,7 @@ func (o *Outbox) address(ctx context.Context, integrationID int64, in SendInput)
 		j.call.SourceID, j.call.ChatRef, j.call.Event = e.Message.SourceID, e.Message.ChatRef, e.Received()
 		j.out.Peer = e.Message.Raw
 		if in.Quote {
-			j.out.Quote = target(e)
+			j.out.Quote, j.quoted = target(e), quotedMessage(e)
 		}
 	}
 	if in.Chat != "" {
@@ -532,13 +604,30 @@ func (o *Outbox) enqueue(ctx context.Context, j *job, publicID string, in SendIn
 	withdrawn := false
 	defer func() {
 		if err != nil && !withdrawn {
-			o.release(j.size)
+			o.release(j.integrationID, j.size)
 			if failed := o.store.Finish(ctx, j.entry, "failed"); failed != nil {
 				err = errors.Join(err, failed)
 			}
 		}
 	}()
-	if v.Hold {
+	// What the owner is asked to approve must be all there to see. Nothing was taken, so nothing is counted.
+	if r, found := hidden(in.Text); v.Hold && found {
+		if err := o.store.unreserve(ctx, j.entry); err != nil {
+			return err
+		}
+		withdrawn = true
+		return unseenText(r)
+	}
+	// The owner is not asked about what could never be sent.
+	if v.Hold && in.File != "" && !j.sender.Takes(in.Kind, in.Text != "") {
+		if err := o.store.unreserve(ctx, j.entry); err != nil {
+			return err
+		}
+		withdrawn = true
+		return transport.ErrUnsupported
+	}
+	// The owner has to hear a sticker's sound before saying yes to it, and cannot be given it.
+	if v.Hold && in.Audio != "" {
 		if err := o.store.withdraw(ctx, j.entry, approval); err != nil {
 			return err
 		}
@@ -570,8 +659,18 @@ func (o *Outbox) enqueue(ctx context.Context, j *job, publicID string, in SendIn
 	if _, err := o.store.db.ExecContext(ctx, `UPDATE integration_messages SET entry_id = ? WHERE id = ?`, j.entry, j.row); err != nil {
 		return err
 	}
+	if v.Hold {
+		return o.hold(ctx, j)
+	}
+	o.push(ctx, j)
+	return nil
+}
+
+// push hands a job to its account's worker.
+func (o *Outbox) push(ctx context.Context, j *job) {
 	o.mu.Lock()
 	stopped := o.stopped
+	delete(o.asked, j.approval)
 	o.live[j.row] = j
 	if !stopped {
 		o.queues[j.call.SourceID] = append(o.queues[j.call.SourceID], j)
@@ -581,7 +680,6 @@ func (o *Outbox) enqueue(ctx context.Context, j *job, publicID string, in SendIn
 	if stopped {
 		o.finish(ctx, j, StateFailed, stoppedFirst, "", false)
 	}
-	return nil
 }
 
 func (o *Outbox) seal(publicID, text string) ([]byte, error) {
@@ -756,8 +854,9 @@ func (o *Outbox) begin(ctx context.Context, j *job, sendID string, fixed bool) (
 	if fixed {
 		message = sendID
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE integration_messages SET state = ?, send_id = ?, message_id = ?, updated_at = ?
-		WHERE id = ?`, StateSending, sendID, message, o.now().Unix(), j.row); err != nil {
+	at := o.now().Unix()
+	if _, err := tx.ExecContext(ctx, `UPDATE integration_messages SET state = ?, send_id = ?, message_id = ?, began_at = ?,
+		updated_at = ? WHERE id = ?`, StateSending, sendID, message, at, at, j.row); err != nil {
 		return "", err
 	}
 	return "", tx.Commit()
@@ -818,7 +917,7 @@ func (o *Outbox) finish(ctx context.Context, j *job, state SendState, reason, me
 		warn("count a failure", o.store.undelivered(ctx, j.integrationID))
 	}
 	o.hub.stir()
-	o.release(j.size)
+	o.release(j.integrationID, j.size)
 	o.mu.Lock()
 	delete(o.live, j.row)
 	o.mu.Unlock()
@@ -896,11 +995,11 @@ type posted struct {
 func (o *Outbox) own(ctx context.Context, integrationID int64, id string) (posted, error) {
 	m := posted{call: Call{IntegrationID: integrationID, Op: OpEditOwn}}
 	var at int64
-	err := o.store.db.QueryRowContext(ctx, `SELECT id, source_id, chat_ref, message_id, file_kind <> '', created_at
+	err := o.store.db.QueryRowContext(ctx, `SELECT id, source_id, chat_ref, message_id, file_kind <> '', created_at, approved
 		FROM integration_messages
 		WHERE public_id = ? AND integration_id = ? AND state = ? AND message_id IS NOT NULL AND guessed = 0`,
 		id, integrationID, StateSent).
-		Scan(&m.row, &m.call.SourceID, &m.call.ChatRef, &m.own.MessageID, &m.own.HasFile, &at)
+		Scan(&m.row, &m.call.SourceID, &m.call.ChatRef, &m.own.MessageID, &m.own.HasFile, &at, &m.call.Approved)
 	if errors.Is(err, sql.ErrNoRows) {
 		return posted{}, ErrNotFound
 	}
@@ -923,6 +1022,17 @@ func (o *Outbox) Edit(ctx context.Context, integrationID int64, id, text string)
 	m, err := o.own(ctx, integrationID, id)
 	if err != nil {
 		return err
+	}
+	m.call.Rewrites = m.own.SentAt
+	// An edit is never held, so where the owner is to see what is said first, it too must be all there to see.
+	if r, found := hidden(text); found {
+		asks, err := o.gate.asksFirst(ctx, m.call)
+		if err != nil {
+			return err
+		}
+		if asks {
+			return unseenText(r)
+		}
 	}
 	return o.act(ctx, m.call, func(ctx context.Context) error {
 		warn := func(err error) {

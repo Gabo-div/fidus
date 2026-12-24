@@ -8,31 +8,39 @@ const (
 	maxTransfers     = 4
 )
 
-// transfers counts the files being moved, in either direction.
-type transfers struct {
+// places counts what is under way for each integration: files being moved, or reads waiting for the owner.
+type places struct {
+	perOne, inAll int // inAll is 0 when only each integration is limited
+
 	mu   sync.Mutex
 	all  int
 	each map[int64]int
 }
 
-// begin takes a place for one file, if there is one; done gives it back.
-func (t *transfers) begin(integrationID int64) (done func(), ok bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.all >= maxTransfers || t.each[integrationID] >= maxTransfersEach {
+// begin takes a place, if there is one; done gives it back.
+func (p *places) begin(integrationID int64) (done func(), ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.inAll > 0 && p.all >= p.inAll || p.each[integrationID] >= p.perOne {
 		return nil, false
 	}
-	if t.each == nil {
-		t.each = map[int64]int{}
+	if p.each == nil {
+		p.each = map[int64]int{}
 	}
-	t.all++
-	t.each[integrationID]++
+	p.all++
+	p.each[integrationID]++
 	return func() {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		t.all--
-		if t.each[integrationID]--; t.each[integrationID] == 0 {
-			delete(t.each, integrationID)
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.all--
+		if p.each[integrationID]--; p.each[integrationID] == 0 {
+			delete(p.each, integrationID)
 		}
 	}, true
+}
+
+func (p *places) count(integrationID int64) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.each[integrationID]
 }

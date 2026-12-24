@@ -192,6 +192,10 @@ export interface ChatList {
    */
   syncing: boolean
   progress: number /* int */
+  /**
+   * Closed lists the refs no integration may be given, whatever it is granted.
+   */
+  closed?: string[]
 }
 export interface SetFilterRequest {
   mode: sources.FilterMode
@@ -469,4 +473,48 @@ export interface IntegrationLogEntry {
   source_id?: number | null
   chat_ref: string
   chat_name: string
+}
+/**
+ * ApprovalList is what waits for the owner's click, the oldest first.
+ */
+export interface ApprovalList {
+  approvals: Approval[]
+}
+/**
+ * Approval is one message or action a program asks the owner to allow. Its text is the program's own.
+ */
+export interface Approval {
+  id: number /* int64 */
+  kind: 'send' | 'confirmation'
+  integration_id: number /* int64 */
+  integration_name: string
+  source_name: string
+  chat_name: string
+  chat_kind: '' | 'person' | 'group' | 'channel'
+  text: string
+  quoted: ApprovalQuote | null
+  file: ApprovalFile | null
+  asked_at: string
+  expires_at: string
+}
+/**
+ * ApprovalFile describes the file of a message that waits.
+ */
+export interface ApprovalFile {
+  kind: string
+  mime: string // what the program said it is
+  name: string
+  size: number /* int64 */
+  /**
+   * Preview says the file route shows it in place, as a picture, rather than saving it.
+   */
+  preview: boolean
+}
+/**
+ * ApprovalQuote is the message a waiting one answers.
+ */
+export interface ApprovalQuote {
+  by: 'owner' | 'other' | 'unknown'
+  text: string
+  files: string[]
 }

@@ -126,6 +126,23 @@ describe('An integration', () => {
     expect(sent(calls, 'PUT')).toEqual((asks ? [body, { ...body, code: '123456' }] : [body]).map((b) => ['/api/integrations/1/grants/2', b]))
   })
 
+  it('does not offer a chat that no integration may be given', async () => {
+    const { routes } = server({ ...helper, grants: [{ ...grant, source_id: 4, chats: ['bruno'] }] })
+    const chat = (ref: string, name: string) => ({ ref, name, kind: 'person', selected: false })
+    const { user, ui } = await open({
+      ...routes,
+      'GET /api/sources/4/chats': {
+        chats: [chat('bruno', 'Bruno'), chat('user:777000', 'Login notices')],
+        syncing: false,
+        progress: 0,
+        closed: ['user:777000'],
+      },
+    })
+    await user.click(await ui.findByRole('button', { name: 'Edit access to Home' }))
+    expect(await ui.findByRole('checkbox', { name: /Bruno/ })).toBeInTheDocument()
+    expect(ui.queryByRole('checkbox', { name: /Login notices/ })).not.toBeInTheDocument()
+  })
+
   it('adds a second account and removes one, after asking', async () => {
     const { answer, routes } = server()
     const second = { ...grant, source_id: 4, chats: ['bruno'] }

@@ -7,7 +7,8 @@ export const AreaSettings = 'settings'
 export const AreaAgents = 'agents'
 export const AreaSources = 'sources'
 export const AreaOutputs = 'outputs'
-export type Area = typeof AreaSettings | typeof AreaAgents | typeof AreaSources | typeof AreaOutputs
+export const AreaIntegrations = 'integrations'
+export type Area = typeof AreaSettings | typeof AreaAgents | typeof AreaSources | typeof AreaOutputs | typeof AreaIntegrations
 /**
  * SeverityError means something does not work.
  */
@@ -22,7 +23,8 @@ export const SeverityWarning = 'warning'
 export const SeverityInfo = 'info'
 export type Severity = typeof SeverityError | typeof SeverityWarning | typeof SeverityInfo
 /**
- * Issue is one problem, with what to do about it. Subject is the setting or the name of the agent, source or output.
+ * Issue is one problem, with what to do about it. Subject is the setting or the name of the agent, source, output or
+ * integration.
  */
 export interface Issue {
   area: Area

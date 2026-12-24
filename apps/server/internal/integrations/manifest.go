@@ -50,10 +50,15 @@ const (
 
 var commandName = regexp.MustCompile(`^[!/#.][a-z][a-z0-9_+-]{0,31}$`)
 
-// misleading reports control or format characters, such as bidi overrides and zero-width ones, which
-// could make the approval screen show something other than what the text says.
+// unseen are characters that are neither control nor format ones, and break a line or show as nothing: the line
+// and paragraph separators, the combining grapheme joiner, the Hangul fillers and the blank braille pattern.
+const unseen = "\u2028\u2029\u034f\u115f\u1160\u3164\uffa0\u2800"
+
+// misleading reports control or format characters, such as bidi overrides and zero-width ones, the unseen ones,
+// and whatever else is hidden, which could make the approval screen show something other than what the text says.
 func misleading(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf) })
+	_, found := hidden(s)
+	return found || strings.ContainsAny(s, unseen) || strings.ContainsFunc(s, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Cf) })
 }
 
 func (m Manifest) Validate() error {

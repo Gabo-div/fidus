@@ -19,6 +19,7 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 )
 
@@ -118,9 +119,14 @@ func (m *Manager) Kinds() []transport.Kind {
 		transport.KindSticker, transport.KindDocument}
 }
 
+// Takes says whether a file of this kind can be sent. A sticker carries no text, which would be lost without
+// anyone knowing.
+func (m *Manager) Takes(k transport.Kind, text bool) bool {
+	return slices.Contains(m.Kinds(), k) && (!text || k != transport.KindSticker)
+}
+
 func (m *Manager) Send(ctx context.Context, sourceID int64, o transport.Outgoing) (string, error) {
-	// A sticker carries no text, which would be lost without anyone knowing.
-	if f := o.File; f != nil && (!slices.Contains(m.Kinds(), f.Kind) || (o.Text != "" && f.Kind == transport.KindSticker)) {
+	if f := o.File; f != nil && !m.Takes(f.Kind, o.Text != "") {
 		return "", transport.ErrUnsupported
 	}
 	randomID, err := strconv.ParseInt(o.SendID, 10, 64)
@@ -302,6 +308,10 @@ func (m *Manager) conn(id int64) *conn {
 // peer is the API and the address of a chat of a signed-in source: as last seen, as raw holds it, or else after
 // listing the chats once.
 func (m *Manager) peer(ctx context.Context, id int64, ref string, raw []byte) (*tg.Client, *conn, tg.InputPeerClass, error) {
+	// Everything that reaches a chat for an integration comes through here.
+	if transport.Closed(sources.KindTelegram, ref) {
+		return nil, nil, nil, transport.ErrUnknownChat
+	}
 	api, c := m.connected(id), m.conn(id)
 	if api == nil || c == nil {
 		return nil, nil, nil, transport.ErrNotConnected

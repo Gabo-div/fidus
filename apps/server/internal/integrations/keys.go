@@ -49,11 +49,20 @@ func (s *Store) IssueKey(ctx context.Context, id int64, keepOld time.Duration, c
 		if code == NoCode {
 			return edit{}, ErrNeedsCode
 		}
+		// Ending the old key at once revokes it, and what was asked with it.
+		if keepOld == 0 {
+			if err := void(ctx, tx, at, "capability", `integration_id = ?`, id); err != nil {
+				return edit{}, err
+			}
+		}
 		k, e, err = addKey(ctx, tx, at, id, secret, keepOld)
 		return e, err
 	})
 	if err != nil {
 		return Key{}, "", err
+	}
+	if keepOld == 0 {
+		s.narrowed()
 	}
 	return k, secret, nil
 }
@@ -120,9 +129,16 @@ func (s *Store) Keys(ctx context.Context, id int64) ([]Key, error) {
 
 // RevokeKeys ends every key of one integration at once.
 func (s *Store) RevokeKeys(ctx context.Context, id int64) error {
-	return s.change(ctx, id, func(*sql.Tx, Integration, time.Time) (edit, error) {
+	err := s.change(ctx, id, func(tx *sql.Tx, _ Integration, at time.Time) (edit, error) {
+		if err := void(ctx, tx, at, "capability", `integration_id = ?`, id); err != nil {
+			return edit{}, err
+		}
 		return edit{action: "keys_revoked", query: `DELETE FROM integration_keys WHERE integration_id = ?`, args: []any{id}}, nil
 	})
+	if err == nil {
+		s.narrowed()
+	}
+	return err
 }
 
 // VerifyKey returns the integration a secret belongs to, paused or not, and notes that the key was used, at most

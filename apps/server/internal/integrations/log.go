@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -15,12 +16,18 @@ const (
 const (
 	resultOK      = "ok"
 	resultRefused = "refused"
+	resultFailed  = "failed"
 	// resultReserved is a send that has taken its place in the limits and not finished yet.
 	resultReserved = "reserved"
+	// The owner's part in a held send or a confirmation. A held send's own entry ends as rejected or expired.
+	resultAsked    = "asked"
+	resultApproved = "approved"
+	resultRejected = "rejected"
+	resultExpired  = "expired"
 )
 
 var (
-	ErrResult      = errors.New("integrations: a send finishes as ok, failed or unknown")
+	ErrResult      = errors.New("integrations: a send finishes as ok, failed, unknown, rejected or expired")
 	ErrNotReserved = errors.New("integrations: no send is waiting for a result")
 )
 
@@ -46,7 +53,7 @@ func record(ctx context.Context, tx *sql.Tx, at time.Time, e Entry) (int64, erro
 
 // Finish says how a reserved call ended. Whatever it says, the call still counts against the limits.
 func (s *Store) Finish(ctx context.Context, entryID int64, result string) error {
-	if result != resultOK && result != "failed" && result != "unknown" {
+	if !slices.Contains([]string{resultOK, "failed", "unknown", resultRejected, resultExpired}, result) {
 		return ErrResult
 	}
 	done, err := s.db.ExecContext(ctx, `UPDATE integration_log SET result = ? WHERE id = ? AND result = ?`,
@@ -62,6 +69,12 @@ func (s *Store) Finish(ctx context.Context, entryID int64, result string) error 
 		return ErrNotReserved
 	}
 	return nil
+}
+
+// unreserve takes back the reservation of a send that was never taken, as if it had not been asked for.
+func (s *Store) unreserve(ctx context.Context, entryID int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM integration_log WHERE id = ? AND result = ?`, entryID, resultReserved)
+	return err
 }
 
 // withdraw turns a reservation into a refusal, for a send that was allowed only to wait for the owner and

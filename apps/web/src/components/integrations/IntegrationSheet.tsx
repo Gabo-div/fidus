@@ -11,6 +11,7 @@ import { Skeleton } from '@/components/ui/Empty'
 import { useToast } from '@/components/ui/toast-context'
 import { capabilityLabel, grantSummary, isFullAccess } from '@/lib/integrations'
 import { ActivityList } from './ActivityList'
+import { Approvals } from './Approvals'
 import { ChangeRequest } from './ChangeRequest'
 import { CodeStep } from './CodeStep'
 import { emptyGrant, grantable, grantChoice, grantProblem, withSendable, type GrantDraft } from './drafts'
@@ -249,6 +250,7 @@ export function IntegrationSheet({ integration, onClose, onTogglePause, onDelete
     >
       {view.kind === 'overview' ? (
         <Focused key="overview" data-autofocus>
+          <Approvals integrationId={id} />
           {pending && (
             <ChangeRequest
               // A newer request starts over: a code typed for the old one must not approve it.

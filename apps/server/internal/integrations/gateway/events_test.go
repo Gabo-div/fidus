@@ -55,7 +55,7 @@ func newBench(t *testing.T) *bench {
 		return clock.Now()
 	})
 	b.outbox = integrations.NewOutbox(b.store, gate, b.hub, box,
-		map[sources.Kind]transport.Sender{sources.KindWhatsApp: b.platform}, clock.Now)
+		map[sources.Kind]transport.Sender{sources.KindWhatsApp: b.platform}, b.accounts, clock.Now)
 	b.server = New(Deps{Store: b.store, Gate: gate, Hub: b.hub, Sources: b.accounts, Outbox: b.outbox,
 		Files: map[sources.Kind]transport.Downloader{sources.KindWhatsApp: b.files}})
 

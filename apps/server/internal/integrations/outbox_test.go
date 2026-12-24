@@ -125,7 +125,12 @@ func (f *fake) Delete(ctx context.Context, _ int64, chat string, m transport.Own
 }
 
 func (f *fake) Kinds() []transport.Kind {
-	return []transport.Kind{transport.KindImage, transport.KindDocument, transport.KindSoundSticker}
+	return []transport.Kind{transport.KindImage, transport.KindDocument, transport.KindVoice, transport.KindSoundSticker}
+}
+
+// Takes is a platform on which a voice note carries no text.
+func (f *fake) Takes(kind transport.Kind, text bool) bool {
+	return !text || kind != transport.KindVoice
 }
 
 // hold makes every Send from now wait until what it returns is called.
@@ -165,11 +170,14 @@ type desk struct {
 	queue
 	out      *Outbox
 	platform *fake
+	// accounts is the store the outbox listens to.
+	accounts *sources.Store
 }
 
 func unstarted(t *testing.T) desk {
 	t.Helper()
 	d := desk{queue: newQueue(t), platform: newFake()}
+	d.accounts = sources.NewStore(d.db, d.clock.Now)
 	d.exec(t, `UPDATE source_chats SET name = 'Team' WHERE ref = '1'`)
 	d.out = d.outbox()
 	return d
@@ -177,7 +185,7 @@ func unstarted(t *testing.T) desk {
 
 func (d desk) outbox() *Outbox {
 	return NewOutbox(d.s, d.gate, d.hub, d.hub.box,
-		map[sources.Kind]transport.Sender{sources.KindWhatsApp: d.platform, sources.KindTelegram: d.platform}, d.clock.Now)
+		map[sources.Kind]transport.Sender{sources.KindWhatsApp: d.platform, sources.KindTelegram: d.platform}, d.accounts, d.clock.Now)
 }
 
 // start runs an outbox until the test ends.
@@ -333,17 +341,26 @@ func TestSend(t *testing.T) {
 		if _, err := d.out.Send(ctx, id, in, time.Second); !refusedFor(err, "capability") {
 			t.Fatalf("err = %v", err)
 		}
-		// Ask first is not built yet: what would wait for the owner is refused.
+		// What would start a conversation waits for the owner.
 		d.grantOn(t, id, d.source, true, []string{"1"}, SendStart)
-		if _, err := d.out.Send(ctx, id, in, time.Second); !refusedFor(err, "approval") {
-			t.Fatalf("err = %v", err)
+		if got := d.post(t, id, in, time.Second); got.State != StateWaiting {
+			t.Fatalf("sent = %+v", got)
 		}
-		if d.platform.calls() != 0 || !slices.Equal(d.results(t), []string{"refused", "refused"}) {
+		if d.platform.calls() != 0 || !slices.Equal(d.results(t), []string{"refused", "reserved", "asked"}) {
 			t.Fatalf("calls = %d, log = %v", d.platform.calls(), d.results(t))
 		}
-		// A reservation that cannot be withdrawn still ends.
-		d.grantOn(t, id, d.source, true, []string{"1"}, SendStart)
+		// A reservation that cannot be withdrawn still ends. A sticker with sound that would wait is withdrawn.
+		d.grantOn(t, id, d.source, true, []string{"1"}, SendStart, SendMedia)
 		d.clock.Advance(time.Minute)
+		picture, err := d.out.Upload(id, "image/webp", "a.webp", []byte("picture"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sound, err := d.out.Upload(id, "audio/ogg", "a.ogg", []byte("sound"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		in = SendInput{Key: "k2", Chat: in.Chat, File: picture.ID, Audio: sound.ID, Kind: transport.KindSoundSticker}
 		d.exec(t, `CREATE TRIGGER stuck BEFORE UPDATE ON integration_log WHEN NEW.result = 'refused' BEGIN SELECT RAISE(ABORT, 'no'); END`)
 		if _, err := d.out.Send(ctx, id, in, time.Second); err == nil {
 			t.Fatal("no error")
@@ -352,7 +369,7 @@ func TestSend(t *testing.T) {
 		if got := d.results(t); got[len(got)-1] != "failed" {
 			t.Fatalf("log = %v", got)
 		}
-		d.grantOn(t, id, d.source, false, []string{"1"}, SendStart)
+		d.grantOn(t, id, d.source, false, []string{"1"}, SendStart, SendMedia)
 		// The key was left free.
 		if got := d.post(t, id, in, settles); got.State != StateSent || d.platform.calls() != 1 {
 			t.Fatalf("sent = %+v", got)
@@ -365,21 +382,36 @@ func TestSend(t *testing.T) {
 		id := d.program(t, "Helper", nil)
 		d.grantOn(t, id, d.source, true, []string{"1"}, SendStart)
 		chat := d.chat(t, id, "1")
-		for n := range 100 {
-			in := SendInput{Key: strconv.Itoa(n), Chat: chat, Text: "hello"}
-			if _, err := d.out.Send(ctx, id, in, time.Second); !refusedFor(err, "approval") {
+		ask := func(key string) (Sent, error) {
+			return d.out.Send(ctx, id, SendInput{Key: key, Chat: chat, Text: "hello"}, time.Second)
+		}
+		for n := range 5 {
+			if got, err := ask(strconv.Itoa(n)); err != nil || got.State != StateWaiting {
+				t.Fatalf("sent = %+v, %v", got, err)
+			}
+		}
+		for n := 5; n < 100; n++ {
+			if _, err := ask(strconv.Itoa(n)); !refusedFor(err, "approvals") {
 				t.Fatalf("err = %v", err)
 			}
 		}
-		if got := d.results(t); !slices.Equal(got, []string{"refused"}) {
-			t.Fatalf("log = %v", got)
+		refused := func() (n int) {
+			for _, result := range d.results(t) {
+				if result == "refused" {
+					n++
+				}
+			}
+			return n
+		}
+		if got := refused(); got != 1 {
+			t.Fatalf("log = %v", d.results(t))
 		}
 		d.clock.Advance(time.Minute)
-		if _, err := d.out.Send(ctx, id, SendInput{Key: "later", Chat: chat, Text: "hello"}, time.Second); !refusedFor(err, "approval") {
+		if _, err := ask("later"); !refusedFor(err, "approvals") {
 			t.Fatalf("err = %v", err)
 		}
-		if got := d.results(t); !slices.Equal(got, []string{"refused", "refused"}) || d.platform.calls() != 0 {
-			t.Fatalf("log = %v", got)
+		if refused() != 2 || d.platform.calls() != 0 {
+			t.Fatalf("log = %v", d.results(t))
 		}
 	})
 
@@ -602,7 +634,7 @@ func TestSendChecksAgain(t *testing.T) {
 		{"all paused", func(t *testing.T, d desk, _ int64) { must(t, d.s.PauseAll(ctx, true)) }},
 		{"source off", func(t *testing.T, d desk, _ int64) {
 			off := false
-			_, err := sources.NewStore(d.db, d.clock.Now).Update(ctx, d.source, sources.Patch{Enabled: &off})
+			_, err := d.accounts.Update(ctx, d.source, sources.Patch{Enabled: &off})
 			must(t, err)
 		}},
 		{"grant removed", func(t *testing.T, d desk, id int64) { must(t, d.s.RemoveGrant(ctx, id, d.source)) }},
@@ -611,7 +643,7 @@ func TestSendChecksAgain(t *testing.T) {
 		{"asks first since", func(t *testing.T, d desk, id int64) { d.grantOn(t, id, d.source, true, []string{"1"}, SendStart) }},
 		{"account switched", func(t *testing.T, d desk, id int64) {
 			d.exec(t, `UPDATE sources SET account = '+1000'`)
-			_, err := sources.NewStore(d.db, d.clock.Now).Connect(ctx, d.source, "+2000", nil)
+			_, err := d.accounts.Connect(ctx, d.source, "+2000", nil)
 			must(t, err)
 			// Granted again on the new account before the message goes out.
 			d.exec(t, `INSERT INTO source_chats (source_id, ref, name, kind) VALUES (?, '1', 'Team', 'group')`, d.source)
@@ -954,7 +986,7 @@ func TestReactEditDelete(t *testing.T) {
 
 	// Another account on the source: its message of that id may be the owner's own.
 	d.exec(t, `UPDATE sources SET account = '+1000'`)
-	if _, err := sources.NewStore(d.db, d.clock.Now).Connect(ctx, d.source, "+2000", nil); err != nil {
+	if _, err := d.accounts.Connect(ctx, d.source, "+2000", nil); err != nil {
 		t.Fatal(err)
 	}
 	notFound("edit after the account switched", d.out.Edit(ctx, id, sent.ID, "x"))

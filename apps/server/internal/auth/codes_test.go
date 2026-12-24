@@ -39,3 +39,30 @@ func TestWrongCodesRunOutForTheDay(t *testing.T) {
 		t.Fatalf("a day later: %v", err)
 	}
 }
+
+func TestWrongCodes(t *testing.T) {
+	t.Parallel()
+	clock := testutil.NewClock()
+	l := NewCodeLimiter(clock.Now)
+	try := func(err error) { _ = l.Try(func() error { return err }) }
+	want := func(step string, count int, last time.Time) {
+		t.Helper()
+		if n, at := l.Wrong(); n != count || !at.Equal(last) {
+			t.Errorf("%s: %d at %v, want %d at %v", step, n, at, count, last)
+		}
+	}
+	want("none yet", 0, time.Time{})
+	first := clock.Now()
+	try(ErrWrongCode)
+	try(nil)
+	try(errors.New("the database is busy"))
+	want("only wrong ones count", 1, first)
+	clock.Advance(time.Hour)
+	second := clock.Now()
+	try(ErrWrongCode)
+	want("two", 2, second)
+	clock.Advance(23 * time.Hour)
+	want("the first a day old", 1, second)
+	clock.Advance(time.Hour)
+	want("both", 0, time.Time{})
+}
