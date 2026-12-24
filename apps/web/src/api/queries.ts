@@ -334,11 +334,14 @@ export function useDeleteSource() {
 }
 
 // useSourceChats keeps asking while a newly linked account is still sending its chats, or while none has arrived yet.
-export function useSourceChats(id: number | null, { poll = false }: { poll?: boolean } = {}) {
+// botOf is the integration whose bot the account is: a bot is not a source, so its integration answers for it.
+export function useSourceChats(id: number | null, { poll = false, botOf }: { poll?: boolean; botOf?: number } = {}) {
   return useQuery({
     queryKey: keys.chats(id ?? 0),
-    queryFn: ({ signal }) => api.sourceChats(id!, signal),
+    queryFn: ({ signal }) => (botOf === undefined ? api.sourceChats(id!, signal) : api.integrationBotChats(botOf, signal)),
     enabled: id !== null,
+    // Anyone may have written to a bot since it was last asked.
+    ...(botOf !== undefined && { staleTime: 0 }),
     refetchInterval: (q) => (poll && (q.state.data?.syncing || (q.state.data?.chats.length ?? 0) === 0) ? 2000 : false),
   })
 }
@@ -586,8 +589,9 @@ export function useSetReviewSettings() {
   })
 }
 
-export function useIntegrations() {
-  return useQuery({ queryKey: keys.integrations, queryFn: ({ signal }) => api.listIntegrations(signal) })
+// every asks again while something is expected to change on its own.
+export function useIntegrations({ every = false }: { every?: number | false } = {}) {
+  return useQuery({ queryKey: keys.integrations, queryFn: ({ signal }) => api.listIntegrations(signal), refetchInterval: every })
 }
 
 // putIntegration shows an answer in the list before it is read again. Only the integration goes in, never a secret.
@@ -700,6 +704,40 @@ export function useDecideChange() {
   return useMutation({
     mutationFn: ({ id, approve, body }: { id: number; approve: boolean; body: T.DecideChangeRequest }) => api.decideIntegrationChange(id, approve, body),
     ...integrationAnswer(client),
+  })
+}
+
+export function useSetBot() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: T.SetBotRequest }) => api.setIntegrationBot(id, body),
+    // The token goes with the request: it is neither kept here nor sent later.
+    gcTime: 0,
+    networkMode: 'always',
+    // The link to press Start with decides who is "me", so only the integration goes into the list.
+    onSuccess: ({ start: _start, ...next }) => putIntegration(client, next),
+    onSettled: staleIntegrations(client),
+  })
+}
+
+export function useStartBot() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: T.BotStartRequest }) => api.startIntegrationBot(id, body),
+    gcTime: 0,
+    networkMode: 'always',
+    onSettled: staleIntegrations(client),
+  })
+}
+
+export function useRemoveBot() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: number) => api.removeIntegrationBot(id),
+    ...optimistic<number, T.IntegrationList>(keys.integrations, (old, id) => ({
+      ...old,
+      integrations: old.integrations.map((i) => (i.id === id ? { ...i, bot: null, grants: i.grants.filter((g) => g.source_id !== i.bot?.source_id) } : i)),
+    }))(client),
   })
 }
 

@@ -185,7 +185,8 @@ func unstarted(t *testing.T) desk {
 
 func (d desk) outbox() *Outbox {
 	return NewOutbox(d.s, d.gate, d.hub, d.hub.box,
-		map[sources.Kind]transport.Sender{sources.KindWhatsApp: d.platform, sources.KindTelegram: d.platform}, d.accounts, d.clock.Now)
+		map[sources.Kind]transport.Sender{sources.KindWhatsApp: d.platform, sources.KindTelegram: d.platform,
+			sources.KindTelegramBot: d.platform}, d.accounts, d.clock.Now)
 }
 
 // start runs an outbox until the test ends.
@@ -649,11 +650,11 @@ func TestSendChecksAgain(t *testing.T) {
 			d.exec(t, `INSERT INTO source_chats (source_id, ref, name, kind) VALUES (?, '1', 'Team', 'group')`, d.source)
 			d.grantOn(t, id, d.source, false, []string{"1"}, SendStart)
 		}},
-		{"integration deleted", func(t *testing.T, d desk, id int64) { must(t, d.s.Delete(ctx, id)) }},
+		{"integration deleted", func(t *testing.T, d desk, id int64) { must(t, errOf(d.s.Delete(ctx, id))) }},
 		{"key revoked", func(t *testing.T, d desk, id int64) { must(t, d.s.RevokeKeys(ctx, id)) }},
 		// The next one made gets the id of the one deleted, and may send there itself.
 		{"another integration under its id", func(t *testing.T, d desk, id int64) {
-			must(t, d.s.Delete(ctx, id))
+			must(t, errOf(d.s.Delete(ctx, id)))
 			if next := d.program(t, "Next", []string{"1"}, SendStart); next != id {
 				t.Fatalf("id = %d, want %d again", next, id)
 			}

@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 import type { Source } from '@/api/client'
 import { useSourceChats } from '@/api/queries'
 import type { Manifest } from '@/api/types/integrations'
+import { BrandIcon } from '@/components/brand/Brand'
 import { ChatPicker } from '@/components/sources/ChatPicker'
 import { useChatListing } from '@/components/sources/useChatListing'
 import { SOURCE_KINDS } from '@/components/tasks/sourceMeta'
@@ -12,8 +13,9 @@ import { Select } from '@/components/ui/Select'
 import { Switch } from '@/components/ui/Switch'
 import { PRESETS } from '@/lib/integrations'
 import { Capabilities, Choice, legend } from './Choice'
-import { canSend, grantable, grantChoice, MAX_CHATS, presetCapabilities, toggled, warnsFullAccess, withSendable, type GrantDraft } from './drafts'
+import { canSend, grantable, grantChoice, manifestFor, MAX_CHATS, presetCapabilities, toggled, warnsFullAccess, withSendable, type GrantDraft } from './drafts'
 import { FullAccessWarning } from './FullAccessWarning'
+import { GROUP_PRIVACY } from './parts'
 
 const ASK = 'Ask me before it starts a conversation'
 const RECEIVES = ['events.commands', 'events.mine', 'events.messages']
@@ -30,15 +32,16 @@ function state(source: Source) {
   return source.status === 'error' ? 'Not working' : 'Disconnected'
 }
 
-type ChatsProps = { source: Source; value: GrantDraft; onChange: (v: GrantDraft) => void; people: boolean }
+type ChatsProps = { source: Source; value: GrantDraft; onChange: (v: GrantDraft) => void; people: boolean; botOf?: number }
 
 // Chats chooses the chats it works in and the people who may command it, from one reading of the account's chats.
-function Chats({ source, value, onChange, people }: ChatsProps) {
-  const query = useSourceChats(source.id)
+function Chats({ source, value, onChange, people, botOf }: ChatsProps) {
+  const query = useSourceChats(source.id, { botOf })
   // Channels are left out: hardly anyone can write in one.
-  const listing = useChatListing(source, { channels: false })
+  const listing = useChatListing(source, { channels: false, botOf })
   // The server refuses a grant that holds one of these.
   const offered = listing.chats?.filter((c) => !query.data?.closed?.includes(c.ref))
+  const botInGroup = source.kind === 'telegram_bot' && offered?.some((c) => c.kind === 'group' && value.chats.includes(c.ref))
 
   if (query.isError && !query.data)
     return (
@@ -65,6 +68,7 @@ function Chats({ source, value, onChange, people }: ChatsProps) {
           <span className="text-[12.5px] text-muted">
             {value.chats.length} of at most {MAX_CHATS} chosen
           </span>
+          {botInGroup && <p className="text-[12.5px] leading-[17px] text-muted">{GROUP_PRIVACY}</p>}
         </fieldset>
       )}
       {people && (
@@ -90,14 +94,18 @@ type Props = {
   onChange: (v: GrantDraft) => void
   // lockSource keeps the account of a grant that already exists.
   lockSource?: boolean
+  // integration is whose bot is among the sources.
+  integration?: number
 }
 
 // GrantForm chooses what an integration gets on one account.
-export function GrantForm({ manifest, sources, value, onChange, lockSource }: Props) {
+export function GrantForm({ manifest: asked, sources, value, onChange, lockSource, integration }: Props) {
   // A page may show one form for each account, and their radios must not share a group.
   const id = useId()
   const accounts = grantable(sources)
   const source = accounts.find((s) => s.id === value.source_id)
+  const bot = source?.kind === 'telegram_bot'
+  const manifest = manifestFor(asked, source)
   const choice = grantChoice(value, manifest)
   const has = (c: string) => choice.capabilities.includes(c)
 
@@ -126,32 +134,46 @@ export function GrantForm({ manifest, sources, value, onChange, lockSource }: Pr
           disabled={lockSource}
           value={source ? String(source.id) : ''}
           placeholder={lockSource ? 'Removed account' : 'Choose an account'}
-          options={accounts.map((s) => ({ value: String(s.id), label: `${s.name} (${SOURCE_KINDS[s.kind].label})`, hint: state(s) }))}
-          onChange={(account) => onChange({ ...value, source_id: Number(account), chats: [], people: [] })}
+          options={accounts.map((s) => ({
+            value: String(s.id),
+            label: `${s.name} (${SOURCE_KINDS[s.kind].label})`,
+            hint: state(s),
+            icon: <BrandIcon brand={s.kind} size={16} />,
+          }))}
+          onChange={(account) => {
+            const next = { ...value, source_id: Number(account), chats: [], people: [] }
+            const toBot = accounts.some((s) => s.id === next.source_id && s.kind === 'telegram_bot')
+            // A bot is never given every chat, so neither that choice nor the preset that makes it is carried over.
+            onChange(toBot ? { ...next, all_chats: false, preset: undefined } : next)
+          }}
         />
       </Field>
       {source && (
         <>
-          <div className="flex flex-col gap-2.5">
-            <fieldset className="flex min-w-0 flex-col gap-2.5">
-              <legend className={legend}>Where it works</legend>
-              {[false, true].map((all) => (
-                <Choice
-                  key={String(all)}
-                  type="radio"
-                  name={`${id}-scope`}
-                  label={all ? 'Every chat' : 'Only some chats'}
-                  hint={all ? 'New ones included.' : undefined}
-                  checked={value.all_chats === all}
-                  onChange={() => onChange({ ...value, all_chats: all, preset: undefined })}
-                />
-              ))}
-            </fieldset>
-            <p className="text-[12.5px] leading-[17px] text-muted">These chats are separate from the ones Fidus's agents read.</p>
-          </div>
+          {bot ? (
+            <p className="text-[12.5px] leading-[17px] text-muted">People and groups that wrote to it appear here. They get nothing until you choose them.</p>
+          ) : (
+            <div className="flex flex-col gap-2.5">
+              <fieldset className="flex min-w-0 flex-col gap-2.5">
+                <legend className={legend}>Where it works</legend>
+                {[false, true].map((all) => (
+                  <Choice
+                    key={String(all)}
+                    type="radio"
+                    name={`${id}-scope`}
+                    label={all ? 'Every chat' : 'Only some chats'}
+                    hint={all ? 'New ones included.' : undefined}
+                    checked={value.all_chats === all}
+                    onChange={() => onChange({ ...value, all_chats: all, preset: undefined })}
+                  />
+                ))}
+              </fieldset>
+              <p className="text-[12.5px] leading-[17px] text-muted">These chats are separate from the ones Fidus's agents read.</p>
+            </div>
+          )}
           <fieldset className="flex min-w-0 flex-col gap-2.5">
             <legend className={legend}>Preset</legend>
-            {PRESETS.map((p) => {
+            {PRESETS.filter((p) => !bot || !p.all_chats).map((p) => {
               const capabilities = presetCapabilities(p, manifest)
               return (
                 <Choice
@@ -179,7 +201,14 @@ export function GrantForm({ manifest, sources, value, onChange, lockSource }: Pr
           </fieldset>
           {warnsFullAccess(value, manifest) && <FullAccessWarning />}
           {(!value.all_chats || choice.commands_from === 'people') && (
-            <Chats key={source.id} source={source} value={value} onChange={onChange} people={choice.commands_from === 'people'} />
+            <Chats
+              key={source.id}
+              source={source}
+              value={value}
+              onChange={onChange}
+              people={choice.commands_from === 'people'}
+              botOf={bot ? integration : undefined}
+            />
           )}
           <div role="group" aria-label="Permissions" className="flex flex-col gap-3">
             <span className="text-[15px] font-semibold">Permissions</span>
@@ -216,6 +245,7 @@ export function GrantForm({ manifest, sources, value, onChange, lockSource }: Pr
               <p className="text-[12.5px] leading-[17px] text-muted">
                 While it is on, a message that starts a conversation waits in Integrations until you send it, for up to 10 minutes. A reply skips the wait only
                 with the permission to reply and within 10 minutes of the message it answers.
+                {bot && ' Messages to you never wait.'}
               </p>
             </div>
           )}

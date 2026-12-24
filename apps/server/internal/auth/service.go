@@ -20,6 +20,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
+	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 )
 
 const (
@@ -125,8 +126,8 @@ func (s *Service) SetOwner(ctx context.Context, username, password string) (Enro
 	return e, s.SaveOwner(ctx, username, password, e)
 }
 
-// SaveOwner stores the owner with an enrollment the owner already confirmed, ends every session and deletes every
-// MCP token and integration key.
+// SaveOwner stores the owner with an enrollment the owner already confirmed, ends every session, deletes every
+// MCP token and integration key and forgets who owns each integration's bot.
 func (s *Service) SaveOwner(ctx context.Context, username, password string, e Enrollment) error {
 	if err := CheckUsername(username); err != nil {
 		return err
@@ -162,6 +163,10 @@ func (s *Service) SaveOwner(ctx context.Context, username, password string, e En
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM integration_keys`); err != nil {
+		return err
+	}
+	// Nor may whoever was the owner of a bot's chat run anything from it.
+	if err := sources.ForgetBotOwner(ctx, tx, s.now(), `TRUE`); err != nil {
 		return err
 	}
 	// A chat linked under the old owner must not keep receiving summaries or pressing buttons: each output waits

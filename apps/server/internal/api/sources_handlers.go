@@ -228,16 +228,22 @@ func (h *handlers) sourceChats(c *gin.Context) {
 		sourceFailed(c, err)
 		return
 	}
-	out := ChatList{Chats: chats}
-	for _, chat := range chats {
-		if transport.Closed(src.Kind, chat.Ref) {
-			out.Closed = append(out.Closed, chat.Ref)
-		}
-	}
+	out := ChatList{Chats: chats, Closed: closedRefs(src.Kind, chats)}
 	if s := h.d.ChatSync[src.Kind]; s != nil {
 		out.Syncing, out.Progress = s.ChatSync(id)
 	}
 	c.JSON(http.StatusOK, out)
+}
+
+// closedRefs lists the chats that no integration may be given, which the picker shows as such.
+func closedRefs(kind sources.Kind, chats []sources.Chat) []string {
+	var out []string
+	for _, chat := range chats {
+		if transport.Closed(kind, chat.Ref) {
+			out = append(out, chat.Ref)
+		}
+	}
+	return out
 }
 
 // listEvery is how often opening the chat list asks the service again; the dialog polls every couple of seconds.

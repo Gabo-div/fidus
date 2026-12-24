@@ -189,6 +189,10 @@ export const api = {
   listApprovals: (signal?: AbortSignal) => request<T.ApprovalList>('GET', '/api/integrations/approvals', undefined, signal),
   decideApproval: (id: number, approve: boolean) => request('POST', `/api/integrations/approvals/${id}/${approve ? 'approve' : 'reject'}`),
   integrationLog: (id: number, signal?: AbortSignal) => request<T.IntegrationLog>('GET', `/api/integrations/${id}/log`, undefined, signal),
+  setIntegrationBot: (id: number, body: T.SetBotRequest) => request<T.SetBotAnswer>('PUT', `/api/integrations/${id}/bot`, body),
+  startIntegrationBot: (id: number, body: T.BotStartRequest) => request<T.BotStartLink>('POST', `/api/integrations/${id}/bot/start`, body),
+  removeIntegrationBot: (id: number) => request('DELETE', `/api/integrations/${id}/bot`),
+  integrationBotChats: (id: number, signal?: AbortSignal) => request<T.ChatList>('GET', `/api/integrations/${id}/bot/chats`, undefined, signal),
 
   healthChecks: (signal?: AbortSignal) => request<HealthReport>('GET', '/api/health/checks', undefined, signal),
   activity: (limit: number, signal?: AbortSignal) => request<T.ActivityList>('GET', `/api/activity?limit=${limit}`, undefined, signal),

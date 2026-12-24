@@ -165,6 +165,7 @@ func NewOutbox(s *Store, g *Gate, h *Hub, box *secretbox.Box, senders map[source
 		o.changed()
 	}
 	s.onNarrow = o.changed
+	s.onAccountStop = accounts.Stopped
 	s.holding = o.holding
 	return o
 }

@@ -3,6 +3,8 @@ import type { Source } from '@/api/client'
 export const SOURCE_KINDS = {
   gmail: { label: 'Gmail', hint: 'Email from a Google account', items: ['sender', 'senders'] },
   telegram: { label: 'Telegram', hint: 'Chats and groups from your account', items: ['chat', 'chats'] },
+  // Not a source the owner adds: it is one integration's, and is only named where access to it is given.
+  telegram_bot: { label: 'Telegram bot', hint: "An integration's own bot", items: ['chat', 'chats'] },
   whatsapp: { label: 'WhatsApp', hint: 'Chats, linked as a device', items: ['chat', 'chats'] },
   github: { label: 'GitHub', hint: 'Notifications: issues, PRs and reviews', items: ['repository', 'repositories'] },
   jira: { label: 'Jira', hint: 'Issues you are assigned, report or watch', items: ['project', 'projects'] },
@@ -13,7 +15,7 @@ export const SOURCE_KINDS = {
 } as const
 
 // Only chat apps mix people, groups and channels; work sources list one kind of thing, so the type filter would be noise.
-const TYPED = new Set<Source['kind']>(['telegram', 'whatsapp', 'slack'])
+const TYPED = new Set<Source['kind']>(['telegram', 'telegram_bot', 'whatsapp', 'slack'])
 
 export function sourceItems(kind: Source['kind']) {
   const [one, many] = SOURCE_KINDS[kind].items

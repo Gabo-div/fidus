@@ -55,6 +55,15 @@ type TelegramLink interface {
 	Disconnect(ctx context.Context, sourceID int64) error
 }
 
+// BotAccounts is what reads the integrations' own bots.
+type BotAccounts interface {
+	// Check asks Telegram whose token this is; telegrambot.ErrBadToken when it is nobody's.
+	Check(ctx context.Context, token string) (id int64, username string, err error)
+	Seal(sourceID int64, token string) ([]byte, error)
+	// Restart reads a bot afresh, or stops reading one that is gone.
+	Restart(sourceID int64)
+}
+
 // ChatPictures downloads the profile picture of one of a source's chats; pictures.ErrNone means it has none.
 type ChatPictures interface {
 	Picture(ctx context.Context, sourceID int64, ref string) ([]byte, error)
@@ -111,6 +120,8 @@ type Deps struct {
 	CodeLimiter *auth.CodeLimiter
 	// Outbox holds what waits for the owner's click; nil when integrations are off.
 	Outbox *integrations.Outbox
+	// Bots is the transport of the integrations' own bots; nil when integrations are off.
+	Bots BotAccounts
 }
 
 func NewHandler(d Deps) http.Handler {
@@ -229,6 +240,10 @@ func NewHandler(d Deps) http.Handler {
 	managed.POST("/integrations/:id/change/approve", h.approveChange)
 	managed.POST("/integrations/:id/change/reject", h.rejectChange)
 	managed.GET("/integrations/:id/log", h.integrationLog)
+	managed.PUT("/integrations/:id/bot", h.setIntegrationBot)
+	managed.POST("/integrations/:id/bot/start", h.startIntegrationBot)
+	managed.DELETE("/integrations/:id/bot", h.removeIntegrationBot)
+	managed.GET("/integrations/:id/bot/chats", h.integrationBotChats)
 
 	// Outside agents read Fidus here with a token the owner created, never with the session cookie.
 	engine.POST("/mcp", h.mcpAccess, gin.WrapH(noStore(d.MCP)))

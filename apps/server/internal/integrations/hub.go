@@ -61,6 +61,9 @@ func (h *Hub) Publish(ctx context.Context, m transport.Message) (bool, error) {
 			return false, err
 		}
 	}
+	if taken, err := h.gate.botsTake(ctx, inbound(m)); err != nil || taken {
+		return taken, err
+	}
 	routing, err := h.gate.Route(ctx, inbound(m))
 	if err != nil {
 		return false, err

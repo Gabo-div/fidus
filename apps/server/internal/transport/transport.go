@@ -5,7 +5,9 @@ package transport
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 )
@@ -14,6 +16,21 @@ import (
 // the login codes arrive. A sender's ref is asked the same way, being in the form of a person's chat.
 func Closed(kind sources.Kind, chatRef string) bool {
 	return kind == sources.KindTelegram && chatRef == "user:777000"
+}
+
+// OwnCommand takes a bot's own name off a leading command, as Telegram's apps write it in groups:
+// "/ping@helper_bot" is "/ping". Nothing else of the text changes, and a command named for another bot stays as
+// written, matching nothing.
+func OwnCommand(text, bot string) string {
+	end := strings.IndexFunc(text, unicode.IsSpace)
+	if end < 0 {
+		end = len(text)
+	}
+	name, to, named := strings.Cut(text[:end], "@")
+	if !named || bot == "" || !strings.HasPrefix(name, "/") || !strings.EqualFold(to, bot) {
+		return text
+	}
+	return name + text[end:]
 }
 
 // Kind is what sort of file a message carries.
@@ -66,11 +83,14 @@ type Message struct {
 	FromOwner, Edited           bool
 	Forwarded                   bool
 	SentAt                      time.Time
-	Text                        string   // only what the sender typed or captioned
-	Mentions                    []string // parts of Text that stand for a person's number, as written ("@5491100000000")
-	Files                       []File
-	Quoted                      *Quoted
-	Raw                         []byte // what its own transport needs later to answer or react to it
+	Text                        string // only what the sender typed or captioned
+	// Written is Text as its sender wrote it, when a transport changed Text; "" otherwise. What was sent is
+	// compared with this.
+	Written  string
+	Mentions []string // parts of Text that stand for a person's number, as written ("@5491100000000")
+	Files    []File
+	Quoted   *Quoted
+	Raw      []byte // what its own transport needs later to answer or react to it
 }
 
 type Publisher interface {

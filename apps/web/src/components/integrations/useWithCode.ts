@@ -33,7 +33,10 @@ export function useWithCode<Body extends object, R>(run: (body: Body & { code?: 
     busy.current = false
     setPending(false)
     // Dropped while it was on its way.
-    if (held.current === body) setState(next)
+    if (held.current !== body) return
+    setState(next)
+    // Nothing asks for it again, and it may hold a secret.
+    if (!next.open) held.current = null
   }
 
   return {

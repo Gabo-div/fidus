@@ -1,5 +1,5 @@
 import type { Source } from '@/api/client'
-import type { GrantChoice, IntegrationGrant } from '@/api/types/api'
+import type { GrantChoice, IntegrationBot, IntegrationGrant } from '@/api/types/api'
 import type { Manifest } from '@/api/types/integrations'
 import { isFullAccess, parseManifest, PRESETS } from '@/lib/integrations'
 
@@ -51,7 +51,31 @@ export const emptyGrant: GrantDraft = {
 }
 
 // Only chat accounts can be granted.
-export const grantable = (sources: Source[]) => sources.filter((s) => s.kind === 'whatsapp' || s.kind === 'telegram')
+export const grantable = (sources: Source[]) => sources.filter((s) => s.kind === 'whatsapp' || s.kind === 'telegram' || s.kind === 'telegram_bot')
+
+// withBot adds the integration's own bot to the accounts. It is not on Sources, so the integration's answer stands in.
+export function withBot(sources: Source[], bot?: IntegrationBot | null): Source[] {
+  if (!bot) return sources
+  const account: Source = {
+    id: bot.source_id,
+    name: bot.username,
+    kind: 'telegram_bot',
+    enabled: true,
+    status: bot.status,
+    account: bot.username,
+    last_error: bot.last_error,
+    instructions: '',
+    filter_mode: 'all',
+    selected_chats: 0,
+    created_at: '',
+    updated_at: '',
+  }
+  return [...sources, account]
+}
+
+// manifestFor is what can be granted on an account: a bot reads no older messages.
+export const manifestFor = (manifest: Manifest, source?: Source): Manifest =>
+  source?.kind === 'telegram_bot' ? { ...manifest, capabilities: manifest.capabilities.filter((c) => c !== 'history.read') } : manifest
 
 // sameSet ignores order, which says nothing about what a manifest asks for.
 export const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x))

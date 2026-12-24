@@ -178,7 +178,7 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 
-	src, err := s.sources.Get(ctx, source)
+	src, err := s.sources.Account(ctx, source)
 	if err != nil {
 		serverFault(w, "file", id, err)
 		return

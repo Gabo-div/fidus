@@ -2,8 +2,12 @@ package integrations
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
@@ -110,6 +114,61 @@ func (g *Gate) Route(ctx context.Context, in Inbound) (Routing, error) {
 		return Routing{}, err
 	}
 	return out, nil
+}
+
+// botsTake says whether a message that a linked Telegram account sees is for a bot of Fidus, and so is neither
+// handed out again nor left for the agents: a command that a bot runs in a group, and all of the private chat
+// with a bot, which is talk with a program.
+func (g *Gate) botsTake(ctx context.Context, in Inbound) (bool, error) {
+	var account string
+	var private bool
+	err := g.store.db.QueryRowContext(ctx, `SELECT account_id,
+			EXISTS (SELECT 1 FROM sources WHERE kind = ?3 AND 'user:' || account_id = ?2)
+		FROM sources WHERE id = ?1 AND kind = ?4`,
+		in.SourceID, in.ChatRef, sources.KindTelegramBot, sources.KindTelegram).Scan(&account, &private)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// A bot's private chats are its own, under refs that mean other chats to this account.
+	if private || !in.FromOwner || in.ChatKind != sources.ChatGroup || g.now().Sub(in.SentAt).Abs() > MaxAge {
+		return private, nil
+	}
+	rows, err := g.store.db.QueryContext(ctx, `SELECT `+grantColumns+`, i.manifest, b.owner_id, s.account
+		FROM integration_grants g
+		JOIN integrations i ON i.id = g.integration_id
+		JOIN sources s ON s.id = g.source_id
+		JOIN integration_bots b ON b.source_id = s.id AND b.integration_id = i.id
+		WHERE s.enabled AND s.status = ? AND NOT i.paused
+			AND (SELECT paused FROM integration_settings WHERE id = 1) = 0
+			AND i.id IN (SELECT integration_id FROM integration_keys WHERE `+live+`)`,
+		sources.StatusConnected, g.now().Unix())
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var column, bot string
+		var owner int64
+		grant, err := scanGrant(rows, &column, &owner, &bot)
+		if err != nil {
+			return false, err
+		}
+		var approved Manifest
+		if err := json.Unmarshal([]byte(column), &approved); err != nil {
+			return false, err
+		}
+		// As the bot sees it: the account that wrote is its "me" only if it is the one that pressed Start.
+		seen := in
+		seen.FromOwner = account == strconv.FormatInt(owner, 10)
+		seen.Text = transport.OwnCommand(in.Text, strings.TrimPrefix(bot, "@"))
+		if _, _, ok := commandOf(grant, approved, seen); ok && grant.Covers(in.ChatRef) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // deliver is what one grant gets of a message: its command, the message, or nothing.

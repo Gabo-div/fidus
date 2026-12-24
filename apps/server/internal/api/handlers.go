@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -42,6 +43,9 @@ type handlers struct {
 	d      Deps
 	cookie string
 	listed listings
+	// oneReader is held from the check to the store, where an output is made and where a bot is set or removed,
+	// so that two requests at once cannot both have one bot.
+	oneReader sync.Mutex
 }
 
 const sessionKey = "session"

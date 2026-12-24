@@ -3,6 +3,7 @@ package integrations
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,6 +93,14 @@ func TestAttention(t *testing.T) {
 			[]Attention{warning("It has access to Phone, which is not connected.")}},
 		{"an account in error", account(`status = '` + string(sources.StatusError) + `'`),
 			[]Attention{warning("It has access to Phone, which stopped working.")}},
+		{"a bot nobody started", func(t *testing.T, w world) { use(t, w); setBot(t, w.s, w.id, 555) },
+			[]Attention{info("Nobody is connected to its bot yet.")}},
+		{"a bot in error", func(t *testing.T, w world) {
+			use(t, w)
+			owned(t, w.s, w.id, 555, 7)
+			w.exec(t, `UPDATE sources SET status = 'error', last_error = 'Telegram rejected the bot''s token'
+				WHERE kind = 'telegram_bot'`)
+		}, []Attention{warning("Its bot @bot555 stopped working. Telegram rejected the bot's token.")}},
 		{"everything paused", func(t *testing.T, w world) {
 			use(t, w)
 			if err := w.s.PauseAll(context.Background(), true); err != nil {
@@ -117,6 +126,11 @@ func TestAttention(t *testing.T) {
 			for i := range got {
 				if got[i].Fix == "" {
 					t.Errorf("%q has no fix", got[i].Message)
+				}
+				// Bots are not on Sources: the owner replaces the token on the integration's page.
+				if strings.HasPrefix(got[i].Message, "Its bot") && (!strings.Contains(got[i].Fix, "token") ||
+					strings.Contains(got[i].Fix, "Sources")) {
+					t.Errorf("fix %q", got[i].Fix)
 				}
 				got[i].Fix = ""
 			}

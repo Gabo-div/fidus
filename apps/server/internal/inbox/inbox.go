@@ -31,24 +31,28 @@ func NewStore(db *sql.DB, now func() time.Time) *Store {
 }
 
 func (s *Store) Add(ctx context.Context, sourceID int64, m ingest.Message) error {
-	payload, err := json.Marshal(m)
-	if err != nil {
-		return err
+	added, err := s.insert(ctx, sourceID, m, false)
+	if err == nil && !added {
+		err = sources.ErrNotFound
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO inbox (source_id, payload, received_at) VALUES (?, ?, ?)`,
-		sourceID, string(payload), s.now().Unix())
 	return err
 }
 
 // AddIfEnabled buffers a message only while its source is on; the check and the insert are one statement,
 // so a message never lands after disabling cleared the buffer.
 func (s *Store) AddIfEnabled(ctx context.Context, sourceID int64, m ingest.Message) (bool, error) {
+	return s.insert(ctx, sourceID, m, true)
+}
+
+// insert buffers a message of a source. A bot account is not one: what it receives never reaches an agent.
+func (s *Store) insert(ctx context.Context, sourceID int64, m ingest.Message, onlyOn bool) (bool, error) {
 	payload, err := json.Marshal(m)
 	if err != nil {
 		return false, err
 	}
 	res, err := s.db.ExecContext(ctx, `INSERT INTO inbox (source_id, payload, received_at)
-		SELECT id, ?, ? FROM sources WHERE id = ? AND enabled = 1`, string(payload), s.now().Unix(), sourceID)
+		SELECT id, ?, ? FROM sources WHERE id = ? AND kind <> ? AND (enabled = 1 OR NOT ?)`,
+		string(payload), s.now().Unix(), sourceID, sources.KindTelegramBot, onlyOn)
 	if err != nil {
 		return false, err
 	}

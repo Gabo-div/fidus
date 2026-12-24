@@ -25,7 +25,8 @@ const allPausedReason = "All integrations are paused"
 
 // SourceReader looks up the accounts grants are on, and their chats.
 type SourceReader interface {
-	Get(ctx context.Context, id int64) (sources.Source, error)
+	// Account finds a bot account too, which is granted like any other.
+	Account(ctx context.Context, id int64) (sources.Source, error)
 	Chats(ctx context.Context, id int64) ([]sources.Chat, error)
 }
 
@@ -196,7 +197,7 @@ func (s *Server) describe(ctx context.Context, in integrations.Integration) (me,
 		return me{}, err
 	}
 	for _, g := range grants {
-		src, err := s.sources.Get(ctx, g.SourceID)
+		src, err := s.sources.Account(ctx, g.SourceID)
 		// Deleted since the grants were read, and the grant with it.
 		if errors.Is(err, sources.ErrNotFound) {
 			continue

@@ -140,7 +140,13 @@ func checkSource(ctx context.Context, tx *sql.Tx, g Grant) error {
 	if err != nil {
 		return err
 	}
-	if kind != sources.KindWhatsApp && kind != sources.KindTelegram {
+	switch kind {
+	case sources.KindWhatsApp, sources.KindTelegram:
+	case sources.KindTelegramBot:
+		if err := checkBot(ctx, tx, g); err != nil {
+			return err
+		}
+	default:
 		return deny("Only WhatsApp and Telegram accounts can be granted")
 	}
 	chat := func(ref string) (sources.ChatKind, error) {
@@ -171,19 +177,52 @@ func checkSource(ctx context.Context, tx *sql.Tx, g Grant) error {
 	return nil
 }
 
+// checkBot keeps a bot to its own integration and to the chats the owner names; Telegram gives a bot no history.
+func checkBot(ctx context.Context, tx *sql.Tx, g Grant) error {
+	var own bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM integration_bots WHERE source_id = ? AND integration_id = ?)`,
+		g.SourceID, g.IntegrationID).Scan(&own); err != nil {
+		return err
+	}
+	switch {
+	case !own:
+		return deny("That account does not exist")
+	case g.AllChats:
+		return deny("A bot cannot be given every chat: choose the chats")
+	case g.Has(HistoryRead):
+		return deny("A bot cannot read history")
+	}
+	return nil
+}
+
+// sharedGroups pairs each grant on a bot with those on linked Telegram accounts that cover one of its groups,
+// which Telegram names alike to every account.
+const sharedGroups = `WITH shared(bot, linked) AS (
+	SELECT b.id, l.id FROM integration_grant_chats c
+	JOIN integration_grants b ON b.id = c.grant_id
+	JOIN sources bs ON bs.id = b.source_id AND bs.kind = 'telegram_bot'
+	JOIN sources ls ON ls.kind = 'telegram'
+	JOIN integration_grants l ON l.source_id = ls.id
+	WHERE (c.chat_ref GLOB 'chat:*' OR c.chat_ref GLOB 'channel:*')
+		AND (l.all_chats OR EXISTS (SELECT 1 FROM integration_grant_chats o WHERE o.grant_id = l.id AND o.chat_ref = c.chat_ref))
+) `
+
 // clash refuses, on the caller's transaction, a state where the commands of m, held by one of this
-// integration's grants, are already another's in a shared chat. A paused integration keeps its commands.
+// integration's grants, are already another's in a shared chat, on the same account or in a group that a bot and
+// a linked account are both in. A paused integration keeps its commands.
 func clash(ctx context.Context, tx *sql.Tx, integrationID int64, m Manifest) error {
-	rows, err := tx.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, sharedGroups+`
 		SELECT o.name, o.manifest FROM integration_grants mine
-		JOIN integration_grants theirs ON theirs.source_id = mine.source_id AND theirs.integration_id <> mine.integration_id
+		JOIN integration_grants theirs ON theirs.integration_id <> mine.integration_id
 		JOIN integrations o ON o.id = theirs.integration_id
 		WHERE mine.integration_id = ?1
 			AND EXISTS (SELECT 1 FROM json_each(mine.capabilities) WHERE value = ?2)
 			AND EXISTS (SELECT 1 FROM json_each(theirs.capabilities) WHERE value = ?2)
-			AND (mine.all_chats OR theirs.all_chats OR EXISTS (
-				SELECT 1 FROM integration_grant_chats a JOIN integration_grant_chats b ON b.chat_ref = a.chat_ref
-				WHERE a.grant_id = mine.id AND b.grant_id = theirs.id))
+			AND (theirs.source_id = mine.source_id AND (mine.all_chats OR theirs.all_chats OR EXISTS (
+					SELECT 1 FROM integration_grant_chats a JOIN integration_grant_chats b ON b.chat_ref = a.chat_ref
+					WHERE a.grant_id = mine.id AND b.grant_id = theirs.id))
+				OR (mine.id, theirs.id) IN (SELECT bot, linked FROM shared)
+				OR (theirs.id, mine.id) IN (SELECT bot, linked FROM shared))
 		ORDER BY o.name, o.id`, integrationID, EventsCommands)
 	if err != nil {
 		return err
@@ -316,7 +355,32 @@ func putGrant(ctx context.Context, tx *sql.Tx, i Integration, g Grant) (Grant, e
 	if err := clash(ctx, tx, i.ID, i.Manifest); err != nil {
 		return Grant{}, err
 	}
+	if err := twice(ctx, tx, g.ID); err != nil {
+		return Grant{}, err
+	}
 	return g, nil
+}
+
+// twice refuses a grant that has its integration receive one group through both its bot and a linked account:
+// their copies of a message cannot be matched in every kind of group. It names the account that is not this one.
+func twice(ctx context.Context, tx *sql.Tx, grantID int64) error {
+	var account string
+	err := tx.QueryRowContext(ctx, sharedGroups+`
+		SELECT s.name FROM shared p
+		JOIN integration_grants b ON b.id = p.bot
+		JOIN integration_grants l ON l.id = p.linked AND l.integration_id = b.integration_id
+		JOIN sources s ON s.id = IIF(b.id = ?1, l.source_id, b.source_id)
+		WHERE ?1 IN (b.id, l.id)
+			AND EXISTS (SELECT 1 FROM json_each(b.capabilities) WHERE value IN (?2, ?3, ?4))
+			AND EXISTS (SELECT 1 FROM json_each(l.capabilities) WHERE value IN (?2, ?3, ?4))
+		ORDER BY s.name LIMIT 1`, grantID, EventsCommands, EventsMine, EventsMessages).Scan(&account)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return deny("It already gets one of these groups through %s. Choose one of the two.", account)
 }
 
 // RemoveGrant takes away everything the integration had on the source.

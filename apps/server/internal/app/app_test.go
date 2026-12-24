@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -29,6 +31,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/telegram"
+	"github.com/Gabo-div/n8n-assistant/server/internal/telegrambot"
 	"github.com/Gabo-div/n8n-assistant/server/internal/testutil"
 	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 	"github.com/Gabo-div/n8n-assistant/server/internal/whatsapp"
@@ -101,7 +104,8 @@ func TestServeIntegrationsReceive(t *testing.T) {
 		var history *integrations.History
 		var readers map[sources.Kind]transport.Historian
 		var checker *health.Checker
-		app := fxtest.New(t, Serve(), fx.Populate(&wa, &tg, &outbox, &history, &readers, &checker))
+		var bots *telegrambot.Manager
+		app := fxtest.New(t, Serve(), fx.Populate(&wa, &tg, &outbox, &history, &readers, &checker, &bots))
 		app.RequireStart()
 		if handed(wa, "publisher") != on || handed(tg, "publisher") != on || handed(tg, "resolver") != on || (outbox != nil) != on {
 			t.Errorf("switch %q: whatsapp has a publisher %v, telegram %v and a resolver %v, outbox %v",
@@ -110,6 +114,10 @@ func TestServeIntegrationsReceive(t *testing.T) {
 		if (history != nil) != on || len(readers) != 2 || (checker.Integrations != nil) != on || checker.WrongCodes == nil {
 			t.Errorf("switch %q: history %v of %d transports, health told of integrations %v and of wrong codes %v",
 				value, history != nil, len(readers), checker.Integrations != nil, checker.WrongCodes != nil)
+		}
+		// With integrations off no bot is read.
+		if (bots != nil) != on {
+			t.Errorf("switch %q: bots %v", value, bots != nil)
 		}
 		app.RequireStop()
 	}
@@ -612,4 +620,213 @@ func TestServeRunsTheOutputs(t *testing.T) {
 	if svc == nil {
 		t.Fatal("outputs service not built")
 	}
+}
+
+// botPlatform stands for the Bot API of one bot, "@helper_bot" with id 555.
+type botPlatform struct {
+	mu      sync.Mutex
+	updates []map[string]any
+	sent    []map[string]any // what sendMessage was given
+}
+
+func (p *botPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/file/bot555:") {
+		_, _ = io.WriteString(w, "the notes")
+		return
+	}
+	var in map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	var result any = true
+	switch method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]; method {
+	case "getMe":
+		result = map[string]any{"id": 555, "is_bot": true, "username": "helper_bot"}
+	case "getFile":
+		result = map[string]any{"file_id": "f1", "file_path": "documents/notes.txt", "file_size": 9}
+	case "sendMessage":
+		p.mu.Lock()
+		p.sent = append(p.sent, in)
+		result = map[string]any{"message_id": 900 + len(p.sent)}
+		p.mu.Unlock()
+	case "getUpdates":
+		offset, _ := in["offset"].(float64)
+		for waiting := []map[string]any{}; ; {
+			p.mu.Lock()
+			for _, u := range p.updates {
+				if u["update_id"].(int) >= int(offset) {
+					waiting = append(waiting, u)
+				}
+			}
+			p.mu.Unlock()
+			if len(waiting) > 0 {
+				result = waiting
+				break
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
+}
+
+// wrote adds a message of a person in their chat with the bot.
+func (p *botPlatform) wrote(user int, name string, message map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	id := len(p.updates) + 1
+	message["message_id"], message["date"] = 100+id, time.Now().Unix()
+	message["from"] = map[string]any{"id": user, "first_name": name}
+	message["chat"] = map[string]any{"id": user, "type": "private", "first_name": name}
+	p.updates = append(p.updates, map[string]any{"update_id": id, "message": message})
+}
+
+func (p *botPlatform) told() []map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]map[string]any{}, p.sent...)
+}
+
+// The owner sets an integration's bot, presses Start and writes to it; its program answers through it.
+func TestServeIntegrationsBot(t *testing.T) {
+	setEnv(t)
+	t.Setenv("ASSISTANT_INTEGRATIONS", "true")
+	t.Setenv("TELEGRAM_APP_ID", "")
+	t.Setenv("TELEGRAM_APP_HASH", "")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := &botPlatform{}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	var ln net.Listener
+	var conn *sql.DB
+	var store *integrations.Store
+	var owner *auth.Service
+	app := fxtest.New(t, Serve(), fx.Populate(&ln, &conn, &store, &owner),
+		fx.Decorate(func(botAPI) botAPI { return botAPI(server.URL) }))
+	app.RequireStart()
+	defer app.RequireStop()
+
+	ctx := context.Background()
+	// First, since a new owner ends every key there is.
+	enrolled, err := owner.SetOwner(ctx, "owner", "correct horse battery")
+	check(err)
+	manifest := integrations.Manifest{Commands: []integrations.Command{{Name: "!ping", Help: "Answer"}},
+		Capabilities: []integrations.Capability{integrations.EventsCommands, integrations.SendReply,
+			integrations.MediaRead, integrations.HistoryRead}}
+	in, err := store.Create(ctx, "Helper", manifest)
+	check(err)
+	_, key, err := store.IssueKey(ctx, in.ID, 0, integrations.WithCode)
+	check(err)
+
+	var session *http.Cookie
+	call := func(method, path, body string, status int) string {
+		t.Helper()
+		req, err := http.NewRequest(method, "http://"+ln.Addr().String()+path, strings.NewReader(body))
+		check(err)
+		if strings.HasPrefix(path, "/api/") {
+			req.Header.Set("Content-Type", "application/json")
+			if session != nil {
+				req.AddCookie(session)
+			}
+		} else {
+			req.Header.Set("Authorization", "Bearer "+key)
+			req.Header.Set("Idempotency-Key", "answer-1")
+		}
+		res, err := http.DefaultClient.Do(req)
+		check(err)
+		defer res.Body.Close()
+		said, err := io.ReadAll(res.Body)
+		check(err)
+		if res.StatusCode != status {
+			t.Fatalf("%s %s: %d %s", method, path, res.StatusCode, said)
+		}
+		if cookies := res.Cookies(); len(cookies) == 1 {
+			session = cookies[0]
+		}
+		return string(said)
+	}
+	// Each code works once, and a later one only: the step before now, then this one.
+	codeAt := func(at time.Time) string {
+		code, err := totp.GenerateCode(enrolled.Secret, at)
+		check(err)
+		return code
+	}
+	call("POST", "/api/auth/login", `{"username": "owner", "password": "correct horse battery", "code": "`+
+		codeAt(time.Now().Add(-30*time.Second))+`"}`, http.StatusNoContent)
+
+	bot := "/api/integrations/" + strconv.FormatInt(in.ID, 10) + "/bot"
+	var made struct {
+		Start struct{ URL string }
+	}
+	check(json.Unmarshal([]byte(call("PUT", bot, `{"token": "555:secret-token", "code": "`+codeAt(time.Now())+`"}`,
+		http.StatusOK)), &made))
+	link, err := url.Parse(made.Start.URL)
+	check(err)
+	fake.wrote(7, "Ana", map[string]any{"text": "/start " + link.Query().Get("start")})
+	eventually := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("never: %s", what)
+			}
+		}
+	}
+	eventually("the owner is greeted", func() bool { return len(fake.told()) == 1 })
+
+	// The stranger writes first, so that it is handled by the time the owner's command arrives.
+	fake.wrote(8, "Eve", map[string]any{"text": "!ping psst"})
+	fake.wrote(7, "Ana", map[string]any{"caption": "!ping",
+		"document": map[string]any{"file_id": "f1", "file_name": "notes.txt", "file_size": 9}})
+	polled := call("POST", "/integrations/v1/events/poll", `{"wait": 5}`, http.StatusOK)
+	var page struct {
+		Events []struct {
+			Type      string `json:"type"`
+			MessageID string `json:"message_id"`
+			Chat      struct{ ID, Name string }
+			Content   struct{ Files []struct{ ID string } }
+		}
+	}
+	check(json.Unmarshal([]byte(polled), &page))
+	if len(page.Events) != 1 || page.Events[0].Type != "command" || page.Events[0].Chat.Name != "Ana" ||
+		len(page.Events[0].Content.Files) != 1 || strings.Contains(polled, "psst") {
+		t.Fatalf("poll: %s", polled)
+	}
+	event := page.Events[0]
+	if got := call("GET", "/integrations/v1/files/"+event.Content.Files[0].ID, "", http.StatusOK); got != "the notes" {
+		t.Errorf("file %q", got)
+	}
+	answer := call("POST", "/integrations/v1/messages",
+		`{"chat": "`+event.Chat.ID+`", "reply_to": "`+event.MessageID+`", "text": "pong"}`, http.StatusOK)
+	if sent := fake.told(); !strings.Contains(answer, `"sent"`) || len(sent) != 2 || sent[1]["text"] != "pong" ||
+		sent[1]["chat_id"] != float64(7) {
+		t.Fatalf("answer %s, the bot sent %v", answer, sent)
+	}
+
+	me := call("GET", "/integrations/v1/me", "", http.StatusOK)
+	if !strings.Contains(me, `"account":"@helper_bot","kind":"telegram_bot"`) {
+		t.Errorf("/me: %s", me)
+	}
+	chats := call("GET", "/integrations/v1/chats", "", http.StatusOK)
+	if !strings.Contains(chats, `"Ana"`) || strings.Contains(chats, "Eve") {
+		t.Errorf("/chats: %s", chats)
+	}
+	if past := call("GET", "/integrations/v1/chats/"+event.Chat.ID+"/messages", "", http.StatusForbidden); !strings.Contains(past, `"capability"`) {
+		t.Errorf("history: %s", past)
+	}
+	// The stranger is only a chat the owner could grant.
+	if listed := call("GET", bot+"/chats", "", http.StatusOK); !strings.Contains(listed, "Eve") || strings.Contains(listed, "psst") {
+		t.Errorf("the bot's chats: %s", listed)
+	}
+	var kept int
+	check(conn.QueryRow(`SELECT COUNT(*) FROM inbox`).Scan(&kept))
+	if kept != 0 || len(fake.told()) != 2 {
+		t.Errorf("%d in the inbox, the bot sent %v", kept, fake.told())
+	}
+	call("DELETE", bot, "", http.StatusNoContent)
 }

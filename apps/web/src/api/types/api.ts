@@ -379,6 +379,49 @@ export interface Integration {
    */
   last_seen_at?: string | null
   created_at: string
+  /**
+   * Bot is the Telegram bot account the integration speaks as, apart from the owner's accounts.
+   */
+  bot?: IntegrationBot | null
+}
+/**
+ * IntegrationBot is an integration's own bot account; its token is never part of an answer.
+ */
+export interface IntegrationBot {
+  source_id: number /* int64 */
+  username: string
+  /**
+   * OwnerName is empty until the owner pressed Start.
+   */
+  owner_name: string
+  status: sources.Status
+  last_error: string
+}
+/**
+ * SetBotRequest is a token from @BotFather and, to be allowed, an authenticator code.
+ */
+export interface SetBotRequest {
+  token: string
+  code?: string
+}
+/**
+ * BotStartRequest asks for another link to press Start with.
+ */
+export interface BotStartRequest {
+  code?: string
+}
+/**
+ * BotStartLink opens the bot's chat with the code to press Start with. It works once.
+ */
+export interface BotStartLink {
+  url: string
+  expires_at: string
+}
+/**
+ * SetBotAnswer is the integration with a new link to press Start with, or null when the bot kept its owner.
+ */
+export interface SetBotAnswer extends Integration {
+  start?: BotStartLink | null
 }
 export interface IntegrationLimits {
   per_minute: number /* int */

@@ -29,6 +29,8 @@ func integrationFailed(c *gin.Context, err error) {
 	// These errors are written for the owner, behind the name of their package.
 	text := strings.TrimPrefix(strings.TrimPrefix(err.Error(), "integrations: "), "auth: ")
 	switch {
+	case errors.Is(err, integrations.ErrBotTaken):
+		fail(c, http.StatusConflict, botTaken)
 	case errors.Is(err, integrations.ErrNeedsCode), errors.Is(err, auth.ErrWrongCode):
 		c.AbortWithStatusJSON(http.StatusForbidden, ErrorResponse{Error: text, CodeRequired: true})
 	case errors.As(err, &grant), errors.As(err, &manifest), errors.Is(err, integrations.ErrName),
@@ -98,8 +100,12 @@ func (h *handlers) integrationView(ctx context.Context, i integrations.Integrati
 	if err != nil {
 		return Integration{}, err
 	}
+	bot, err := h.integrationBot(ctx, i.ID)
+	if err != nil {
+		return Integration{}, err
+	}
 	out := Integration{
-		ID: i.ID, Name: i.Name, Manifest: shownManifest(i.Manifest), Paused: i.Paused, PauseReason: i.PauseReason,
+		Bot: bot, ID: i.ID, Name: i.Name, Manifest: shownManifest(i.Manifest), Paused: i.Paused, PauseReason: i.PauseReason,
 		Limits: IntegrationLimits(i.Limits), Grants: []IntegrationGrant{}, Keys: []IntegrationKey{}, CreatedAt: i.CreatedAt,
 	}
 	if i.Pending != nil {
@@ -213,9 +219,14 @@ func (h *handlers) deleteIntegration(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.d.Integrations.Delete(c.Request.Context(), id); err != nil {
+	// What it says was its bot is read no more; a bot set just before is stopped too.
+	bot, err := h.d.Integrations.Delete(c.Request.Context(), id)
+	if err != nil {
 		integrationFailed(c, err)
 		return
+	}
+	if bot != 0 {
+		h.d.Bots.Restart(bot)
 	}
 	c.Status(http.StatusNoContent)
 }

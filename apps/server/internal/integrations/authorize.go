@@ -113,6 +113,14 @@ func assess(ctx context.Context, tx *sql.Tx, c Call, at time.Time) (assessment, 
 			a.refused = "chat_not_granted"
 			break
 		}
+		// What a bot says to its owner is not said in the owner's name to anyone, so it never waits.
+		if platform == sources.KindTelegramBot {
+			theirs, err := botOwnersChat(ctx, tx, c.SourceID, c.ChatRef)
+			if err != nil {
+				return assessment{}, err
+			}
+			a.grant.AskFirst = a.grant.AskFirst && !theirs
+		}
 		a.refused, a.starts = permit(*a.grant, i.Manifest, c, at)
 		// With Ask me first on, no words change that the owner approved, nor any that are not just said.
 		if a.refused == "" && !c.Rewrites.IsZero() && a.grant.AskFirst && (c.Approved || at.Sub(c.Rewrites) > rewriteFor) {

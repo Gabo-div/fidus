@@ -32,6 +32,10 @@ var adminRoutes = [][2]string{
 	{"POST", "/api/integrations/1/change/approve"},
 	{"POST", "/api/integrations/1/change/reject"},
 	{"GET", "/api/integrations/1/log"},
+	{"PUT", "/api/integrations/1/bot"},
+	{"POST", "/api/integrations/1/bot/start"},
+	{"DELETE", "/api/integrations/1/bot"},
+	{"GET", "/api/integrations/1/bot/chats"},
 }
 
 // freshCode moves to the next step of the authenticator app, whose code nothing has used yet.

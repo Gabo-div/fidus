@@ -4,16 +4,16 @@ import type { Source } from '@/api/client'
 import { useApprovals, useDeleteIntegration, useIntegrations, usePauseAll, usePauseIntegration, useSources } from '@/api/queries'
 import type { Integration } from '@/api/types/api'
 import { Approvals } from '@/components/integrations/Approvals'
+import { withBot } from '@/components/integrations/drafts'
 import { IntegrationSheet } from '@/components/integrations/IntegrationSheet'
 import { NewIntegrationDialog } from '@/components/integrations/NewIntegrationDialog'
-import { DELETE_WARNING } from '@/components/integrations/parts'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import { Empty, Skeleton } from '@/components/ui/Empty'
 import { useToast } from '@/components/ui/toast-context'
 import { timeAgo } from '@/lib/dates'
-import { grantSummary, isFullAccess } from '@/lib/integrations'
+import { deleteWarning, grantSummary, isFullAccess } from '@/lib/integrations'
 import { cn } from '@/lib/utils'
 
 function Badge({ accent, children }: { accent?: boolean; children: string }) {
@@ -63,7 +63,7 @@ function IntegrationRow({ integration, waiting, sources, onOpen, onDelete }: Row
               {grantSummary(
                 g,
                 manifest,
-                sources.find((s) => s.id === g.source_id),
+                withBot(sources, integration.bot).find((s) => s.id === g.source_id),
               )}
             </span>
           ))
@@ -202,7 +202,7 @@ export default function IntegrationsPage() {
           open
           onClose={() => setDeleting(null)}
           title={`Delete ${deleting.name}?`}
-          description={DELETE_WARNING}
+          description={deleteWarning(deleting)}
           footer={
             <>
               <Button onClick={() => setDeleting(null)}>Cancel</Button>

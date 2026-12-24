@@ -106,6 +106,11 @@ function does(grant: IntegrationGrant) {
     .join(', ')
 }
 
+export function deleteWarning({ bot }: Integration) {
+  const forgotten = bot ? " Its bot's token, who is connected to it and its chats are forgotten too." : ''
+  return `Its keys stop working and it loses its access to your accounts.${forgotten} This cannot be undone.`
+}
+
 export const capabilityLabel = (id: string) => CAPABILITIES.find((c) => c.id === id)?.label ?? id
 
 // asked keeps what counts of a grant: what the manifest does not ask for does nothing, though the grant holds it.

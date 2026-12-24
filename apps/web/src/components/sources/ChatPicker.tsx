@@ -133,7 +133,7 @@ export function ChatPicker({ source, listing, picked, onToggle, full = false, ki
           Syncing {many} from {SERVICE[source.kind] ?? source.name}… {progress}%. More appear as it finishes.
         </p>
       )}
-      {order === 'recent' && !!chats?.length && !chats.some((c) => c.last_message_at) && (
+      {order === 'recent' && source.kind !== 'telegram_bot' && !!chats?.length && !chats.some((c) => c.last_message_at) && (
         <p className="text-[12.5px] leading-[17px] text-muted">
           No {one} has recent activity yet, so they are shown by name. {Many} move up as messages arrive; linking the account again brings every date at once.
         </p>

@@ -136,7 +136,7 @@ func TestBreaker(t *testing.T) {
 		for range 19 {
 			d.authorize(t, d.send(id, "2"))
 		}
-		if err := d.s.Delete(ctx, id); err != nil {
+		if _, err := d.s.Delete(ctx, id); err != nil {
 			t.Fatal(err)
 		}
 		next := d.program(t, "Next", []string{"1"}, SendStart)

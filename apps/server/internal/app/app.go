@@ -51,6 +51,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
 	"github.com/Gabo-div/n8n-assistant/server/internal/telegram"
+	"github.com/Gabo-div/n8n-assistant/server/internal/telegrambot"
 	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 	"github.com/Gabo-div/n8n-assistant/server/internal/web"
 	"github.com/Gabo-div/n8n-assistant/server/internal/whatsapp"
@@ -120,6 +121,8 @@ func Serve() fx.Option {
 				newMCP,
 				integrations.NewGate,
 				newHub,
+				func() botAPI { return botAPI(outputs.BotAPI) },
+				newBots,
 				newSenders,
 				newOutbox,
 				newHistoryReaders,
@@ -160,6 +163,9 @@ func openDB(lc fx.Lifecycle, cfg config.Config) (*sql.DB, error) {
 	return conn, nil
 }
 
+// botAPI is where the integrations' bots are read and written. It is a type so that a test can stand for Telegram.
+type botAPI string
+
 type handlerDeps struct {
 	fx.In
 	Config       config.Config
@@ -178,6 +184,7 @@ type handlerDeps struct {
 	Syncer       *syncer.Syncer
 	WhatsApp     *whatsapp.Manager
 	Telegram     *telegram.Manager
+	Bots         *telegrambot.Manager
 	Outputs      *outputs.Service
 	Health       *health.Checker
 	Connectors   map[sources.Kind]connect.Connector
@@ -212,12 +219,52 @@ func newHub(cfg config.Config, s *integrations.Store, g *integrations.Gate, box 
 }
 
 // newSenders is what writes from each kind of account. Only the outbox may be given it.
-func newSenders(wa *whatsapp.Manager, tg *telegram.Manager) map[sources.Kind]transport.Sender {
+func newSenders(wa *whatsapp.Manager, tg *telegram.Manager, bots *telegrambot.Manager) map[sources.Kind]transport.Sender {
 	senders := map[sources.Kind]transport.Sender{sources.KindWhatsApp: wa}
 	if tg != nil {
 		senders[sources.KindTelegram] = tg
 	}
+	if bots != nil {
+		senders[sources.KindTelegramBot] = bots
+	}
 	return senders
+}
+
+// botOwners is what the bots' transport asks of the integrations.
+type botOwners struct{ store *integrations.Store }
+
+func (o botOwners) Link(ctx context.Context, sourceID int64, code string, userID int64, name string) (bool, error) {
+	return o.store.LinkBotOwner(ctx, sourceID, code, userID, name)
+}
+
+func (o botOwners) Hears(ctx context.Context, sourceID int64) (bool, error) {
+	return o.store.BotHearsOwner(ctx, sourceID)
+}
+
+func (o botOwners) Owner(ctx context.Context, sourceID int64) (int64, error) {
+	return o.store.BotOwner(ctx, sourceID)
+}
+
+func (o botOwners) Meet(ctx context.Context, sourceID int64, c sources.Chat) (bool, error) {
+	return o.store.MeetBotChat(ctx, sourceID, c)
+}
+
+// newBots reads and writes as the integrations' own bots. It returns nil when integrations are off, so that no
+// bot is read. What it publishes goes to the hub alone, never to the inbox.
+func newBots(lc fx.Lifecycle, base botAPI, s *sources.Store, box *secretbox.Box, store *integrations.Store,
+	hub *integrations.Hub) *telegrambot.Manager {
+	if hub == nil {
+		return nil
+	}
+	m := telegrambot.NewManager(&http.Client{}, string(base), s, box, botOwners{store}, hub)
+	lc.Append(fx.Hook{
+		OnStart: m.Start,
+		OnStop: func(context.Context) error {
+			m.Stop()
+			return nil
+		},
+	})
+	return m
 }
 
 // newOutbox returns nil when integrations are off. It is built after the connections it sends through, so that
@@ -277,10 +324,14 @@ func newHistory(s *integrations.Store, g *integrations.Gate, hub *integrations.H
 }
 
 func newGateway(s *integrations.Store, g *integrations.Gate, hub *integrations.Hub, src *sources.Store,
-	wa *whatsapp.Manager, tg *telegram.Manager, outbox *integrations.Outbox, history *integrations.History) *gateway.Server {
+	wa *whatsapp.Manager, tg *telegram.Manager, bots *telegrambot.Manager, outbox *integrations.Outbox,
+	history *integrations.History) *gateway.Server {
 	files := map[sources.Kind]transport.Downloader{sources.KindWhatsApp: wa}
 	if tg != nil {
 		files[sources.KindTelegram] = tg
+	}
+	if bots != nil {
+		files[sources.KindTelegramBot] = bots
 	}
 	return gateway.New(gateway.Deps{Store: s, Gate: g, Hub: hub, Sources: src, Files: files, Outbox: outbox,
 		History: history})
@@ -347,6 +398,7 @@ func newHandler(d handlerDeps) http.Handler {
 		IntegrationCalls:    d.IntegrationCalls,
 		CodeLimiter:         d.CodeLimiter,
 		Outbox:              d.Outbox,
+		Bots:                botAccounts(d.Bots),
 	})
 }
 
@@ -620,6 +672,13 @@ func runCompaction(lc fx.Lifecycle, c *compaction.Compactor) {
 }
 
 func telegramLink(m *telegram.Manager) api.TelegramLink {
+	if m == nil {
+		return nil
+	}
+	return m
+}
+
+func botAccounts(m *telegrambot.Manager) api.BotAccounts {
 	if m == nil {
 		return nil
 	}

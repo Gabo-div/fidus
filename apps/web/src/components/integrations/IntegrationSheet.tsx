@@ -2,27 +2,32 @@ import { ArrowLeft, Pause, Play, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError, type Source } from '@/api/client'
-import { useRemoveGrant, useRevokeKeys, useSetGrant, useSources } from '@/api/queries'
+import { useRemoveBot, useRemoveGrant, useRevokeKeys, useSetGrant, useSources } from '@/api/queries'
 import type { GrantRequest, Integration, IntegrationGrant } from '@/api/types/api'
 import type { Manifest } from '@/api/types/integrations'
 import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import { Skeleton } from '@/components/ui/Empty'
 import { useToast } from '@/components/ui/toast-context'
-import { capabilityLabel, grantSummary, isFullAccess } from '@/lib/integrations'
+import { capabilityLabel, deleteWarning, grantSummary, isFullAccess } from '@/lib/integrations'
 import { ActivityList } from './ActivityList'
 import { Approvals } from './Approvals'
+import { BotAccount, TokenForm } from './BotAccount'
 import { ChangeRequest } from './ChangeRequest'
 import { CodeStep } from './CodeStep'
-import { emptyGrant, grantable, grantChoice, grantProblem, withSendable, type GrantDraft } from './drafts'
+import { emptyGrant, grantable, grantChoice, grantProblem, manifestFor, withBot, withSendable, type GrantDraft } from './drafts'
 import { GrantForm } from './GrantForm'
 import { KeysPanel, NewKey } from './KeysPanel'
 import { LimitsForm } from './LimitsForm'
-import { AccountsError, Confirm, DELETE_WARNING, Failure, Focused, Notice, Section } from './parts'
+import { AccountsError, Confirm, Failure, Focused, Notice, Section } from './parts'
+import { useBotLink } from './useBotLink'
 import { useWithCode } from './useWithCode'
 
 type View =
-  { kind: 'overview' | 'limits' | 'new-key' | 'revoke' | 'delete' } | { kind: 'grant'; source?: number } | { kind: 'remove'; source: number; account: string }
+  | { kind: 'overview' | 'limits' | 'new-key' | 'revoke' | 'delete' | 'bot-token' }
+  | { kind: 'grant'; source?: number }
+  | { kind: 'remove'; source: number; account: string }
+  | { kind: 'remove-bot'; account: string }
 
 const manifestKey = (m?: Manifest | null) =>
   m ? JSON.stringify([m.description, [...m.capabilities].sort(), m.commands.map((c) => [c.name, c.help]).sort()]) : ''
@@ -72,7 +77,7 @@ function GrantFields({ integration: { id, manifest, grants }, sources, source, o
   })
   const offered = source === undefined ? sources.filter((s) => !grants.some((g) => g.source_id === s.id)) : sources
   const chosen = offered.find((s) => s.id === draft.source_id)
-  const problem = chosen ? grantProblem(draft, manifest) : 'Choose an account.'
+  const problem = chosen ? grantProblem(draft, manifestFor(manifest, chosen)) : 'Choose an account.'
   const held = grants.find((g) => g.source_id === source)?.capabilities ?? []
   const asked = held.filter((c) => manifest.capabilities.includes(c))
   const unasked = held.filter((c) => !asked.includes(c))
@@ -84,7 +89,7 @@ function GrantFields({ integration: { id, manifest, grants }, sources, source, o
   return (
     <Focused>
       {restarted && <Notice>Its access was changed elsewhere, so this starts again from what is saved now.</Notice>}
-      <GrantForm manifest={manifest} sources={offered} value={draft} onChange={setDraft} lockSource={source !== undefined} />
+      <GrantForm manifest={manifest} sources={offered} value={draft} onChange={setDraft} lockSource={source !== undefined} integration={id} />
       {unasked.length > 0 && (
         <p className="text-[13px] leading-[18px] text-accent-ink">
           Saving also removes {and.format(unasked.map(capabilityLabel))}, which the program no longer asks for.
@@ -97,7 +102,7 @@ function GrantFields({ integration: { id, manifest, grants }, sources, source, o
         <Button
           variant="primary"
           disabled={!!problem || flow.pending}
-          onClick={() => chosen && flow.send({ account: chosen.id, ...grantChoice(draft, manifest) })}
+          onClick={() => chosen && flow.send({ account: chosen.id, ...grantChoice(draft, manifestFor(manifest, chosen)) })}
         >
           Save access
         </Button>
@@ -108,11 +113,12 @@ function GrantFields({ integration: { id, manifest, grants }, sources, source, o
 
 type PermissionsProps = { integration: Integration; sources: ReturnType<typeof useSources>; go: (view: View) => void }
 
-function Permissions({ integration: { manifest, grants }, sources, go }: PermissionsProps) {
-  const accounts = sources.data && grantable(sources.data)
+function Permissions({ integration: { manifest, grants, bot }, sources, go }: PermissionsProps) {
+  const all = sources.data && withBot(sources.data, bot)
+  const accounts = all && grantable(all)
   return (
     <Section title="Permissions">
-      {!sources.data ? (
+      {!all ? (
         sources.isError ? (
           <AccountsError onRetry={() => sources.refetch()} />
         ) : (
@@ -122,7 +128,7 @@ function Permissions({ integration: { manifest, grants }, sources, go }: Permiss
         <>
           {!grants.length && <p className="text-[13px] text-ink-2">No access to any account.</p>}
           {grants.map((g) => {
-            const source = sources.data.find((s) => s.id === g.source_id)
+            const source = all.find((s) => s.id === g.source_id)
             const account = source?.name ?? 'Removed account'
             return (
               <div key={g.source_id} className="flex flex-col gap-2 rounded-xl border border-line-2 px-3 py-2.5">
@@ -166,16 +172,19 @@ function Permissions({ integration: { manifest, grants }, sources, go }: Permiss
   )
 }
 
-const TITLES = { limits: 'Limits', 'new-key': 'New key', revoke: 'Revoke all keys?' }
+const TITLES = { limits: 'Limits', 'new-key': 'New key', revoke: 'Revoke all keys?', 'bot-token': 'Replace token' }
 
 type Props = { integration: Integration; onClose: () => void; onTogglePause: () => void; onDelete: () => void }
 
 // IntegrationSheet is everything about one integration. Its steps replace the content, so that no second dialog
 // shares its Escape key.
 export function IntegrationSheet({ integration, onClose, onTogglePause, onDelete }: Props) {
-  const { id, name, manifest, pending, paused, pause_reason, limits } = integration
+  const { id, name, manifest, pending, paused, pause_reason, limits, bot } = integration
   const sources = useSources()
+  const accounts = sources.data && withBot(sources.data, bot)
   const removeGrant = useRemoveGrant()
+  const removeBot = useRemoveBot()
+  const botLink = useBotLink(bot)
   const revoke = useRevokeKeys()
   const toast = useToast()
   const read = useReadRequest(pending)
@@ -197,8 +206,15 @@ export function IntegrationSheet({ integration, onClose, onTogglePause, onDelete
     setView({ kind: 'overview' })
   }
 
+  // The same for its bot, which can be removed elsewhere while a step about it is open.
+  if ((view.kind === 'bot-token' || view.kind === 'remove-bot') && !bot && !(removeBot.variables === id && !removeBot.isError)) {
+    setNotice('Its bot was removed, so there is nothing left to do with it.')
+    setView({ kind: 'overview' })
+  }
+
   function go(next: View) {
     removeGrant.reset()
+    removeBot.reset()
     setNotice('')
     setView(next)
   }
@@ -219,9 +235,11 @@ export function IntegrationSheet({ integration, onClose, onTogglePause, onDelete
         : 'Edit access'
       : view.kind === 'remove'
         ? `Remove its access to ${view.account}?`
-        : view.kind === 'delete'
-          ? `Delete ${name}?`
-          : view.kind !== 'overview' && TITLES[view.kind]
+        : view.kind === 'remove-bot'
+          ? `Remove ${view.account}?`
+          : view.kind === 'delete'
+            ? `Delete ${name}?`
+            : view.kind !== 'overview' && TITLES[view.kind]
   const Toggle = paused ? Play : Pause
 
   return (
@@ -257,7 +275,7 @@ export function IntegrationSheet({ integration, onClose, onTogglePause, onDelete
               key={read.key}
               integration={integration}
               pending={pending}
-              sources={sources.data}
+              sources={accounts}
               changed={read.changed}
               onAnswering={read.answering}
               onDecided={(said) => {
@@ -280,6 +298,12 @@ export function IntegrationSheet({ integration, onClose, onTogglePause, onDelete
             </ul>
           )}
           <Permissions integration={integration} sources={sources} go={go} />
+          <BotAccount
+            integration={integration}
+            link={botLink}
+            onReplace={() => go({ kind: 'bot-token' })}
+            onRemove={(account) => go({ kind: 'remove-bot', account })}
+          />
           <Section title="Limits">
             <p className="text-[13px] leading-[18px] text-ink-2">
               Messages: {limits.per_minute} a minute, {limits.per_day} a day, {limits.per_chat_minute} a minute to one chat. New chats:{' '}
@@ -290,7 +314,7 @@ export function IntegrationSheet({ integration, onClose, onTogglePause, onDelete
             </Button>
           </Section>
           <KeysPanel integration={integration} onNew={() => go({ kind: 'new-key' })} onRevoke={() => go({ kind: 'revoke' })} />
-          <ActivityList id={id} sources={sources.data} />
+          <ActivityList id={id} sources={accounts} />
         </Focused>
       ) : (
         <Focused key={view.kind}>
@@ -301,8 +325,8 @@ export function IntegrationSheet({ integration, onClose, onTogglePause, onDelete
           )}
           <h3 className="text-[15px] font-semibold break-words">{title}</h3>
           {view.kind === 'grant' &&
-            (sources.data ? (
-              <GrantEditor integration={integration} sources={sources.data} source={view.source} onSaved={() => done('grant', 'Access saved')} />
+            (accounts ? (
+              <GrantEditor integration={integration} sources={accounts} source={view.source} onSaved={() => done('grant', 'Access saved')} />
             ) : (
               <Skeleton className="h-40" />
             ))}
@@ -313,6 +337,25 @@ export function IntegrationSheet({ integration, onClose, onTogglePause, onDelete
               onConfirm={() => removeGrant.mutateAsync({ id, source: view.source }).then(() => done('remove', 'Access removed'), failed('remove the access'))}
             >
               It can no longer receive or send anything on this account. Giving it access again needs a code.
+            </Confirm>
+          )}
+          {view.kind === 'bot-token' && (
+            <TokenForm
+              id={id}
+              replacing
+              onSaved={(answer) => {
+                botLink.start(answer.start)
+                done('bot-token', 'Token replaced')
+              }}
+            />
+          )}
+          {view.kind === 'remove-bot' && (
+            <Confirm
+              label="Remove bot"
+              pending={removeBot.isPending}
+              onConfirm={() => removeBot.mutateAsync(id).then(() => done('remove-bot', 'Bot removed'), failed('remove the bot'))}
+            >
+              Fidus forgets its token, who is connected to it, its chats and the access this integration has through it. The bot itself stays in Telegram.
             </Confirm>
           )}
           {view.kind === 'limits' && <LimitsForm integration={integration} onSaved={() => done('limits', 'Limits saved')} />}
@@ -328,7 +371,7 @@ export function IntegrationSheet({ integration, onClose, onTogglePause, onDelete
           )}
           {view.kind === 'delete' && (
             <Confirm label="Delete integration" onConfirm={onDelete}>
-              {DELETE_WARNING}
+              {deleteWarning(integration)}
             </Confirm>
           )}
         </Focused>

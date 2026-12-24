@@ -32,7 +32,9 @@ export function Failure({ children }: { children: ReactNode }) {
   )
 }
 
-export const DELETE_WARNING = 'Its keys stop working and it loses its access to your accounts. This cannot be undone.'
+// A bot is in a group but sees next to nothing there while Telegram's privacy mode is on.
+export const GROUP_PRIVACY =
+  'Telegram shows a bot almost nothing of a group until its privacy is off: send @BotFather /setprivacy, choose the bot, then Disable. Do it before adding the bot to the group, or remove it and add it again.'
 
 export function AccountsError({ onRetry }: { onRetry: () => void }) {
   return (

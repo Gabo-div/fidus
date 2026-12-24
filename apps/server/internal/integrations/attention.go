@@ -46,6 +46,10 @@ func (s *Store) Attention(ctx context.Context, zone *time.Location) ([]Attention
 	if err != nil {
 		return nil, err
 	}
+	bots, err := s.botTroubles(ctx)
+	if err != nil {
+		return nil, err
+	}
 	now := s.now()
 	for _, i := range list {
 		add := func(warning bool, message, fix string) {
@@ -63,6 +67,18 @@ func (s *Store) Attention(ctx context.Context, zone *time.Location) ([]Attention
 		}
 		for _, account := range accounts[i.id] {
 			add(true, account.message, account.fix)
+		}
+		if bot, ok := bots[i.id]; ok {
+			if bot.status != sources.StatusConnected {
+				message := "Its bot " + bot.name + " stopped working."
+				if bot.reason != "" {
+					message += " " + sentence(bot.reason)
+				}
+				add(true, message, "Replace its token on the integration's page in Integrations.")
+			}
+			if !bot.owned {
+				add(false, "Nobody is connected to its bot yet.", "Open it in Integrations and connect yourself to the bot.")
+			}
 		}
 		last := i.used
 		if last == 0 {
@@ -112,7 +128,8 @@ type stoppedAccount struct{ message, fix string }
 func (s *Store) stoppedAccounts(ctx context.Context) (map[int64][]stoppedAccount, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT g.integration_id, s.name, s.enabled, s.status FROM integration_grants g JOIN sources s ON s.id = g.source_id
-		WHERE NOT s.enabled OR s.status <> ? ORDER BY s.name, s.id`, sources.StatusConnected)
+		WHERE s.kind <> ? AND (NOT s.enabled OR s.status <> ?) ORDER BY s.name, s.id`,
+		sources.KindTelegramBot, sources.StatusConnected)
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +152,33 @@ func (s *Store) stoppedAccounts(ctx context.Context) (map[int64][]stoppedAccount
 		}
 		out[id] = append(out[id], stoppedAccount{fmt.Sprintf("It has access to %s, which %s.", name, state),
 			fix + ", or remove the access in Integrations."})
+	}
+	return out, rows.Err()
+}
+
+type botTrouble struct {
+	name, reason string
+	status       sources.Status
+	owned        bool
+}
+
+// botTroubles lists, by integration, how its own bot is doing. A bot is not on Sources, so it is told of apart
+// from the accounts.
+func (s *Store) botTroubles(ctx context.Context) (map[int64]botTrouble, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT b.integration_id, s.account, s.last_error, s.status, b.owner_id <> 0
+		FROM integration_bots b JOIN sources s ON s.id = b.source_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]botTrouble{}
+	for rows.Next() {
+		var id int64
+		var b botTrouble
+		if err := rows.Scan(&id, &b.name, &b.reason, &b.status, &b.owned); err != nil {
+			return nil, err
+		}
+		out[id] = b
 	}
 	return out, rows.Err()
 }

@@ -233,7 +233,7 @@ func TestDeletingTheIntegrationEndsItsKeys(t *testing.T) {
 	s, db, _ := setup(t)
 	id := create(t, s, "Helper").ID
 	_, secret := issue(t, s, id, 0)
-	if err := s.Delete(context.Background(), id); err != nil {
+	if _, err := s.Delete(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
 	var left int

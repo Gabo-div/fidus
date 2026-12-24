@@ -87,3 +87,56 @@ func TestConfirm(t *testing.T) {
 		t.Fatalf("no owner: err = %v", err)
 	}
 }
+
+func TestReplacingTheOwnerForgetsBotOwners(t *testing.T) {
+	svc, _, _ := setup(t)
+	for _, q := range []string{
+		`INSERT INTO integrations (id, name, manifest, created_at, updated_at) VALUES (1, 'Helper', '{}', 0, 0), (2, 'Other', '{}', 0, 0),
+			(3, 'Apart', '{}', 0, 0)`,
+		`INSERT INTO sources (id, name, kind, enabled, account_id, created_at, updated_at)
+			VALUES (1, '@a', 'telegram_bot', 1, '11', 0, 0), (2, '@b', 'telegram_bot', 1, '12', 0, 0)`,
+		`INSERT INTO integration_bots (source_id, integration_id, owner_id, owner_name, start_hash, start_expires)
+			VALUES (1, 1, 7, 'Ana', x'01', 99), (2, 2, 7, 'Ana', NULL, NULL)`,
+		// The first has a group besides the owner's chat; the second only that chat.
+		`INSERT INTO integration_grants (id, integration_id, source_id, capabilities) VALUES (1, 1, 1, '[]'), (2, 2, 2, '[]')`,
+		`INSERT INTO integration_grant_chats (grant_id, chat_ref) VALUES (1, 'user:7'), (1, 'group:1'), (2, 'user:7')`,
+		`INSERT INTO integration_events (public_id, integration_id, grant_id, source_id, type, by_owner, chat_ref, message_id,
+			created_at, expires_at) VALUES ('evt_1', 1, 1, 1, 'command', 1, 'group:1', 'm1', 0, 99),
+			('evt_2', 1, 1, 1, 'message', 0, 'group:1', 'm2', 0, 99)`,
+		`INSERT INTO integration_approvals (public_id, integration_id, kind, asked_at, expires_at)
+			VALUES ('apr_1', 1, 'confirmation', 0, 99), ('apr_2', 2, 'confirmation', 0, 99), ('apr_3', 3, 'confirmation', 0, 99)`,
+	} {
+		if _, err := svc.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, err := NewEnrollment("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SaveOwner(context.Background(), "owner", password, e); err != nil {
+		t.Fatal(err)
+	}
+	text := func(query string) string {
+		t.Helper()
+		var got string
+		if err := svc.db.QueryRow(query).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for query, want := range map[string]string{
+		`SELECT group_concat(owner_id || '/' || owner_name || '/' || (start_hash IS NULL) || (start_expires IS NULL), ' ') FROM integration_bots`: "0//11 0//11",
+		`SELECT group_concat(grant_id || '/' || chat_ref, ' ') FROM integration_grant_chats`:                                                      "1/group:1",
+		`SELECT group_concat(id, ' ') FROM integration_grants`:                                                                                    "1",
+		// What the old owner had asked for is not there to run.
+		`SELECT group_concat(public_id, ' ') FROM integration_events WHERE state = 'queued'`:             "evt_2",
+		`SELECT group_concat(integration_name, ' ') FROM integration_log WHERE action = 'grant_removed'`: "Other",
+		// Nor is what they had asked for there to approve, where their chat was granted.
+		`SELECT group_concat(state, ' ') FROM integration_approvals`: "expired expired waiting",
+	} {
+		if got := text(query); got != want {
+			t.Errorf("%s = %q, want %q", query, got, want)
+		}
+	}
+}

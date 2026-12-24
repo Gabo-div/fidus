@@ -1,6 +1,7 @@
 package integrations
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -81,7 +82,21 @@ func (h *Hub) stir() {
 // recognise says whether m is one of the sends. Only the owner's own messages and those of another linked account
 // can be: others choose their message ids on some platforms, and must not be able to hide what they write.
 func (h *Hub) recognise(ctx context.Context, m transport.Message) (echo, error) {
-	if !m.FromOwner {
+	// What a bot of Fidus says is its integration's, whether or not the outbox knows the message.
+	if bot, err := h.fromBot(ctx, m); err != nil || bot {
+		return ours, err
+	}
+	mine := m.FromOwner
+	if mine {
+		// A bot never gets its own messages back, and what the owner's linked account sends reaches it as its
+		// owner's words: that is looked for among the sends of the other accounts, like anyone's.
+		bot, err := h.isBot(ctx, m.SourceID)
+		if err != nil {
+			return notEcho, err
+		}
+		mine = !bot
+	}
+	if !mine {
 		return h.fromLinked(ctx, m, h.now())
 	}
 	patience := time.NewTimer(h.patience)
@@ -100,6 +115,26 @@ func (h *Hub) recognise(ctx context.Context, m transport.Message) (echo, error) 
 			return notEcho, ctx.Err()
 		}
 	}
+}
+
+// fromBot says whether one of the bots wrote m, as another account on Telegram sees it: by its user id.
+func (h *Hub) fromBot(ctx context.Context, m transport.Message) (bool, error) {
+	id, user := strings.CutPrefix(m.SenderRef, "user:")
+	if !user {
+		return false, nil
+	}
+	var found bool
+	err := h.store.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources b JOIN sources r ON r.id = ?1
+		WHERE b.kind = ?2 AND b.account_id = ?3 AND r.kind IN (?4, ?2))`,
+		m.SourceID, sources.KindTelegramBot, id, sources.KindTelegram).Scan(&found)
+	return found, err
+}
+
+func (h *Hub) isBot(ctx context.Context, sourceID int64) (bool, error) {
+	var bot bool
+	err := h.store.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources WHERE id = ? AND kind = ?)`,
+		sourceID, sources.KindTelegramBot).Scan(&bot)
+	return bot, err
 }
 
 // candidate is a send that m could be.
@@ -138,9 +173,10 @@ func (h *Hub) fromHere(ctx context.Context, m transport.Message, waited bool) (f
 	}
 	found = notEcho
 	// A file without a caption says nothing that could tell it.
-	said := strings.TrimSpace(m.Text) != ""
+	written := cmp.Or(m.Written, m.Text)
+	said := strings.TrimSpace(written) != ""
 	for _, c := range list {
-		if said && c.open && h.says(c.public, c.sealed, m.Text) {
+		if said && c.open && h.says(c.public, c.sealed, written) {
 			claimed, err := h.guess(ctx, c.id, m.ID)
 			if err != nil || claimed {
 				return ours, false, err
@@ -209,13 +245,14 @@ type linked struct {
 	inPrivate []string
 }
 
-// senders finds the linked accounts of the same platform that are the sender of m.
+// senders finds the linked accounts of the same platform that are the sender of m. A bot is on Telegram too, and
+// sees the owner's linked account there.
 func (h *Hub) senders(ctx context.Context, m transport.Message) ([]linked, error) {
 	rows, err := h.store.db.QueryContext(ctx, `
 		SELECT s.id, r.account, r.account_id FROM sources r
-		JOIN sources s ON s.kind = r.kind AND s.id <> r.id
+		JOIN sources s ON s.id <> r.id AND (s.kind = r.kind OR (r.kind = ?4 AND s.kind = ?5))
 		WHERE r.id = ?1 AND ((s.account <> '' AND s.account = ?2) OR (s.account_id <> '' AND 'user:' || s.account_id = ?3))`,
-		m.SourceID, m.SenderPhone, m.SenderRef)
+		m.SourceID, m.SenderPhone, m.SenderRef, sources.KindTelegramBot, sources.KindTelegram)
 	if err != nil {
 		return nil, err
 	}
@@ -241,12 +278,23 @@ func (h *Hub) fromLinked(ctx context.Context, m transport.Message, beganBy time.
 	if err != nil {
 		return notEcho, err
 	}
+	// Telegram numbers the messages of private chats and basic groups for each account, linked or bot, so a number
+	// read there says nothing of what another account sent: only the text does.
+	byNumber := true
+	if len(list) > 0 && !strings.HasPrefix(m.ChatRef, "channel:") {
+		var whatsApp bool
+		if err := h.store.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources WHERE id = ? AND kind = ?)`,
+			m.SourceID, sources.KindWhatsApp).Scan(&whatsApp); err != nil {
+			return notEcho, err
+		}
+		byNumber = whatsApp
+	}
 	found := notEcho
 	for _, l := range list {
 		var known bool
 		if err := h.store.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM integration_messages
-			WHERE source_id = ? AND message_id = ? AND (message_id = send_id OR chat_ref = ?))`,
-			l.sender, m.ID, m.ChatRef).Scan(&known); err != nil {
+			WHERE ? AND source_id = ? AND message_id = ? AND (message_id = send_id OR chat_ref = ?))`,
+			byNumber, l.sender, m.ID, m.ChatRef).Scan(&known); err != nil {
 			return notEcho, err
 		}
 		if known {
@@ -284,7 +332,8 @@ func (h *Hub) saidBy(ctx context.Context, l linked, m transport.Message, beganBy
 		return notEcho, err
 	}
 	defer rows.Close()
-	said, found := strings.TrimSpace(m.Text) != "", notEcho
+	written := cmp.Or(m.Written, m.Text)
+	said, found := strings.TrimSpace(written) != "", notEcho
 	for rows.Next() {
 		var public string
 		var kind transport.Kind
@@ -294,7 +343,7 @@ func (h *Hub) saidBy(ctx context.Context, l linked, m transport.Message, beganBy
 		}
 		switch {
 		case said:
-			if (kind != "") == (len(m.Files) > 0) && h.says(public, sealed, m.Text) {
+			if (kind != "") == (len(m.Files) > 0) && h.says(public, sealed, written) {
 				return ours, nil
 			}
 		case slices.ContainsFunc(m.Files, func(f transport.File) bool { return f.Kind == kind }) && h.says(public, sealed, ""):

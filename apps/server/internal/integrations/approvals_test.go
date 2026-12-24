@@ -283,7 +283,7 @@ func TestHeldSendIsDropped(t *testing.T) {
 			_, err := d.accounts.Connect(ctx, d.source, "+2000", nil)
 			must(t, err)
 		}, is(ErrNotFound), ""},
-		{"integration deleted", func(t *testing.T, d *desk, id, _ int64) { must(t, d.s.Delete(ctx, id)) }, is(ErrNotFound), ""},
+		{"integration deleted", func(t *testing.T, d *desk, id, _ int64) { must(t, errOf(d.s.Delete(ctx, id))) }, is(ErrNotFound), ""},
 		{"restart", func(t *testing.T, d *desk, _, _ int64) {
 			d.out = d.outbox()
 			start(t, d.out)
@@ -667,7 +667,7 @@ func TestTheChangeItselfVoidsWhatWaits(t *testing.T) {
 			must(t, d.s.Declare(ctx, id, less))
 			must(t, d.s.ApprovePending(ctx, id, less, WithCode))
 		}, gone, 0, dropped("capability")},
-		{"deleted", func(t *testing.T, d desk, id int64) { must(t, d.s.Delete(ctx, id)) }, gone, 0, dropped("capability")},
+		{"deleted", func(t *testing.T, d desk, id int64) { must(t, errOf(d.s.Delete(ctx, id))) }, gone, 0, dropped("capability")},
 		// A source that stops is no change of what the integration may do, so what was approved keeps its turn.
 		{"source off", func(t *testing.T, d desk, _ int64) {
 			off := false

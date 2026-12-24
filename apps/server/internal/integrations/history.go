@@ -1,6 +1,7 @@
 package integrations
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -353,12 +354,13 @@ func (h *History) sent(ctx context.Context, integrationID int64, m transport.Mes
 	}
 	// A send with no id yet may be this one, and must not pass for the owner's words.
 	list, err := h.hub.unsettled(ctx, m)
-	if err != nil || strings.TrimSpace(m.Text) == "" {
+	written := cmp.Or(m.Written, m.Text)
+	if err != nil || strings.TrimSpace(written) == "" {
 		return false, "", err
 	}
 	// Only a send that had begun by then can be it.
 	beganBy := m.SentAt.Add(clockSkew).Unix()
 	return slices.ContainsFunc(list, func(c candidate) bool {
-		return c.open && c.began <= beganBy && h.hub.says(c.public, c.sealed, m.Text)
+		return c.open && c.began <= beganBy && h.hub.says(c.public, c.sealed, written)
 	}), "", nil
 }

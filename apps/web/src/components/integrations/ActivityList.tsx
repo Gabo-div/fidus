@@ -24,6 +24,10 @@ const EVENTS: Record<string, string> = {
   keys_revoked: 'All keys revoked',
   granted: 'Access to an account saved',
   grant_removed: 'Access to an account removed',
+  bot_set: 'Its bot account was set',
+  bot_linked: 'You connected yourself to its bot',
+  bot_removed: 'Its bot account was removed',
+  bot_start_code: 'New link to connect to its bot',
 }
 
 // What writes to an account is finished later, so "ok" says it happened; for the reads it says it was allowed.

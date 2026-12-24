@@ -239,7 +239,7 @@ func TestDeleteKeepsTheLog(t *testing.T) {
 	if got := actions(t, s, &id); !slices.Equal(got, []string{"created Helper"}) {
 		t.Fatalf("one integration's log = %v", got)
 	}
-	if err := s.Delete(ctx, id); err != nil {
+	if _, err := s.Delete(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Get(ctx, id); !errors.Is(err, ErrNotFound) {
@@ -447,3 +447,6 @@ func TestDeclareIsLimited(t *testing.T) {
 		t.Fatalf("an hour later: %v", err)
 	}
 }
+
+// errOf is the error of a call that also answers something.
+func errOf(_ int64, err error) error { return err }

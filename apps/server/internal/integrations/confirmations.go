@@ -170,6 +170,10 @@ func (o *Outbox) Confirmation(ctx context.Context, integrationID int64, id strin
 			}
 		}
 		c, err := o.collect(ctx, integrationID, id)
+		if alive != nil && err == nil && c.State != ConfirmationWaiting && c.State != ConfirmationApproved {
+			// Revoking the key ends the request too, and may have done both since the check.
+			err = alive(ctx)
+		}
 		if err != nil || c.State != ConfirmationWaiting || last {
 			return c, err
 		}

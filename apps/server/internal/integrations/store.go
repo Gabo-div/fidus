@@ -43,6 +43,9 @@ type Store struct {
 	onStop func(integrationID int64)
 	// onNarrow is told that an integration may now do less; the outbox sets it.
 	onNarrow func()
+	// onAccountStop tells the store of the accounts that a bot account stopped, as it says of its own; the outbox
+	// sets it.
+	onAccountStop func()
 	// holding lists the messages a worker is sending and those the outbox has a job for; the outbox sets it.
 	holding func() (running, live []int64)
 
@@ -57,6 +60,12 @@ func NewStore(db *sql.DB, now func() time.Time) *Store {
 func (s *Store) stopped(integrationID int64) {
 	if s.onStop != nil {
 		s.onStop(integrationID)
+	}
+}
+
+func (s *Store) accountStopped() {
+	if s.onAccountStop != nil {
+		s.onAccountStop()
 	}
 }
 
@@ -425,21 +434,32 @@ func (s *Store) decide(ctx context.Context, id int64, seen Manifest, action, que
 	})
 }
 
-// Delete removes an integration with its keys and grants. Its log stays.
-func (s *Store) Delete(ctx context.Context, id int64) error {
-	err := s.change(ctx, id, func(tx *sql.Tx, _ Integration, at time.Time) (edit, error) {
+// Delete removes an integration with its keys, grants and bot. Its log stays. It returns the account that was its
+// bot's, 0 without one, for whoever reads it to stop.
+func (s *Store) Delete(ctx context.Context, id int64) (bot int64, err error) {
+	err = s.change(ctx, id, func(tx *sql.Tx, _ Integration, at time.Time) (edit, error) {
 		// Its messages stay, so what waits is ended before the requests go with it.
 		if err := void(ctx, tx, at, "capability", `integration_id = ?`, id); err != nil {
 			return edit{}, err
 		}
+		// The bot's account is its own, and the sealed token goes with it.
+		err := tx.QueryRowContext(ctx, `DELETE FROM sources WHERE id IN
+			(SELECT source_id FROM integration_bots WHERE integration_id = ?) RETURNING id`, id).Scan(&bot)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return edit{}, err
+		}
 		return edit{action: "deleted", query: `DELETE FROM integrations WHERE id = ?`, args: []any{id}}, nil
 	})
-	if err == nil {
-		s.stopped(id)
-		// The next integration made may get this id, and starts with no strikes.
-		s.mu.Lock()
-		delete(s.strikes, id)
-		s.mu.Unlock()
+	if err != nil {
+		return 0, err
 	}
-	return err
+	s.stopped(id)
+	if bot != 0 {
+		s.accountStopped()
+	}
+	// The next integration made may get this id, and starts with no strikes.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.strikes, id)
+	return bot, nil
 }

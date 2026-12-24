@@ -148,7 +148,7 @@ func TestUploads(t *testing.T) {
 		for name, stop := range map[string]func(desk, int64) error{
 			"paused":     func(d desk, id int64) error { return d.s.Pause(ctx, id, "") },
 			"all paused": func(d desk, _ int64) error { return d.s.PauseAll(ctx, true) },
-			"deleted":    func(d desk, id int64) error { return d.s.Delete(ctx, id) },
+			"deleted":    func(d desk, id int64) error { return errOf(d.s.Delete(ctx, id)) },
 		} {
 			d := newDesk(t)
 			id := d.program(t, "A", nil, SendStart)

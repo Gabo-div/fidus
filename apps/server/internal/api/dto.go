@@ -384,6 +384,41 @@ type Integration struct {
 	// LastSeenAt is the last time one of the keys that still work was used.
 	LastSeenAt *time.Time `json:"last_seen_at" tstype:"string | null"`
 	CreatedAt  time.Time  `json:"created_at"`
+	// Bot is the Telegram bot account the integration speaks as, apart from the owner's accounts.
+	Bot *IntegrationBot `json:"bot" tstype:"IntegrationBot | null"`
+}
+
+// IntegrationBot is an integration's own bot account; its token is never part of an answer.
+type IntegrationBot struct {
+	SourceID int64  `json:"source_id"`
+	Username string `json:"username"`
+	// OwnerName is empty until the owner pressed Start.
+	OwnerName string         `json:"owner_name"`
+	Status    sources.Status `json:"status"`
+	LastError string         `json:"last_error"`
+}
+
+// SetBotRequest is a token from @BotFather and, to be allowed, an authenticator code.
+type SetBotRequest struct {
+	Token string `json:"token" binding:"required,max=200"`
+	Code  string `json:"code,omitempty" binding:"max=10"`
+}
+
+// BotStartRequest asks for another link to press Start with.
+type BotStartRequest struct {
+	Code string `json:"code,omitempty" binding:"max=10"`
+}
+
+// BotStartLink opens the bot's chat with the code to press Start with. It works once.
+type BotStartLink struct {
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// SetBotAnswer is the integration with a new link to press Start with, or null when the bot kept its owner.
+type SetBotAnswer struct {
+	Integration `tstype:",extends"`
+	Start       *BotStartLink `json:"start" tstype:"BotStartLink | null"`
 }
 
 type IntegrationLimits struct {

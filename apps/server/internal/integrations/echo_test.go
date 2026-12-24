@@ -552,6 +552,33 @@ func TestTwoAccounts(t *testing.T) {
 		d.take(t, listener, "")
 	})
 
+	t.Run("a number of another Telegram account", func(t *testing.T) {
+		t.Parallel()
+		d, b, writer, listener := pair(t, sources.KindTelegram, false)
+		if err := d.accounts.UpsertChats(context.Background(), d.source, []sources.Chat{group("channel:9")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.accounts.UpsertChats(context.Background(), b, []sources.Chat{group("channel:9")}); err != nil {
+			t.Fatal(err)
+		}
+		for _, chat := range []string{"1", "user:222", "channel:9"} {
+			d.post(t, writer, SendInput{Key: chat, Chat: d.chat(t, writer, chat), Text: "a note"}, settles)
+		}
+		// Each account numbers its private chats and basic groups itself, so what A's owner types there may carry
+		// the number of a send, and is still heard.
+		typed := seen(d, b, false, "real-s1")
+		d.publish(t, typed, false)
+		private := seen(d, b, false, "real-s2")
+		private.ChatRef, private.ChatKind = "user:111", sources.ChatPerson
+		d.publish(t, private, false)
+		d.heardBy(t, listener, "real-s1", "real-s2")
+		// A channel numbers its messages for everyone.
+		posted := seen(d, b, false, "real-s3")
+		posted.ChatRef = "channel:9"
+		d.publish(t, posted, true)
+		d.heardBy(t, listener)
+	})
+
 	t.Run("ids that differ", func(t *testing.T) {
 		t.Parallel()
 		d, b, writer, listener := pair(t, sources.KindTelegram, false)
@@ -579,4 +606,79 @@ func TestTwoAccounts(t *testing.T) {
 		d.publish(t, late, false)
 		d.heardBy(t, listener, "903")
 	})
+}
+
+// phoneAndBot is the owner's linked account, which Writer writes from, and the bot of Helper, owned by the same
+// person. seen is a message of the owner as the bot receives it.
+func phoneAndBot(t *testing.T) (d desk, writer, helper int64, seen func(chat, id, text string) transport.Message) {
+	t.Helper()
+	ctx := context.Background()
+	d = newDesk(t)
+	d.platform.fixed = false
+	d.exec(t, `UPDATE sources SET kind = 'telegram', account = '@me', account_id = '7' WHERE id = ?`, d.source)
+	// The account knows its chat with the bot as user:555, and user:7 is its chat with itself.
+	chats := []sources.Chat{person("user:555"), person("user:7"), group("chat:4"), group("channel:9")}
+	if err := d.accounts.UpsertChats(ctx, d.source, chats); err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	writer = declaring(t, d.s, "Writer", every())
+	grant(t, d.s, writer, GrantInput{SourceID: d.source, Chats: []string{"user:555", "user:7", "chat:4", "channel:9"},
+		AskFirst: &no, Capabilities: []Capability{SendStart}})
+	helper = declaring(t, d.s, "Helper", Manifest{Commands: []Command{{Name: "/report"}},
+		Capabilities: []Capability{EventsCommands, SendReply}})
+	for _, id := range []int64{writer, helper} {
+		if _, _, err := d.s.IssueKey(ctx, id, 0, WithCode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := owned(t, d.s, helper, 555, 7)
+	if err := d.accounts.UpsertChats(ctx, b.SourceID, []sources.Chat{group("chat:4"), group("channel:9")}); err != nil {
+		t.Fatal(err)
+	}
+	grant(t, d.s, helper, GrantInput{SourceID: b.SourceID, Chats: []string{"user:7", "chat:4", "channel:9"},
+		Capabilities: []Capability{EventsCommands}})
+	return d, writer, helper, func(chat, id, text string) transport.Message {
+		m := d.said(id, text)
+		m.SourceID, m.ChatRef, m.SenderRef = b.SourceID, chat, "user:7"
+		if chat == "user:7" {
+			m.ChatKind = sources.ChatPerson
+		}
+		return m
+	}
+}
+
+func TestABotKnowsWhatWasSentByWhatWasWritten(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, sent, text, written string }{
+		{"the bot named in the command", "/report@helper_bot", "/report", "/report@helper_bot"},
+		{"more than one line", "/report\nweekly", "/report\nweekly", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d, writer, helper, seen := phoneAndBot(t)
+			d.post(t, writer, SendInput{Key: "k", Chat: d.chat(t, writer, "user:555"), Text: c.sent}, settles)
+			m := seen("user:7", "900", c.text)
+			m.Written = c.written
+			// Kept from ingest as what Fidus sent, and no command of the owner's.
+			d.publish(t, m, true)
+			d.heardBy(t, helper)
+		})
+	}
+}
+
+// Telegram numbers the messages of private chats and basic groups for each account, and those of supergroups and
+// channels for everyone.
+func TestABotIsNotToldByANumberOfAnotherAccount(t *testing.T) {
+	t.Parallel()
+	d, writer, helper, seen := phoneAndBot(t)
+	for _, chat := range []string{"user:7", "chat:4", "channel:9"} {
+		d.post(t, writer, SendInput{Key: chat, Chat: d.chat(t, writer, chat), Text: "a note"}, settles)
+	}
+	d.publish(t, seen("user:7", "real-s1", "/report"), true)
+	d.publish(t, seen("chat:4", "real-s2", "/report"), true)
+	d.heardBy(t, helper, "real-s1", "real-s2")
+	// The same number there is the same message, whatever it reads as.
+	d.publish(t, seen("channel:9", "real-s3", "/report"), true)
+	d.heardBy(t, helper)
 }
