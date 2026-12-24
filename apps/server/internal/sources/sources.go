@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -48,6 +49,9 @@ var ErrBadArchive = errors.New("sources: keep messages between 0 and 365 days")
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
+
+	mu       sync.Mutex
+	watchers map[*func()]struct{}
 }
 
 func NewStore(db *sql.DB, now func() time.Time) *Store {
@@ -56,6 +60,10 @@ func NewStore(db *sql.DB, now func() time.Time) *Store {
 
 const columns = `id, name, kind, enabled, provider_id, sync_minutes, archive_days, instructions, filter_mode, status, last_read_at, account, last_error,
 	(SELECT COUNT(*) FROM source_chats c WHERE c.source_id = sources.id AND c.selected = 1), created_at, updated_at`
+
+// shown leaves out the bot accounts, which the owner sees only with their integration. What takes a source by its
+// id on behalf of a live connection or of integrations does reach them.
+const shown = `kind <> '` + string(KindTelegramBot) + `'`
 
 type scanner interface{ Scan(...any) error }
 
@@ -104,11 +112,26 @@ func (s *Store) check(ctx context.Context, enabled bool, provider *int64) error 
 }
 
 func (s *Store) Get(ctx context.Context, id int64) (Source, error) {
+	return scan(s.db.QueryRowContext(ctx, `SELECT `+columns+` FROM sources WHERE id = ? AND `+shown, id))
+}
+
+// Account is Get for what takes a source by its id on behalf of integrations: it finds a bot account too.
+func (s *Store) Account(ctx context.Context, id int64) (Source, error) {
 	return scan(s.db.QueryRowContext(ctx, `SELECT `+columns+` FROM sources WHERE id = ?`, id))
 }
 
 func (s *Store) List(ctx context.Context) ([]Source, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM sources ORDER BY name, id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM sources WHERE `+shown+` ORDER BY name, id`)
+	return list(rows, err)
+}
+
+// Bots lists the bot accounts of integrations, which List and Get leave out.
+func (s *Store) Bots(ctx context.Context) ([]Source, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM sources WHERE kind = ? ORDER BY id`, KindTelegramBot)
+	return list(rows, err)
+}
+
+func list(rows *sql.Rows, err error) ([]Source, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -194,9 +217,15 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Source, error) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM inbox WHERE source_id = ?`, id); err != nil {
 			return Source{}, err
 		}
+		if err := s.dropStopped(ctx, tx, id); err != nil {
+			return Source{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Source{}, err
+	}
+	if !current.Enabled {
+		s.Stopped()
 	}
 	return s.Get(ctx, id)
 }
@@ -204,7 +233,7 @@ func (s *Store) Update(ctx context.Context, id int64, p Patch) (Source, error) {
 // Enabled reports whether the source is on, so live connections skip buffering and downloads for one that is off.
 func (s *Store) Enabled(ctx context.Context, id int64) (bool, error) {
 	var on bool
-	err := s.db.QueryRowContext(ctx, `SELECT enabled FROM sources WHERE id = ?`, id).Scan(&on)
+	err := s.db.QueryRowContext(ctx, `SELECT enabled FROM sources WHERE id = ? AND `+shown, id).Scan(&on)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrNotFound
 	}
@@ -222,6 +251,14 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback()
+	// A bot goes with its integration, never from here.
+	var there bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources WHERE id = ? AND `+shown+`)`, id).Scan(&there); err != nil {
+		return err
+	}
+	if !there {
+		return ErrNotFound
+	}
 	for _, q := range []string{
 		`UPDATE tasks SET agent_id = COALESCE((SELECT provider_id FROM sources WHERE id = ?), 0) WHERE source_id = ?`,
 		`UPDATE memory_facts SET agent_id = COALESCE((SELECT provider_id FROM sources WHERE id = ?), 0) WHERE source_id = ?`,
@@ -230,19 +267,32 @@ func (s *Store) Delete(ctx context.Context, id int64) error {
 			return err
 		}
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
-	if err != nil {
+	if err := logGrantsRemoved(ctx, tx, s.now(), id, "the source was deleted"); err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	if err := dropRemoved(ctx, tx, s.now(), id); err != nil {
+		return err
 	}
-	return tx.Commit()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.Stopped()
+	return nil
 }
 
+// AccountSwitched is the reason logged for what an integration loses when another account takes a source.
+const AccountSwitched = "another account was connected"
+
 func (s *Store) Chats(ctx context.Context, id int64) ([]Chat, error) {
-	if _, err := s.Get(ctx, id); err != nil {
+	var there bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources WHERE id = ?)`, id).Scan(&there); err != nil {
 		return nil, err
+	}
+	if !there {
+		return nil, ErrNotFound
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT ref, name, kind, selected, last_message_at FROM source_chats
@@ -276,19 +326,25 @@ func (s *Store) UpsertChats(ctx context.Context, id int64, chats []Chat) error {
 	}
 	defer tx.Rollback()
 	for _, c := range chats {
-		var last any
-		if c.LastMessageAt != nil {
-			last = c.LastMessageAt.Unix()
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO source_chats (source_id, ref, name, kind, last_message_at) VALUES (?, ?, COALESCE(NULLIF(?, ''), ?), ?, ?)
-			ON CONFLICT (source_id, ref) DO UPDATE SET name = CASE WHEN ? = '' THEN source_chats.name ELSE excluded.name END,
-				kind = excluded.kind, last_message_at = COALESCE(excluded.last_message_at, source_chats.last_message_at)`,
-			id, c.Ref, c.Name, c.Ref, c.Kind, last, c.Name); err != nil {
+		if err := PutChat(ctx, tx, id, c); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// PutChat is UpsertChats for one chat, on the caller's transaction.
+func PutChat(ctx context.Context, tx *sql.Tx, id int64, c Chat) error {
+	var last any
+	if c.LastMessageAt != nil {
+		last = c.LastMessageAt.Unix()
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO source_chats (source_id, ref, name, kind, last_message_at) VALUES (?, ?, COALESCE(NULLIF(?, ''), ?), ?, ?)
+		ON CONFLICT (source_id, ref) DO UPDATE SET name = CASE WHEN ? = '' THEN source_chats.name ELSE excluded.name END,
+			kind = excluded.kind, last_message_at = COALESCE(excluded.last_message_at, source_chats.last_message_at)`,
+		id, c.Ref, c.Name, c.Ref, c.Kind, last, c.Name)
+	return err
 }
 
 // SetFilter replaces the mode and the chat list in one transaction; every ref must be a known chat.
@@ -298,7 +354,7 @@ func (s *Store) SetFilter(ctx context.Context, id int64, mode FilterMode, refs [
 		return Source{}, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE sources SET filter_mode = ?, updated_at = ? WHERE id = ?`, mode, s.now().Unix(), id)
+	res, err := tx.ExecContext(ctx, `UPDATE sources SET filter_mode = ?, updated_at = ? WHERE id = ? AND `+shown, mode, s.now().Unix(), id)
 	if err != nil {
 		return Source{}, err
 	}
@@ -327,6 +383,16 @@ func (s *Store) SetFilter(ctx context.Context, id int64, mode FilterMode, refs [
 func (s *Store) MarkRead(ctx context.Context, id int64, at time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sources SET last_read_at = ? WHERE id = ?`, at.Unix(), id)
 	return err
+}
+
+// Identity is the stable id of the connected account, "" when there is none.
+func (s *Store) Identity(ctx context.Context, id int64) (string, error) {
+	var identity string
+	err := s.db.QueryRowContext(ctx, `SELECT account_id FROM sources WHERE id = ?`, id).Scan(&identity)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return identity, err
 }
 
 // Connect stores the connected account and its sealed credentials; one account can back only one source of a kind.
@@ -368,16 +434,12 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 	if knownID != "" && identity != "" {
 		same = knownID == identity
 	}
-	// Chats and the owner's choices belong to the account that listed them; another account starts clean.
+	// Chats and the owner's choices belong to the account that listed them; another account starts clean,
+	// and what integrations were granted on the old one goes with it.
 	// An empty block list would read every chat, so it reads none until the owner picks them again.
-	if known != "" && !same {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM source_chats WHERE source_id = ?`, id); err != nil {
-			return Source{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE sources SET filter_mode = ? WHERE id = ? AND filter_mode = ?`, FilterAllow, id, FilterBlock); err != nil {
-			return Source{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE sources SET cursor = '' WHERE id = ?`, id); err != nil {
+	switched := known != "" && !same
+	if switched {
+		if err := ForgetAccount(ctx, tx, s.now(), id, AccountSwitched); err != nil {
 			return Source{}, err
 		}
 	}
@@ -390,11 +452,19 @@ func (s *Store) ConnectIdentity(ctx context.Context, id int64, identity, account
 	if err := tx.Commit(); err != nil {
 		return Source{}, err
 	}
+	if switched {
+		s.Stopped()
+	}
 	return s.Get(ctx, id)
 }
 
 func (s *Store) Disconnect(ctx context.Context, id int64) (Source, error) {
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Source{}, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
 		UPDATE sources SET status = ?, previous_account = CASE WHEN account != '' THEN account ELSE previous_account END,
 			previous_account_id = CASE WHEN account != '' THEN account_id ELSE previous_account_id END,
 			account = '', account_id = '', credentials = NULL, cursor = '', last_error = '', updated_at = ? WHERE id = ?`,
@@ -405,7 +475,22 @@ func (s *Store) Disconnect(ctx context.Context, id int64) (Source, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Source{}, ErrNotFound
 	}
+	if err := s.dropStopped(ctx, tx, id); err != nil {
+		return Source{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Source{}, err
+	}
+	s.Stopped()
 	return s.Get(ctx, id)
+}
+
+// dropEvents forgets what integrations had not yet fetched of a source that is stopping, on the caller's transaction.
+// The states are those of integrations' waiting, which cannot be imported from here.
+func dropEvents(ctx context.Context, tx *sql.Tx, id int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE integration_events SET state = 'dropped', payload = NULL
+		WHERE source_id = ? AND state IN ('queued', 'handed')`, id)
+	return err
 }
 
 // SetCredentials replaces sealed credentials, for tokens a connector refreshed.
@@ -425,6 +510,13 @@ func (s *Store) SwapCredentials(ctx context.Context, id int64, old, fresh []byte
 func (s *Store) AdvanceCursor(ctx context.Context, id int64, current []byte, cursor string) (bool, error) {
 	return s.ifCurrent(ctx, `UPDATE sources SET cursor = ? WHERE id = ? AND status != ? AND credentials IS ?`,
 		cursor, id, StatusDisconnected, current)
+}
+
+// FailCurrent is Fail only while the credentials are still the ones that did not work, so that a connection which
+// outlives them does not mark the new ones broken.
+func (s *Store) FailCurrent(ctx context.Context, id int64, current []byte, reason string) (bool, error) {
+	return s.ifCurrent(ctx, `UPDATE sources SET status = ?, last_error = ? WHERE id = ? AND status != ? AND credentials IS ?`,
+		StatusError, reason, id, StatusDisconnected, current)
 }
 
 func (s *Store) ifCurrent(ctx context.Context, query string, args ...any) (bool, error) {
@@ -506,7 +598,8 @@ func (s *Store) TouchChat(ctx context.Context, id int64, c Chat) error {
 // HasChat reports whether a connector listed this chat for the source.
 func (s *Store) HasChat(ctx context.Context, id int64, ref string) (bool, error) {
 	var ok bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM source_chats WHERE source_id = ? AND ref = ?)`, id, ref).Scan(&ok)
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM source_chats WHERE source_id = ? AND ref = ?
+		AND source_id IN (SELECT id FROM sources WHERE `+shown+`))`, id, ref).Scan(&ok)
 	return ok, err
 }
 

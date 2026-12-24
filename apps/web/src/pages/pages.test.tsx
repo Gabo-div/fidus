@@ -461,6 +461,24 @@ describe('SourcesPage', () => {
   })
 })
 
+describe('SourcesPage read-only pill', () => {
+  const helper = (capabilities: string[]) => ({
+    id: 1,
+    manifest: { description: '', commands: [], capabilities },
+    grants: [{ source_id: 1, capabilities }],
+  })
+  it.each([
+    { when: 'no integration can send', list: { enabled: true, integrations: [helper(['events.messages'])] }, pill: true },
+    { when: 'one can send', list: { enabled: true, integrations: [helper(['send.reply'])] }, pill: false },
+    { when: 'it cannot tell', list: () => Response.json({ error: 'internal error' }, { status: 500 }), pill: false },
+  ])('is shown only when nothing but Fidus can write: $when', async ({ list, pill }) => {
+    mockApi({ 'GET /api/sources': { sources: [gmail] }, 'GET /api/providers': { providers: [claude] }, 'GET /api/integrations': list })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await screen.findByRole('list', { name: 'Sources' })
+    await waitFor(() => expect(screen.queryByText('Read-only') !== null).toBe(pill))
+  })
+})
+
 describe('AgentsPage', () => {
   it('never shows a key and tests the connection', async () => {
     const calls = mockApi({

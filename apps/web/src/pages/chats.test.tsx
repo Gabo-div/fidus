@@ -66,6 +66,22 @@ describe('Choosing chats', () => {
   })
 })
 
+describe('Switching what a source reads', () => {
+  it('keeps the search, order and type filter', async () => {
+    const { dialog } = await openChats(whatsapp, () => [{ ref: 'ana@s.whatsapp.net', name: 'Ana', kind: 'person', selected: false }])
+    await within(dialog).findByText('Ana')
+    await userEvent.type(within(dialog).getByRole('searchbox', { name: 'Search chats' }), 'an')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'A–Z' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'People' }))
+    await userEvent.click(within(dialog).getByRole('radio', { name: /^All ?Every/ }))
+    expect(within(dialog).queryByRole('searchbox')).not.toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('radio', { name: /^Only these/ }))
+    expect(within(dialog).getByRole('searchbox', { name: 'Search chats' })).toHaveValue('an')
+    expect(within(dialog).getByRole('button', { name: 'A–Z' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(dialog).getByRole('button', { name: 'People' })).toHaveAttribute('aria-pressed', 'true')
+  })
+})
+
 describe('Chat order and sync', () => {
   const chats = [
     { ref: 'a', name: 'Zoe', kind: 'person', selected: false, last_message_at: '2026-12-12T10:00:00Z' },

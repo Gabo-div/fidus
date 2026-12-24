@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "turbo run dev --filter=@fidus/web --filter=@fidus/server",
     "build": "turbo run build",
-    "test": "turbo run test",
+    "test": "node --test examples/integration/test.mjs && turbo run test",
     "coverage": "turbo run coverage",
     "lint": "turbo run lint typecheck",
     "format": "turbo run format && prettier --write --ignore-unknown \"*.{json,yml,yaml}\"",

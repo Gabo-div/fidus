@@ -15,7 +15,7 @@ packages:
     enum_style: "union"
   - path: "github.com/Gabo-div/n8n-assistant/server/internal/sources"
     output_path: "../web/src/api/types/sources.ts"
-    exclude_files: ["sources.go", "sources_test.go", "chats_test.go"]
+    exclude_files: ["sources.go", "sources_test.go", "chats_test.go", "requests.go"]
     enum_style: "union"
   - path: "github.com/Gabo-div/n8n-assistant/server/internal/activity"
     output_path: "../web/src/api/types/activity.ts"
@@ -40,9 +40,13 @@ packages:
     output_path: "../web/src/api/types/health.ts"
     exclude_files: ["health.go", "health_test.go"]
     enum_style: "union"
+  - path: "github.com/Gabo-div/n8n-assistant/server/internal/integrations"
+    output_path: "../web/src/api/types/integrations.ts"
+    include_files: ["manifest.go"]
+    enum_style: "union"
   - path: "github.com/Gabo-div/n8n-assistant/server/internal/api"
     output_path: "../web/src/api/types/api.ts"
-    exclude_files: ["api.go", "handlers.go", "static.go", "sources_handlers.go", "outputs_handlers.go", "modes_handlers.go", "health_handlers.go", "chat_handlers.go", "access_handlers.go", "api_test.go"]
+    exclude_files: ["api.go", "handlers.go", "static.go", "sources_handlers.go", "outputs_handlers.go", "modes_handlers.go", "health_handlers.go", "chat_handlers.go", "access_handlers.go", "integrations_handlers.go", "integrations_admin.go", "integrations_approvals.go", "integrations_bots.go", "api_test.go"]
     type_mappings:
       tasks.Task: "tasks.Task"
       tasks.Status: "tasks.Status"
@@ -54,6 +58,7 @@ packages:
       providers.Kind: "providers.Kind"
       sources.Source: "sources.Source"
       sources.Kind: "sources.Kind"
+      sources.Status: "sources.Status"
       sources.Chat: "sources.Chat"
       sources.FilterMode: "sources.FilterMode"
       tasks.Context: "tasks.Context"
@@ -62,6 +67,8 @@ packages:
       modes.Mode: "modes.Mode"
       chat.Conversation: "chat.Conversation"
       chat.Message: "chat.Message"
+      integrations.Manifest: "integrations.Manifest"
+      integrations.Capability: "integrations.Capability"
     frontmatter: |
       import type * as tasks from './tasks'
       import type * as memory from './memory'
@@ -71,3 +78,4 @@ packages:
       import type * as outputs from './outputs'
       import type * as modes from './modes'
       import type * as chat from './chat'
+      import type * as integrations from './integrations'

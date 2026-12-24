@@ -8,7 +8,8 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
 
 type Props = {
   open: boolean
-  onClose: () => void
+  // Without it there is no way out but what the content offers, for what must not be lost by accident.
+  onClose?: () => void
   title: ReactNode
   description?: ReactNode
   children: ReactNode
@@ -50,10 +51,14 @@ function Panel({ onClose, title, description, children, footer, side, size, head
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation()
-        close.current()
+        close.current?.()
       } else if (e.key === 'Tab') {
         const items = [...node.querySelectorAll<HTMLElement>(FOCUSABLE)]
-        if (!items.length) return
+        if (!items.length) {
+          e.preventDefault()
+          node.focus()
+          return
+        }
         const [head, tail] = [items[0], items[items.length - 1]]
         if (e.shiftKey && document.activeElement === head) {
           e.preventDefault()
@@ -74,7 +79,7 @@ function Panel({ onClose, title, description, children, footer, side, size, head
 
   return (
     <div className="fixed inset-0 z-50">
-      <div aria-hidden className="absolute inset-0 bg-black/60 backdrop-blur-[2px] animate-[fade_120ms_ease-out]" onClick={() => close.current()} />
+      <div aria-hidden className="absolute inset-0 bg-black/60 backdrop-blur-[2px] animate-[fade_120ms_ease-out]" onClick={() => close.current?.()} />
       <div
         ref={ref}
         role="dialog"
@@ -104,9 +109,11 @@ function Panel({ onClose, title, description, children, footer, side, size, head
               </p>
             )}
           </div>
-          <Button variant="secondary" size="icon" aria-label="Close" data-close="true" onClick={() => close.current()}>
-            <X className="size-4" />
-          </Button>
+          {onClose && (
+            <Button variant="secondary" size="icon" aria-label="Close" data-close="true" onClick={onClose}>
+              <X className="size-4" />
+            </Button>
+          )}
         </div>
         <div className={cn('flex min-h-0 flex-1 flex-col gap-[18px] overflow-auto', side ? 'px-6 py-5' : 'px-6 py-[22px]')}>{children}</div>
         {footer && <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-[#262626] px-6 py-4">{footer}</div>}

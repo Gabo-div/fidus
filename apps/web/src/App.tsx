@@ -12,6 +12,7 @@ const FlowPage = lazy(() => import('@/pages/FlowPage'))
 const SourcesPage = lazy(() => import('@/pages/SourcesPage'))
 const AgentsPage = lazy(() => import('@/pages/AgentsPage'))
 const OutputsPage = lazy(() => import('@/pages/OutputsPage'))
+const IntegrationsPage = lazy(() => import('@/pages/IntegrationsPage'))
 const AccessPage = lazy(() => import('@/pages/AccessPage'))
 const ModesPage = lazy(() => import('@/pages/ModesPage'))
 const HealthPage = lazy(() => import('@/pages/HealthPage'))
@@ -49,6 +50,7 @@ export function App() {
           <Route path="/sources" element={<SourcesPage />} />
           <Route path="/agents" element={<AgentsPage />} />
           <Route path="/outputs" element={<OutputsPage />} />
+          <Route path="/integrations" element={<IntegrationsPage />} />
           <Route path="/access" element={<AccessPage />} />
           <Route path="/modes" element={<ModesPage />} />
           <Route path="/health" element={<HealthPage />} />

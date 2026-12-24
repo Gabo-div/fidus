@@ -25,6 +25,10 @@ export const keys = {
   conversationContext: (id: number) => ['conversation-context', id] as const,
   discards: (agent: number) => ['discards', agent] as const,
   reviewSettings: ['review-settings'] as const,
+  integrations: ['integrations'] as const,
+  integrationLog: (id: number) => ['integrations', id, 'log'] as const,
+  // Under integrations, so that a pause or a narrowed grant, which drops requests, also reads them again.
+  approvals: ['integrations', 'approvals'] as const,
 }
 
 export function useMe() {
@@ -330,11 +334,14 @@ export function useDeleteSource() {
 }
 
 // useSourceChats keeps asking while a newly linked account is still sending its chats, or while none has arrived yet.
-export function useSourceChats(id: number | null, { poll = false }: { poll?: boolean } = {}) {
+// botOf is the integration whose bot the account is: a bot is not a source, so its integration answers for it.
+export function useSourceChats(id: number | null, { poll = false, botOf }: { poll?: boolean; botOf?: number } = {}) {
   return useQuery({
     queryKey: keys.chats(id ?? 0),
-    queryFn: ({ signal }) => api.sourceChats(id!, signal),
+    queryFn: ({ signal }) => (botOf === undefined ? api.sourceChats(id!, signal) : api.integrationBotChats(botOf, signal)),
     enabled: id !== null,
+    // Anyone may have written to a bot since it was last asked.
+    ...(botOf !== undefined && { staleTime: 0 }),
     refetchInterval: (q) => (poll && (q.state.data?.syncing || (q.state.data?.chats.length ?? 0) === 0) ? 2000 : false),
   })
 }
@@ -579,5 +586,202 @@ export function useSetReviewSettings() {
   return useMutation({
     mutationFn: (body: T.ReviewSettings) => api.setReviewSettings(body),
     onSuccess: (saved) => client.setQueryData(keys.reviewSettings, saved),
+  })
+}
+
+// every asks again while something is expected to change on its own.
+export function useIntegrations({ every = false }: { every?: number | false } = {}) {
+  return useQuery({ queryKey: keys.integrations, queryFn: ({ signal }) => api.listIntegrations(signal), refetchInterval: every })
+}
+
+// putIntegration shows an answer in the list before it is read again. Only the integration goes in, never a secret.
+function putIntegration(client: ReturnType<typeof useQueryClient>, next: T.Integration) {
+  client.setQueryData<T.IntegrationList>(keys.integrations, (old) => {
+    if (!old) return old
+    const known = old.integrations.some((i) => i.id === next.id)
+    return { ...old, integrations: known ? old.integrations.map((i) => (i.id === next.id ? next : i)) : [...old.integrations, next] }
+  })
+}
+
+// Not awaited, so that a dialog waiting for the answer does not also wait for the list.
+const staleIntegrations = (client: ReturnType<typeof useQueryClient>) => () => void client.invalidateQueries({ queryKey: keys.integrations })
+
+const integrationAnswer = (client: ReturnType<typeof useQueryClient>) => ({
+  onSuccess: (next: T.Integration) => putIntegration(client, next),
+  onSettled: staleIntegrations(client),
+})
+
+// The answer with a key's secret is dropped as soon as whoever asked for it is gone.
+const secretAnswer = (client: ReturnType<typeof useQueryClient>) => ({
+  gcTime: 0,
+  // Waiting for the network would send it later, with a code that has run out.
+  networkMode: 'always' as const,
+  onSuccess: (r: T.IntegrationSecret) => putIntegration(client, r.integration),
+  onSettled: staleIntegrations(client),
+})
+
+export function useCreateIntegration() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: api.createIntegration, ...secretAnswer(client) })
+}
+
+export function useDeleteIntegration() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: number) => api.deleteIntegration(id),
+    ...optimistic<number, T.IntegrationList>(keys.integrations, (old, id) => ({ ...old, integrations: old.integrations.filter((i) => i.id !== id) }))(client),
+  })
+}
+
+export function usePauseIntegration() {
+  const client = useQueryClient()
+  // Only this integration's pause is changed and put back, so one refusal does not undo another row's change.
+  const set = (id: number, pause: Pick<T.Integration, 'paused' | 'pause_reason'>) =>
+    client.setQueryData<T.IntegrationList>(
+      keys.integrations,
+      (old) => old && { ...old, integrations: old.integrations.map((i) => (i.id === id ? { ...i, ...pause } : i)) },
+    )
+  return useMutation({
+    mutationFn: ({ id, paused }: { id: number; paused: boolean }) => api.pauseIntegration(id, paused),
+    onMutate: async ({ id, paused }) => {
+      await client.cancelQueries({ queryKey: keys.integrations })
+      const before = client.getQueryData<T.IntegrationList>(keys.integrations)?.integrations.find((i) => i.id === id)
+      set(id, { paused, pause_reason: '' })
+      return { before }
+    },
+    onSuccess: (next) => putIntegration(client, next),
+    onError: (_e, { id }, ctx) => {
+      if (ctx?.before) set(id, { paused: ctx.before.paused, pause_reason: ctx.before.pause_reason })
+    },
+    onSettled: staleIntegrations(client),
+  })
+}
+
+export function usePauseAll() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (paused: boolean) => api.pauseIntegrations({ paused }),
+    ...optimistic<boolean, T.IntegrationList>(keys.integrations, (old, paused) => ({ ...old, paused }))(client),
+  })
+}
+
+export function useSetIntegrationLimits() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: T.SetLimitsRequest }) => api.setIntegrationLimits(id, body),
+    ...integrationAnswer(client),
+  })
+}
+
+export function useSetGrant() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, source, body }: { id: number; source: number; body: T.GrantRequest }) => api.setIntegrationGrant(id, source, body),
+    ...integrationAnswer(client),
+  })
+}
+
+export function useRemoveGrant() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, source }: { id: number; source: number }) => api.removeIntegrationGrant(id, source),
+    ...integrationAnswer(client),
+  })
+}
+
+export function useIssueKey() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: ({ id, body }: { id: number; body: T.IssueKeyRequest }) => api.issueIntegrationKey(id, body), ...secretAnswer(client) })
+}
+
+export function useRevokeKeys() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: (id: number) => api.revokeIntegrationKeys(id), ...integrationAnswer(client) })
+}
+
+export function useDecideChange() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, approve, body }: { id: number; approve: boolean; body: T.DecideChangeRequest }) => api.decideIntegrationChange(id, approve, body),
+    ...integrationAnswer(client),
+  })
+}
+
+export function useSetBot() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: T.SetBotRequest }) => api.setIntegrationBot(id, body),
+    // The token goes with the request: it is neither kept here nor sent later.
+    gcTime: 0,
+    networkMode: 'always',
+    // The link to press Start with decides who is "me", so only the integration goes into the list.
+    onSuccess: ({ start: _start, ...next }) => putIntegration(client, next),
+    onSettled: staleIntegrations(client),
+  })
+}
+
+export function useStartBot() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, body }: { id: number; body: T.BotStartRequest }) => api.startIntegrationBot(id, body),
+    gcTime: 0,
+    networkMode: 'always',
+    onSettled: staleIntegrations(client),
+  })
+}
+
+export function useRemoveBot() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: number) => api.removeIntegrationBot(id),
+    ...optimistic<number, T.IntegrationList>(keys.integrations, (old, id) => ({
+      ...old,
+      integrations: old.integrations.map((i) => (i.id === id ? { ...i, bot: null, grants: i.grants.filter((g) => g.source_id !== i.bot?.source_id) } : i)),
+    }))(client),
+  })
+}
+
+export function useIntegrationLog(id: number | null) {
+  return useQuery({
+    queryKey: keys.integrationLog(id ?? 0),
+    queryFn: async ({ signal }) => (await api.integrationLog(id!, signal)).entries,
+    enabled: id !== null,
+  })
+}
+
+// What waits for the owner: read often while they look at the Integrations page (watching), and once a minute
+// otherwise, also in a hidden tab. While integrations are off nothing can wait, so it is not asked again.
+export function useApprovals({ watching = false } = {}) {
+  const off = useIntegrations().data?.enabled === false
+  return useQuery({
+    queryKey: keys.approvals,
+    queryFn: async ({ signal }) => (await api.listApprovals(signal)).approvals,
+    refetchInterval: off ? false : watching ? 10_000 : 60_000,
+    refetchIntervalInBackground: !watching,
+  })
+}
+
+export function useDecideApproval() {
+  const client = useQueryClient()
+  const drop = (id: number) => client.setQueryData<T.Approval[]>(keys.approvals, (old) => old?.filter((a) => a.id !== id))
+  return useMutation({
+    // Waiting for the network would send the answer later, when the owner no longer means it.
+    networkMode: 'always',
+    // Answers whether a refusal left the integration paused, as a third one in a row does.
+    mutationFn: async ({ id, approve, integrationId }: { id: number; approve: boolean; integrationId: number }) => {
+      await api.decideApproval(id, approve)
+      if (approve) return false
+      const list = await api.listIntegrations().catch(() => undefined)
+      return !!list?.integrations.find((i) => i.id === integrationId)?.paused
+    },
+    // A read on its way would bring the request back.
+    onMutate: () => client.cancelQueries({ queryKey: keys.approvals }),
+    onSuccess: (_d, v) => void drop(v.id),
+    // Decided, expired, gone or no longer allowed: it waits no more.
+    onError: (e, v) => {
+      if (e instanceof ApiError && [403, 404, 409].includes(e.status)) drop(v.id)
+    },
+    // A third refusal pauses the integration, and a decision adds to its log.
+    onSettled: staleIntegrations(client),
   })
 }

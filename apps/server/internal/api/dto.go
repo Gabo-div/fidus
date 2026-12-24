@@ -5,6 +5,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/activity"
 	"github.com/Gabo-div/n8n-assistant/server/internal/chat"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
@@ -15,6 +16,8 @@ import (
 
 type ErrorResponse struct {
 	Error string `json:"error"`
+	// CodeRequired asks for the request again with a fresh authenticator code.
+	CodeRequired bool `json:"code_required,omitempty"`
 }
 
 type Health struct {
@@ -195,6 +198,8 @@ type ChatList struct {
 	// Syncing is true while a newly linked account is still sending its chats; Progress is 0 to 100.
 	Syncing  bool `json:"syncing"`
 	Progress int  `json:"progress"`
+	// Closed lists the refs no integration may be given, whatever it is granted.
+	Closed []string `json:"closed,omitempty"`
 }
 
 type SetFilterRequest struct {
@@ -355,4 +360,198 @@ type CreateAccessTokenRequest struct {
 type CreatedAccessToken struct {
 	Token  AccessToken `json:"token"`
 	Secret string      `json:"secret"`
+}
+
+type IntegrationList struct {
+	// Enabled is false when the server runs without integrations; nothing else about them answers then.
+	Enabled bool `json:"enabled"`
+	// Paused stops every integration, whatever each one's own pause says.
+	Paused       bool          `json:"paused"`
+	Integrations []Integration `json:"integrations"`
+}
+
+type Integration struct {
+	ID       int64                 `json:"id"`
+	Name     string                `json:"name"`
+	Manifest integrations.Manifest `json:"manifest"`
+	// Pending is what the program asks for now, waiting for the owner.
+	Pending     *integrations.Manifest `json:"pending" tstype:"integrations.Manifest | null"`
+	Paused      bool                   `json:"paused"`
+	PauseReason string                 `json:"pause_reason"`
+	Limits      IntegrationLimits      `json:"limits"`
+	Grants      []IntegrationGrant     `json:"grants"`
+	Keys        []IntegrationKey       `json:"keys"`
+	// LastSeenAt is the last time one of the keys that still work was used.
+	LastSeenAt *time.Time `json:"last_seen_at" tstype:"string | null"`
+	CreatedAt  time.Time  `json:"created_at"`
+	// Bot is the Telegram bot account the integration speaks as, apart from the owner's accounts.
+	Bot *IntegrationBot `json:"bot" tstype:"IntegrationBot | null"`
+}
+
+// IntegrationBot is an integration's own bot account; its token is never part of an answer.
+type IntegrationBot struct {
+	SourceID int64  `json:"source_id"`
+	Username string `json:"username"`
+	// OwnerName is empty until the owner pressed Start.
+	OwnerName string         `json:"owner_name"`
+	Status    sources.Status `json:"status"`
+	LastError string         `json:"last_error"`
+}
+
+// SetBotRequest is a token from @BotFather and, to be allowed, an authenticator code.
+type SetBotRequest struct {
+	Token string `json:"token" binding:"required,max=200"`
+	Code  string `json:"code,omitempty" binding:"max=10"`
+}
+
+// BotStartRequest asks for another link to press Start with.
+type BotStartRequest struct {
+	Code string `json:"code,omitempty" binding:"max=10"`
+}
+
+// BotStartLink opens the bot's chat with the code to press Start with. It works once.
+type BotStartLink struct {
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// SetBotAnswer is the integration with a new link to press Start with, or null when the bot kept its owner.
+type SetBotAnswer struct {
+	Integration `tstype:",extends"`
+	Start       *BotStartLink `json:"start" tstype:"BotStartLink | null"`
+}
+
+type IntegrationLimits struct {
+	PerMinute       int `json:"per_minute"`
+	PerDay          int `json:"per_day"`
+	PerChatMinute   int `json:"per_chat_minute"`
+	NewChatsPerHour int `json:"new_chats_per_hour"`
+}
+
+type IntegrationGrant struct {
+	SourceID     int64                     `json:"source_id"`
+	AllChats     bool                      `json:"all_chats"`
+	Chats        []string                  `json:"chats"`
+	Capabilities []integrations.Capability `json:"capabilities"`
+	CommandsFrom integrations.CommandsFrom `json:"commands_from" tstype:"'owner' | 'people' | 'anyone'"`
+	People       []string                  `json:"people"`
+	AskFirst     bool                      `json:"ask_first"`
+}
+
+// IntegrationKey is what is known about a key; the secret is not kept.
+type IntegrationKey struct {
+	ID         int64      `json:"id"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ExpiresAt  *time.Time `json:"expires_at" tstype:"string | null"`
+	LastUsedAt *time.Time `json:"last_used_at" tstype:"string | null"`
+}
+
+// GrantChoice is what the owner chose for one account; ask_first is on unless it is sent as false.
+type GrantChoice struct {
+	AllChats     bool                      `json:"all_chats"`
+	Chats        []string                  `json:"chats,omitempty" binding:"max=2000,dive,max=256"`
+	Capabilities []integrations.Capability `json:"capabilities" binding:"max=50"`
+	CommandsFrom integrations.CommandsFrom `json:"commands_from,omitempty" tstype:"'owner' | 'people' | 'anyone'"`
+	People       []string                  `json:"people,omitempty" binding:"max=2000,dive,max=256"`
+	AskFirst     *bool                     `json:"ask_first,omitempty"`
+}
+
+type SetupGrant struct {
+	SourceID    int64 `json:"source_id" binding:"required,min=1"`
+	GrantChoice `tstype:",extends"`
+}
+
+// CreateIntegrationRequest and the other requests with a code need one only when they give more access; the first
+// answer to one that does says code_required.
+type CreateIntegrationRequest struct {
+	Name     string                `json:"name"`
+	Manifest integrations.Manifest `json:"manifest"`
+	Grants   []SetupGrant          `json:"grants,omitempty" binding:"max=100,dive"`
+	Code     string                `json:"code,omitempty" binding:"max=10"`
+}
+
+// IntegrationSecret is the only kind of answer that carries a key's secret.
+type IntegrationSecret struct {
+	Integration Integration `json:"integration"`
+	Secret      string      `json:"secret"`
+}
+
+type PauseIntegrationsRequest struct {
+	Paused *bool `json:"paused" binding:"required" tstype:"boolean,required"`
+}
+
+type SetLimitsRequest struct {
+	IntegrationLimits `tstype:",extends"`
+	Code              string `json:"code,omitempty" binding:"max=10"`
+}
+
+// GrantRequest replaces what an integration has on one account.
+type GrantRequest struct {
+	GrantChoice `tstype:",extends"`
+	Code        string `json:"code,omitempty" binding:"max=10"`
+}
+
+type IssueKeyRequest struct {
+	// KeepOldHours is how long the current key keeps working.
+	KeepOldHours *int   `json:"keep_old_hours" binding:"required,min=0,max=24" tstype:"number,required"`
+	Code         string `json:"code,omitempty" binding:"max=10"`
+}
+
+// DecideChangeRequest answers a change request; seen is the manifest the owner read.
+type DecideChangeRequest struct {
+	Seen *integrations.Manifest `json:"seen" binding:"required" tstype:"integrations.Manifest,required"`
+	Code string                 `json:"code,omitempty" binding:"max=10"`
+}
+
+type IntegrationLog struct {
+	Entries []IntegrationLogEntry `json:"entries"`
+}
+
+type IntegrationLogEntry struct {
+	ID       int64     `json:"id"`
+	At       time.Time `json:"at"`
+	Action   string    `json:"action"`
+	Result   string    `json:"result"`
+	Reason   string    `json:"reason"`
+	SourceID *int64    `json:"source_id" tstype:"number | null"`
+	ChatRef  string    `json:"chat_ref"`
+	ChatName string    `json:"chat_name"`
+}
+
+// ApprovalList is what waits for the owner's click, the oldest first.
+type ApprovalList struct {
+	Approvals []Approval `json:"approvals"`
+}
+
+// Approval is one message or action a program asks the owner to allow. Its text is the program's own.
+type Approval struct {
+	ID              int64                     `json:"id"`
+	Kind            integrations.ApprovalKind `json:"kind" tstype:"'send' | 'confirmation'"`
+	IntegrationID   int64                     `json:"integration_id"`
+	IntegrationName string                    `json:"integration_name"`
+	SourceName      string                    `json:"source_name"`
+	ChatName        string                    `json:"chat_name"`
+	ChatKind        string                    `json:"chat_kind" tstype:"'' | 'person' | 'group' | 'channel'"`
+	Text            string                    `json:"text"`
+	Quoted          *ApprovalQuote            `json:"quoted" tstype:"ApprovalQuote | null,required"`
+	File            *ApprovalFile             `json:"file" tstype:"ApprovalFile | null,required"`
+	AskedAt         time.Time                 `json:"asked_at"`
+	ExpiresAt       time.Time                 `json:"expires_at"`
+}
+
+// ApprovalFile describes the file of a message that waits.
+type ApprovalFile struct {
+	Kind string `json:"kind"`
+	MIME string `json:"mime"` // what the program said it is
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	// Preview says the file route shows it in place, as a picture, rather than saving it.
+	Preview bool `json:"preview"`
+}
+
+// ApprovalQuote is the message a waiting one answers.
+type ApprovalQuote struct {
+	By    string   `json:"by" tstype:"'owner' | 'other' | 'unknown'"`
+	Text  string   `json:"text"`
+	Files []string `json:"files"`
 }

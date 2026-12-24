@@ -15,6 +15,8 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/chat"
 	"github.com/Gabo-div/n8n-assistant/server/internal/connect"
 	"github.com/Gabo-div/n8n-assistant/server/internal/health"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations/gateway"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/modes"
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
@@ -51,6 +53,15 @@ type TelegramLink interface {
 	QR(ctx context.Context, sourceID int64) (telegram.Login, error)
 	Login(sourceID int64) telegram.Login
 	Disconnect(ctx context.Context, sourceID int64) error
+}
+
+// BotAccounts is what reads the integrations' own bots.
+type BotAccounts interface {
+	// Check asks Telegram whose token this is; telegrambot.ErrBadToken when it is nobody's.
+	Check(ctx context.Context, token string) (id int64, username string, err error)
+	Seal(sourceID int64, token string) ([]byte, error)
+	// Restart reads a bot afresh, or stops reading one that is gone.
+	Restart(sourceID int64)
 }
 
 // ChatPictures downloads the profile picture of one of a source's chats; pictures.ErrNone means it has none.
@@ -97,6 +108,20 @@ type Deps struct {
 	// MCPFailures throttles bad tokens per client and in all; MCPCalls limits each token's calls.
 	MCPFailures *auth.Limiter
 	MCPCalls    *auth.Limiter
+
+	// Outside programs use the sources at /integrations/v1; IntegrationsAPI is gateway.Server.Handler(), or nil
+	// when the feature is off.
+	Integrations    *integrations.Store
+	IntegrationsAPI http.Handler
+	// IntegrationFailures throttles bad keys per client and in all; IntegrationCalls limits each integration's calls.
+	IntegrationFailures *auth.Limiter
+	IntegrationCalls    *auth.Limiter
+	// CodeLimiter throttles the authenticator codes tried to widen an integration's access.
+	CodeLimiter *auth.CodeLimiter
+	// Outbox holds what waits for the owner's click; nil when integrations are off.
+	Outbox *integrations.Outbox
+	// Bots is the transport of the integrations' own bots; nil when integrations are off.
+	Bots BotAccounts
 }
 
 func NewHandler(d Deps) http.Handler {
@@ -196,9 +221,40 @@ func NewHandler(d Deps) http.Handler {
 	private.POST("/access/tokens", h.createAccessToken)
 	private.DELETE("/access/tokens/:id", h.revokeAccessToken)
 
+	private.GET("/integrations", h.listIntegrations)
+	private.GET("/integrations/approvals", h.listApprovals)
+	managed := private.Group("", h.integrationsOn)
+	managed.GET("/integrations/approvals/:id/file", h.approvalFile)
+	managed.POST("/integrations/approvals/:id/approve", decideApproval(d.Outbox.Approve))
+	managed.POST("/integrations/approvals/:id/reject", decideApproval(d.Outbox.Reject))
+	managed.POST("/integrations", h.createIntegration)
+	managed.DELETE("/integrations/:id", h.deleteIntegration)
+	managed.POST("/integrations/:id/pause", h.onIntegration(h.pauseIntegration))
+	managed.POST("/integrations/:id/resume", h.onIntegration(d.Integrations.Resume))
+	managed.PUT("/settings/integrations", h.pauseIntegrations)
+	managed.PUT("/integrations/:id/limits", h.setIntegrationLimits)
+	managed.PUT("/integrations/:id/grants/:source", h.setIntegrationGrant)
+	managed.DELETE("/integrations/:id/grants/:source", h.removeIntegrationGrant)
+	managed.POST("/integrations/:id/keys", h.issueIntegrationKey)
+	managed.DELETE("/integrations/:id/keys", h.onIntegration(d.Integrations.RevokeKeys))
+	managed.POST("/integrations/:id/change/approve", h.approveChange)
+	managed.POST("/integrations/:id/change/reject", h.rejectChange)
+	managed.GET("/integrations/:id/log", h.integrationLog)
+	managed.PUT("/integrations/:id/bot", h.setIntegrationBot)
+	managed.POST("/integrations/:id/bot/start", h.startIntegrationBot)
+	managed.DELETE("/integrations/:id/bot", h.removeIntegrationBot)
+	managed.GET("/integrations/:id/bot/chats", h.integrationBotChats)
+
 	// Outside agents read Fidus here with a token the owner created, never with the session cookie.
 	engine.POST("/mcp", h.mcpAccess, gin.WrapH(noStore(d.MCP)))
 	engine.Match([]string{"GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"}, "/mcp", mcpOnlyPosts)
+
+	if d.IntegrationsAPI != nil {
+		door := []gin.HandlerFunc{h.integrationAccess, gin.WrapH(d.IntegrationsAPI)}
+		// The bare path too, or Gin redirects it to the one with a slash.
+		engine.Any(gateway.Prefix, door...)
+		engine.Any(gateway.Prefix+"/*path", door...)
+	}
 
 	private.GET("/health/checks", h.healthChecks)
 	private.GET("/activity", h.listActivity)
@@ -206,7 +262,7 @@ func NewHandler(d Deps) http.Handler {
 
 	files := static(d.Static)
 	engine.NoRoute(func(c *gin.Context) {
-		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") || forPrograms(c.Request.URL.Path) {
 			c.JSON(http.StatusNotFound, ErrorResponse{Error: "not found"})
 			return
 		}
@@ -217,7 +273,12 @@ func NewHandler(d Deps) http.Handler {
 }
 
 func limitBody(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+	limit := int64(maxBodyBytes)
+	// The one call that carries a file. Its door checks the key before anything reads it.
+	if c.Request.Method == http.MethodPost && c.Request.URL.Path == gateway.UploadPath {
+		limit = gateway.MaxFileBytes
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	c.Next()
 }
 
@@ -241,7 +302,7 @@ func securityHeaders(secure bool, next http.Handler) http.Handler {
 		if secure {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp" {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp" || forPrograms(r.URL.Path) {
 			h.Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)

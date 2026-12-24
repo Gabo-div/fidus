@@ -29,7 +29,7 @@ func TestADisabledSourceBuffersAndDownloadsNothing(t *testing.T) {
 	m, conn, src := managerFor(t)
 	ctx := context.Background()
 	inv := &countingInvoker{}
-	if err := m.receive(ctx, src.ID, tg.NewClient(inv), entities(), photoReply()); err != nil {
+	if err := m.receive(ctx, src.ID, ownID, tg.NewClient(inv), entities(), photoReply()); err != nil {
 		t.Fatal(err)
 	}
 	if n := inv.calls.Load(); n != 0 {
@@ -45,7 +45,7 @@ func TestADisabledSourceBuffersAndDownloadsNothing(t *testing.T) {
 	}
 
 	enableSource(t, conn, src.ID)
-	if err := m.receive(ctx, src.ID, tg.NewClient(inv), entities(), photoReply()); err != nil {
+	if err := m.receive(ctx, src.ID, ownID, tg.NewClient(inv), entities(), photoReply()); err != nil {
 		t.Fatal(err)
 	}
 	if inv.calls.Load() == 0 {

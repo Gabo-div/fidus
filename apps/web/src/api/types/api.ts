@@ -7,12 +7,17 @@ import type * as activity from './activity'
 import type * as outputs from './outputs'
 import type * as modes from './modes'
 import type * as chat from './chat'
+import type * as integrations from './integrations'
 
 //////////
 // source: dto.go
 
 export interface ErrorResponse {
   error: string
+  /**
+   * CodeRequired asks for the request again with a fresh authenticator code.
+   */
+  code_required?: boolean
 }
 export interface Health {
   ok: boolean
@@ -187,6 +192,10 @@ export interface ChatList {
    */
   syncing: boolean
   progress: number /* int */
+  /**
+   * Closed lists the refs no integration may be given, whatever it is granted.
+   */
+  closed?: string[]
 }
 export interface SetFilterRequest {
   mode: sources.FilterMode
@@ -340,4 +349,215 @@ export interface CreateAccessTokenRequest {
 export interface CreatedAccessToken {
   token: AccessToken
   secret: string
+}
+export interface IntegrationList {
+  /**
+   * Enabled is false when the server runs without integrations; nothing else about them answers then.
+   */
+  enabled: boolean
+  /**
+   * Paused stops every integration, whatever each one's own pause says.
+   */
+  paused: boolean
+  integrations: Integration[]
+}
+export interface Integration {
+  id: number /* int64 */
+  name: string
+  manifest: integrations.Manifest
+  /**
+   * Pending is what the program asks for now, waiting for the owner.
+   */
+  pending?: integrations.Manifest | null
+  paused: boolean
+  pause_reason: string
+  limits: IntegrationLimits
+  grants: IntegrationGrant[]
+  keys: IntegrationKey[]
+  /**
+   * LastSeenAt is the last time one of the keys that still work was used.
+   */
+  last_seen_at?: string | null
+  created_at: string
+  /**
+   * Bot is the Telegram bot account the integration speaks as, apart from the owner's accounts.
+   */
+  bot?: IntegrationBot | null
+}
+/**
+ * IntegrationBot is an integration's own bot account; its token is never part of an answer.
+ */
+export interface IntegrationBot {
+  source_id: number /* int64 */
+  username: string
+  /**
+   * OwnerName is empty until the owner pressed Start.
+   */
+  owner_name: string
+  status: sources.Status
+  last_error: string
+}
+/**
+ * SetBotRequest is a token from @BotFather and, to be allowed, an authenticator code.
+ */
+export interface SetBotRequest {
+  token: string
+  code?: string
+}
+/**
+ * BotStartRequest asks for another link to press Start with.
+ */
+export interface BotStartRequest {
+  code?: string
+}
+/**
+ * BotStartLink opens the bot's chat with the code to press Start with. It works once.
+ */
+export interface BotStartLink {
+  url: string
+  expires_at: string
+}
+/**
+ * SetBotAnswer is the integration with a new link to press Start with, or null when the bot kept its owner.
+ */
+export interface SetBotAnswer extends Integration {
+  start?: BotStartLink | null
+}
+export interface IntegrationLimits {
+  per_minute: number /* int */
+  per_day: number /* int */
+  per_chat_minute: number /* int */
+  new_chats_per_hour: number /* int */
+}
+export interface IntegrationGrant {
+  source_id: number /* int64 */
+  all_chats: boolean
+  chats: string[]
+  capabilities: integrations.Capability[]
+  commands_from: 'owner' | 'people' | 'anyone'
+  people: string[]
+  ask_first: boolean
+}
+/**
+ * IntegrationKey is what is known about a key; the secret is not kept.
+ */
+export interface IntegrationKey {
+  id: number /* int64 */
+  created_at: string
+  expires_at?: string | null
+  last_used_at?: string | null
+}
+/**
+ * GrantChoice is what the owner chose for one account; ask_first is on unless it is sent as false.
+ */
+export interface GrantChoice {
+  all_chats: boolean
+  chats?: string[]
+  capabilities: integrations.Capability[]
+  commands_from?: 'owner' | 'people' | 'anyone'
+  people?: string[]
+  ask_first?: boolean
+}
+export interface SetupGrant extends GrantChoice {
+  source_id: number /* int64 */
+}
+/**
+ * CreateIntegrationRequest and the other requests with a code need one only when they give more access; the first
+ * answer to one that does says code_required.
+ */
+export interface CreateIntegrationRequest {
+  name: string
+  manifest: integrations.Manifest
+  grants?: SetupGrant[]
+  code?: string
+}
+/**
+ * IntegrationSecret is the only kind of answer that carries a key's secret.
+ */
+export interface IntegrationSecret {
+  integration: Integration
+  secret: string
+}
+export interface PauseIntegrationsRequest {
+  paused: boolean
+}
+export interface SetLimitsRequest extends IntegrationLimits {
+  code?: string
+}
+/**
+ * GrantRequest replaces what an integration has on one account.
+ */
+export interface GrantRequest extends GrantChoice {
+  code?: string
+}
+export interface IssueKeyRequest {
+  /**
+   * KeepOldHours is how long the current key keeps working.
+   */
+  keep_old_hours: number
+  code?: string
+}
+/**
+ * DecideChangeRequest answers a change request; seen is the manifest the owner read.
+ */
+export interface DecideChangeRequest {
+  seen: integrations.Manifest
+  code?: string
+}
+export interface IntegrationLog {
+  entries: IntegrationLogEntry[]
+}
+export interface IntegrationLogEntry {
+  id: number /* int64 */
+  at: string
+  action: string
+  result: string
+  reason: string
+  source_id?: number | null
+  chat_ref: string
+  chat_name: string
+}
+/**
+ * ApprovalList is what waits for the owner's click, the oldest first.
+ */
+export interface ApprovalList {
+  approvals: Approval[]
+}
+/**
+ * Approval is one message or action a program asks the owner to allow. Its text is the program's own.
+ */
+export interface Approval {
+  id: number /* int64 */
+  kind: 'send' | 'confirmation'
+  integration_id: number /* int64 */
+  integration_name: string
+  source_name: string
+  chat_name: string
+  chat_kind: '' | 'person' | 'group' | 'channel'
+  text: string
+  quoted: ApprovalQuote | null
+  file: ApprovalFile | null
+  asked_at: string
+  expires_at: string
+}
+/**
+ * ApprovalFile describes the file of a message that waits.
+ */
+export interface ApprovalFile {
+  kind: string
+  mime: string // what the program said it is
+  name: string
+  size: number /* int64 */
+  /**
+   * Preview says the file route shows it in place, as a picture, rather than saving it.
+   */
+  preview: boolean
+}
+/**
+ * ApprovalQuote is the message a waiting one answers.
+ */
+export interface ApprovalQuote {
+  by: 'owner' | 'other' | 'unknown'
+  text: string
+  files: string[]
 }

@@ -305,3 +305,40 @@ func TestItemsOfADeletedSourceAreNotHandMade(t *testing.T) {
 		t.Fatalf("areas %v err %v", got, err)
 	}
 }
+
+func TestIntegrationsAndWrongCodes(t *testing.T) {
+	w := setup(t, ready)
+	if r := run(t, w); len(r.Issues) == 0 || find(r, AreaIntegrations, "Helper") != nil ||
+		find(r, AreaSettings, "Authenticator codes") != nil {
+		t.Fatalf("without integrations: %+v", r.Issues)
+	}
+	before := run(t, w)
+
+	wrong := 2
+	w.c.WrongCodes = func() (int, time.Time) { return wrong, w.clock.Now() }
+	w.c.Integrations = func(context.Context) ([]Attention, error) {
+		return []Attention{
+			{Subject: "Helper", Message: "It is paused.", Fix: "Resume it.", Severity: SeverityWarning},
+			{Subject: "Other", Message: "You paused it.", Fix: "Resume it.", Severity: SeverityInfo},
+		}, nil
+	}
+	r := run(t, w)
+	if i := find(r, AreaIntegrations, "Helper"); i == nil || *i != (Issue{Area: AreaIntegrations, Severity: SeverityWarning,
+		Subject: "Helper", Message: "It is paused.", Fix: "Resume it.", Link: "/integrations"}) {
+		t.Errorf("warning: %+v", i)
+	}
+	if i := find(r, AreaIntegrations, "Other"); i == nil || i.Severity != SeverityInfo {
+		t.Errorf("info: %+v", i)
+	}
+	if r.Warnings != before.Warnings+1 || r.Errors != before.Errors || find(r, AreaSettings, "Authenticator codes") != nil {
+		t.Errorf("two wrong codes: %+v", r)
+	}
+
+	wrong = 3
+	r = run(t, w)
+	if i := find(r, AreaSettings, "Authenticator codes"); i == nil || i.Severity != SeverityError || r.Errors != before.Errors+1 ||
+		i.Message != "3 wrong authenticator codes were entered in the last day." ||
+		i.Fix != "If it was not you, run `assistant owner` again: it replaces the owner account, signs out every session, and revokes every integration key and MCP token." {
+		t.Errorf("three wrong codes: %+v", i)
+	}
+}

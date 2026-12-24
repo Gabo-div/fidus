@@ -22,8 +22,11 @@ func TestKnownChatsFromDialogs(t *testing.T) {
 	for _, c := range chats {
 		byRef[c.Ref] = c
 	}
-	if len(byRef) != 4 || byRef["channel:40"].Kind != sources.ChatChannel {
+	if len(byRef) != 5 || byRef["channel:40"].Kind != sources.ChatChannel {
 		t.Fatalf("people, groups, supergroups and channels: %+v", chats)
+	}
+	if own := byRef["user:11"]; own.Name != "Saved messages" || own.Kind != sources.ChatPerson {
+		t.Fatalf("the chat with oneself: %+v", own)
 	}
 	if byRef["user:10"].Name != "Ana Pérez" || byRef["chat:20"].Kind != sources.ChatGroup || byRef["channel:30"].Name != "Team" {
 		t.Fatalf("%+v", byRef)

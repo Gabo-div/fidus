@@ -26,6 +26,8 @@ type Config struct {
 	TelegramAppHash string
 	// WhisperURL is a whisper.cpp server that transcribes voice notes; empty leaves them untranscribed.
 	WhisperURL string
+	// Integrations lets outside programs use the sources, at /integrations/v1.
+	Integrations bool
 }
 
 func (c Config) GoogleEnabled() bool {
@@ -48,6 +50,14 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("ASSISTANT_INSECURE_COOKIES must be true or false")
 		}
 		c.SecureCookies = !insecure
+	}
+
+	if raw := getenv("ASSISTANT_INTEGRATIONS"); raw != "" {
+		on, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, errors.New("ASSISTANT_INTEGRATIONS must be true or false")
+		}
+		c.Integrations = on
 	}
 
 	loc, err := time.LoadLocation(or(getenv("ASSISTANT_TIMEZONE"), "UTC"))

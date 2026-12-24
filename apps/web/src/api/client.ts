@@ -17,11 +17,14 @@ export class ApiError extends Error {
   readonly status: number
   // step is where a source's sign-in stands after a rejected answer.
   readonly step?: string
+  // codeRequired asks for the same request again with a fresh authenticator code.
+  readonly codeRequired: boolean
 
-  constructor(status: number, message: string, step?: string) {
+  constructor(status: number, message: string, step?: string, codeRequired = false) {
     super(message)
     this.status = status
     this.step = step
+    this.codeRequired = codeRequired
   }
 }
 
@@ -40,7 +43,7 @@ async function request<R = void>(method: string, path: string, body?: unknown, s
   )
   if (!response.ok) {
     const detail = (await response.json().catch(() => null)) as (T.ErrorResponse & Partial<T.LinkError>) | null
-    throw new ApiError(response.status, detail?.error ?? response.statusText, detail?.step)
+    throw new ApiError(response.status, detail?.error ?? response.statusText, detail?.step, detail?.code_required)
   }
   return (response.status === 204 ? undefined : await response.json()) as R
 }
@@ -170,6 +173,26 @@ export const api = {
   listAccessTokens: (signal?: AbortSignal) => request<T.AccessTokenList>('GET', '/api/access/tokens', undefined, signal),
   createAccessToken: (body: T.CreateAccessTokenRequest) => request<T.CreatedAccessToken>('POST', '/api/access/tokens', body),
   revokeAccessToken: (id: number) => request('DELETE', `/api/access/tokens/${id}`),
+
+  listIntegrations: (signal?: AbortSignal) => request<T.IntegrationList>('GET', '/api/integrations', undefined, signal),
+  createIntegration: (body: T.CreateIntegrationRequest) => request<T.IntegrationSecret>('POST', '/api/integrations', body),
+  deleteIntegration: (id: number) => request('DELETE', `/api/integrations/${id}`),
+  pauseIntegration: (id: number, paused: boolean) => request<T.Integration>('POST', `/api/integrations/${id}/${paused ? 'pause' : 'resume'}`),
+  pauseIntegrations: (body: T.PauseIntegrationsRequest) => request('PUT', '/api/settings/integrations', body),
+  setIntegrationLimits: (id: number, body: T.SetLimitsRequest) => request<T.Integration>('PUT', `/api/integrations/${id}/limits`, body),
+  setIntegrationGrant: (id: number, source: number, body: T.GrantRequest) => request<T.Integration>('PUT', `/api/integrations/${id}/grants/${source}`, body),
+  removeIntegrationGrant: (id: number, source: number) => request<T.Integration>('DELETE', `/api/integrations/${id}/grants/${source}`),
+  issueIntegrationKey: (id: number, body: T.IssueKeyRequest) => request<T.IntegrationSecret>('POST', `/api/integrations/${id}/keys`, body),
+  revokeIntegrationKeys: (id: number) => request<T.Integration>('DELETE', `/api/integrations/${id}/keys`),
+  decideIntegrationChange: (id: number, approve: boolean, body: T.DecideChangeRequest) =>
+    request<T.Integration>('POST', `/api/integrations/${id}/change/${approve ? 'approve' : 'reject'}`, body),
+  listApprovals: (signal?: AbortSignal) => request<T.ApprovalList>('GET', '/api/integrations/approvals', undefined, signal),
+  decideApproval: (id: number, approve: boolean) => request('POST', `/api/integrations/approvals/${id}/${approve ? 'approve' : 'reject'}`),
+  integrationLog: (id: number, signal?: AbortSignal) => request<T.IntegrationLog>('GET', `/api/integrations/${id}/log`, undefined, signal),
+  setIntegrationBot: (id: number, body: T.SetBotRequest) => request<T.SetBotAnswer>('PUT', `/api/integrations/${id}/bot`, body),
+  startIntegrationBot: (id: number, body: T.BotStartRequest) => request<T.BotStartLink>('POST', `/api/integrations/${id}/bot/start`, body),
+  removeIntegrationBot: (id: number) => request('DELETE', `/api/integrations/${id}/bot`),
+  integrationBotChats: (id: number, signal?: AbortSignal) => request<T.ChatList>('GET', `/api/integrations/${id}/bot/chats`, undefined, signal),
 
   healthChecks: (signal?: AbortSignal) => request<HealthReport>('GET', '/api/health/checks', undefined, signal),
   activity: (limit: number, signal?: AbortSignal) => request<T.ActivityList>('GET', `/api/activity?limit=${limit}`, undefined, signal),
