@@ -300,8 +300,14 @@ type RenameChatRequest struct {
 	Title string `json:"title" binding:"max=120"`
 }
 
+type SettleChatRequest struct {
+	Settled bool `json:"settled"`
+}
+
+// SendChatRequest is the owner's message: text, pictures (base64) or both.
 type SendChatRequest struct {
-	Text string `json:"text" binding:"required,max=8000"`
+	Text   string   `json:"text" binding:"max=8000"`
+	Images []string `json:"images,omitempty" binding:"max=4"`
 }
 
 type ConversationList struct {

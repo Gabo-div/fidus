@@ -51,7 +51,7 @@ const components: Components = {
 // Cite is what a ref such as [m12] in an agent's reply points to: a card on the same page.
 export type Cite = { anchor: string; text: string; label: string }
 
-const CITE = /\s?\[([mt]\d+)\]/g
+const CITE = /(\s?)\[([mt]\d+)\]/g
 
 // MessageMarkdown shows text someone else wrote: raw HTML is dropped, nothing is loaded, and links open outside.
 // With cites, each known ref becomes a link to its card and an unknown one is dropped.
@@ -64,9 +64,9 @@ export function MessageMarkdown({ text, cites }: { text: string; cites?: Map<str
     )
   }
   const anchors = new Map([...cites.values()].map((c) => [`#${c.anchor}`, c]))
-  const linked = text.replace(CITE, (_, ref: string) => {
+  const linked = text.replace(CITE, (_, space: string, ref: string) => {
     const c = cites.get(ref)
-    return c ? ` [${c.text}](#${c.anchor})` : ''
+    return c ? `${space}[${c.text}](#${c.anchor})` : ''
   })
   return (
     <Markdown

@@ -10,6 +10,18 @@ export interface Conversation {
   title: string
   created_at: string
   updated_at: string
+  /**
+   * WorkingSince is when the turn the agent is answering began; nil when none runs.
+   */
+  working_since?: string
+  /**
+   * Settled conversations leave the main list until the owner writes in them again.
+   */
+  settled: boolean
+  /**
+   * Unread is an answer the owner has not opened yet.
+   */
+  unread: boolean
 }
 export const RoleOwner = 'owner'
 export const RoleAgent = 'agent'
@@ -40,6 +52,10 @@ export interface Message {
   text: string
   actions?: Action[]
   /**
+   * Images are the pictures the owner attached; each is served from the conversation's images.
+   */
+  images?: ImageRef[]
+  /**
    * Cards are the kept messages an agent reply cites as [m12], in the order it cites them. Only messages a read in
    * the same conversation found, still kept and from the agent's own sources, become cards.
    */
@@ -49,6 +65,10 @@ export interface Message {
    */
   tasks?: TaskCard[]
   created_at: string
+}
+export interface ImageRef {
+  id: number /* int64 */
+  mime: string
 }
 /**
  * TaskCard is a task an agent reply cites; it links to the task on the board.

@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -34,7 +36,42 @@ var (
 	ErrSettled    = errors.New("chat: the action was already applied or dismissed")
 	ErrCannotChat = errors.New("chat: this agent cannot chat")
 	ErrEmpty      = errors.New("chat: empty message")
+	ErrBusy       = errors.New("chat: the agent is still answering in this conversation")
+	ErrImage      = fmt.Errorf("chat: attach at most %d PNG, JPEG, GIF or WebP pictures of up to %d MB each", MaxImages, MaxImageBytes>>20)
 )
+
+const (
+	MaxImages     = 4
+	MaxImageBytes = 2 << 20
+)
+
+// Image is a picture the owner attaches to a message; its type is read from its bytes.
+type Image struct {
+	Data []byte
+}
+
+var imageTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true}
+
+// CheckImages tells whether the pictures may be sent, before anything is kept.
+func CheckImages(images []Image) error {
+	_, err := checkImages(images)
+	return err
+}
+
+func checkImages(images []Image) ([]agents.Picture, error) {
+	if len(images) > MaxImages {
+		return nil, ErrImage
+	}
+	out := make([]agents.Picture, len(images))
+	for i, img := range images {
+		mime := http.DetectContentType(img.Data)
+		if len(img.Data) > MaxImageBytes || !imageTypes[mime] {
+			return nil, ErrImage
+		}
+		out[i] = agents.Picture{MIME: mime, Data: img.Data}
+	}
+	return out, nil
+}
 
 type Service struct {
 	// Archive holds the messages the agent's sources read; nil means the chat cannot search them.
@@ -48,16 +85,20 @@ type Service struct {
 	modes     *modes.Store
 	clients   ingest.ClientFor
 	now       func() time.Time
+
+	// working holds when each running turn began; a turn ends with the process, so it is not kept.
+	mu      sync.Mutex
+	working map[int64]time.Time
 }
 
 func New(db *sql.DB, t *tasks.Store, m *memory.Store, s *sources.Store, p *providers.Store, md *modes.Store, clients ingest.ClientFor, now func() time.Time) *Service {
-	return &Service{db: db, tasks: t, memory: m, sources: s, providers: p, modes: md, clients: clients, now: now}
+	return &Service{db: db, tasks: t, memory: m, sources: s, providers: p, modes: md, clients: clients, now: now, working: map[int64]time.Time{}}
 }
 
 func scanConversation(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var created, updated int64
-	err := row.Scan(&c.ID, &c.ProviderID, &c.Title, &created, &updated)
+	err := row.Scan(&c.ID, &c.ProviderID, &c.Title, &created, &updated, &c.Settled, &c.Unread)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Conversation{}, ErrNotFound
 	}
@@ -65,7 +106,61 @@ func scanConversation(row interface{ Scan(...any) error }) (Conversation, error)
 	return c, err
 }
 
-const conversationColumns = `id, provider_id, title, created_at, updated_at`
+const conversationColumns = `id, provider_id, title, created_at, updated_at, settled_at IS NOT NULL,
+	(SELECT COALESCE(MAX(m.id), 0) FROM chat_messages m WHERE m.conversation_id = conversations.id AND m.role = 'agent') > seen_message_id`
+
+func (s *Service) withWorking(c Conversation) Conversation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if since, ok := s.working[c.ID]; ok {
+		c.WorkingSince = &since
+	}
+	return c
+}
+
+// begin marks a turn as running in the conversation; only one runs at a time.
+func (s *Service) begin(id int64) (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.working[id]; ok {
+		return nil, ErrBusy
+	}
+	s.working[id] = s.now().UTC()
+	return func() {
+		s.mu.Lock()
+		delete(s.working, id)
+		s.mu.Unlock()
+	}, nil
+}
+
+// Settle moves a conversation out of the main list, or back.
+func (s *Service) Settle(ctx context.Context, id int64, settled bool) (Conversation, error) {
+	var at any
+	if settled {
+		at = s.now().Unix()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE conversations SET settled_at = ? WHERE id = ?`, at, id)
+	if err != nil {
+		return Conversation{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Conversation{}, ErrNotFound
+	}
+	return s.conversation(ctx, id)
+}
+
+// Seen marks the conversation's answers as read.
+func (s *Service) Seen(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE conversations SET seen_message_id =
+		(SELECT COALESCE(MAX(id), 0) FROM chat_messages WHERE conversation_id = ? AND role = 'agent') WHERE id = ?`, id, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
 
 func (s *Service) List(ctx context.Context) ([]Conversation, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+conversationColumns+` FROM conversations ORDER BY updated_at DESC, id DESC`)
@@ -79,7 +174,7 @@ func (s *Service) List(ctx context.Context) ([]Conversation, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, c)
+		out = append(out, s.withWorking(c))
 	}
 	return out, rows.Err()
 }
@@ -98,7 +193,8 @@ func (s *Service) Create(ctx context.Context, providerID int64) (Conversation, e
 }
 
 func (s *Service) conversation(ctx context.Context, id int64) (Conversation, error) {
-	return scanConversation(s.db.QueryRowContext(ctx, `SELECT `+conversationColumns+` FROM conversations WHERE id = ?`, id))
+	c, err := scanConversation(s.db.QueryRowContext(ctx, `SELECT `+conversationColumns+` FROM conversations WHERE id = ?`, id))
+	return s.withWorking(c), err
 }
 
 func (s *Service) Get(ctx context.Context, id int64) (Conversation, []Message, error) {
@@ -177,10 +273,65 @@ func (s *Service) messages(ctx context.Context, conversation int64) ([]Message, 
 		return nil, err
 	}
 	actions.Close()
+	images, err := s.db.QueryContext(ctx, `
+		SELECT i.id, i.message_id, i.mime FROM chat_images i
+		JOIN chat_messages m ON m.id = i.message_id WHERE m.conversation_id = ? ORDER BY i.id`, conversation)
+	if err != nil {
+		return nil, err
+	}
+	defer images.Close()
+	for images.Next() {
+		var img ImageRef
+		var message int64
+		if err := images.Scan(&img.ID, &message, &img.MIME); err != nil {
+			return nil, err
+		}
+		if i, ok := index[message]; ok {
+			out[i].Images = append(out[i].Images, img)
+		}
+	}
+	if err := images.Err(); err != nil {
+		return nil, err
+	}
+	images.Close()
 	return out, s.withCards(ctx, conversation, out)
 }
 
-func (s *Service) add(ctx context.Context, conversation int64, role Role, text string, actions []agents.ToolCall) (int64, error) {
+// Image is one picture of the conversation, with its type.
+func (s *Service) Image(ctx context.Context, conversation, id int64) (string, []byte, error) {
+	var mime string
+	var data []byte
+	err := s.db.QueryRowContext(ctx, `
+		SELECT i.mime, i.data FROM chat_images i JOIN chat_messages m ON m.id = i.message_id
+		WHERE i.id = ? AND m.conversation_id = ?`, id, conversation).Scan(&mime, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, ErrNotFound
+	}
+	return mime, data, err
+}
+
+// pictures are the ones kept with each message, oldest first.
+func (s *Service) pictures(ctx context.Context, conversation int64) (map[int64][]agents.Picture, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT i.message_id, i.mime, i.data FROM chat_images i
+		JOIN chat_messages m ON m.id = i.message_id WHERE m.conversation_id = ? ORDER BY i.id`, conversation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64][]agents.Picture{}
+	for rows.Next() {
+		var message int64
+		var p agents.Picture
+		if err := rows.Scan(&message, &p.MIME, &p.Data); err != nil {
+			return nil, err
+		}
+		out[message] = append(out[message], p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) add(ctx context.Context, conversation int64, role Role, text string, actions []agents.ToolCall, pictures ...agents.Picture) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -191,6 +342,11 @@ func (s *Service) add(ctx context.Context, conversation int64, role Role, text s
 	if err := tx.QueryRowContext(ctx, `INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (?, ?, ?, ?) RETURNING id`,
 		conversation, role, text, now).Scan(&id); err != nil {
 		return 0, err
+	}
+	for _, p := range pictures {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO chat_images (message_id, mime, data) VALUES (?, ?, ?)`, id, p.MIME, p.Data); err != nil {
+			return 0, err
+		}
 	}
 	for _, a := range actions {
 		args, err := json.Marshal(a.Args)
@@ -262,17 +418,21 @@ type Event struct {
 
 // Send adds the owner's message and lets the agent answer: it may read its lane a few times, then it replies and
 // may propose actions, which wait for the owner. It returns the messages this turn added.
-func (s *Service) Send(ctx context.Context, id int64, text string) ([]Message, error) {
-	return s.SendStream(ctx, id, text, nil)
+func (s *Service) Send(ctx context.Context, id int64, text string, images ...Image) ([]Message, error) {
+	return s.SendStream(ctx, id, text, nil, images...)
 }
 
 // SendStream is Send telling each step to emit as it happens, the reply piece by piece when the agent can stream.
-func (s *Service) SendStream(ctx context.Context, id int64, text string, emit func(Event)) ([]Message, error) {
+func (s *Service) SendStream(ctx context.Context, id int64, text string, emit func(Event), images ...Image) ([]Message, error) {
 	if emit == nil {
 		emit = func(Event) {}
 	}
 	text = strings.TrimSpace(text)
-	if text == "" {
+	pictures, err := checkImages(images)
+	if err != nil {
+		return nil, err
+	}
+	if text == "" && len(pictures) == 0 {
 		return nil, ErrEmpty
 	}
 	if utf8.RuneCountInString(text) > maxText {
@@ -282,6 +442,11 @@ func (s *Service) SendStream(ctx context.Context, id int64, text string, emit fu
 	if err != nil {
 		return nil, err
 	}
+	end, err := s.begin(id)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 	agent, key, err := s.providers.WithKey(ctx, c.ProviderID)
 	if err != nil {
 		return nil, err
@@ -298,13 +463,26 @@ func (s *Service) SendStream(ctx context.Context, id int64, text string, emit fu
 	if err != nil {
 		return nil, err
 	}
-	first, err := s.add(ctx, id, RoleOwner, text, nil)
+	kept, err := s.pictures(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	first, err := s.add(ctx, id, RoleOwner, text, nil, pictures...)
 	if err != nil {
 		return nil, err
 	}
 	s.emitStored(ctx, id, first, emit)
 	if c.Title == "" {
-		if _, err := s.db.ExecContext(ctx, `UPDATE conversations SET title = ? WHERE id = ?`, title(text), id); err != nil {
+		name := title(text)
+		if name == "" {
+			name = "Picture"
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE conversations SET title = ? WHERE id = ?`, name, id); err != nil {
+			return nil, err
+		}
+	}
+	if c.Settled {
+		if _, err := s.db.ExecContext(ctx, `UPDATE conversations SET settled_at = NULL WHERE id = ?`, id); err != nil {
 			return nil, err
 		}
 	}
@@ -314,7 +492,7 @@ func (s *Service) SendStream(ctx context.Context, id int64, text string, emit fu
 			return nil, err
 		}
 	}
-	turns := append(turnsOf(before), agents.ChatTurn{Role: agents.TurnOwner, Text: text})
+	turns := append(turnsOf(before, kept), agents.ChatTurn{Role: agents.TurnOwner, Text: text, Pictures: pictures})
 	for round := 1; ; round++ {
 		req := agents.ChatRequest{Today: s.now(), Agent: agent.Name, Areas: agent.Areas, Instructions: agent.Instructions, Modes: modesOn, Turns: turns}
 		var reply agents.ChatReply
@@ -396,12 +574,12 @@ func (s *Service) emitStored(ctx context.Context, conversation, id int64, emit f
 	}
 }
 
-func turnsOf(msgs []Message) []agents.ChatTurn {
+func turnsOf(msgs []Message, pictures map[int64][]agents.Picture) []agents.ChatTurn {
 	out := make([]agents.ChatTurn, 0, len(msgs))
 	for _, m := range msgs {
 		switch m.Role {
 		case RoleOwner:
-			out = append(out, agents.ChatTurn{Role: agents.TurnOwner, Text: m.Text})
+			out = append(out, agents.ChatTurn{Role: agents.TurnOwner, Text: m.Text, Pictures: pictures[m.ID]})
 		case RoleTool:
 			out = append(out, agents.ChatTurn{Role: agents.TurnTool, Text: m.Text})
 		case RoleAgent:

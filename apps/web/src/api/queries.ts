@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/
 import { useMemo } from 'react'
 import { api, ApiError, type StreamEvent, type Fact, type Mode, type Output, type Provider, type Source, type Task } from './client'
 import type * as T from './types/api'
+import type { Conversation } from './types/chat'
 
 export const keys = {
   me: ['me'] as const,
@@ -490,12 +491,38 @@ export function usePromptDefaults() {
   return useQuery({ queryKey: ['prompt-defaults'], queryFn: ({ signal }) => api.promptDefaults(signal), staleTime: Infinity })
 }
 
+// A turn runs on the server, so while one does the list and its conversation are read again until it ends.
+const WORKING_POLL_MS = 2000
+
 export function useConversations() {
-  return useQuery({ queryKey: keys.conversations, queryFn: async ({ signal }) => (await api.listConversations(signal)).conversations })
+  return useQuery({
+    queryKey: keys.conversations,
+    queryFn: async ({ signal }) => (await api.listConversations(signal)).conversations,
+    refetchInterval: (q) => (q.state.data?.some((c) => c.working_since) ? WORKING_POLL_MS : false),
+  })
 }
 
-export function useConversation(id: number | null) {
-  return useQuery({ queryKey: keys.conversation(id ?? 0), queryFn: ({ signal }) => api.conversation(id!, signal), enabled: id != null })
+// useConversation polls while the agent answers a turn this page is not streaming.
+export function useConversation(id: number | null, poll = false) {
+  return useQuery({
+    queryKey: keys.conversation(id ?? 0),
+    queryFn: ({ signal }) => api.conversation(id!, signal),
+    enabled: id != null,
+    refetchInterval: (q) => (poll && q.state.data?.conversation.working_since ? WORKING_POLL_MS : false),
+  })
+}
+
+export function useSettleConversation() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, settled }: { id: number; settled: boolean }) => api.settleConversation(id, settled),
+    onSettled: (_d, _e, v) => refresh(client, keys.conversations, keys.conversation(v.id))(),
+  })
+}
+
+export function useSeenConversation() {
+  const client = useQueryClient()
+  return useMutation({ mutationFn: (id: number) => api.seenConversation(id), onSettled: refresh(client, keys.conversations) })
 }
 
 export function useCreateConversation() {
@@ -521,17 +548,33 @@ export function useDeleteConversation() {
 export function useSendChat() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, text, onEvent }: { id: number; text: string; onEvent: (e: StreamEvent) => void }) =>
-      api.streamChat(id, text, (e) => {
-        if (e.type === 'message')
-          client.setQueryData<T.ConversationDetail>(
-            keys.conversation(id),
-            (old) => old && (old.messages.some((m) => m.id === e.message.id) ? old : { ...old, messages: [...old.messages, e.message] }),
-          )
-        onEvent(e)
-      }),
-    onSettled: (_d, _e, v) => refresh(client, keys.conversations, keys.conversationContext(v.id))(),
+    mutationFn: ({ id, text, images, onEvent }: { id: number; text: string; images?: string[]; onEvent: (e: StreamEvent) => void }) =>
+      api.streamChat(
+        id,
+        text,
+        (e) => {
+          if (e.type === 'message')
+            client.setQueryData<T.ConversationDetail>(
+              keys.conversation(id),
+              (old) => old && (old.messages.some((m) => m.id === e.message.id) ? old : { ...old, messages: [...old.messages, e.message] }),
+            )
+          onEvent(e)
+        },
+        images,
+      ),
+    // The turn shows as working at once, here and in the list, without waiting for the server to be read again.
+    onMutate: ({ id }) => markWorking(client, id, new Date().toISOString()),
+    onSettled: (_d, _e, v) => {
+      markWorking(client, v.id, undefined)
+      return refresh(client, keys.conversations, keys.conversationContext(v.id))()
+    },
   })
+}
+
+function markWorking(client: ReturnType<typeof useQueryClient>, id: number, since: string | undefined) {
+  const mark = (c: Conversation) => (c.id === id ? { ...c, working_since: since, settled: since ? false : c.settled } : c)
+  client.setQueryData<Conversation[]>(keys.conversations, (old) => old?.map(mark))
+  client.setQueryData<T.ConversationDetail>(keys.conversation(id), (old) => old && { ...old, conversation: mark(old.conversation) })
 }
 
 export function useConversationContext(id: number) {

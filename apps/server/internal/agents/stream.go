@@ -189,7 +189,7 @@ func lines(body io.Reader) *bufio.Scanner {
 }
 
 func (c OpenAI) ChatStream(ctx context.Context, r ChatRequest, onReply func(string)) (ChatReply, error) {
-	body := c.body(call{system: ChatSystemFor(r), prompt: ChatPrompt(r), schema: chatSchema})
+	body := c.body(call{system: ChatSystemFor(r), prompt: ChatPrompt(r), schema: chatSchema, pictures: ChatPictures(r)})
 	body["stream"] = true
 	resp, err := streamRequest(ctx, c.HTTP, strings.TrimRight(c.BaseURL, "/")+"/chat/completions", c.Key, body)
 	if err != nil {
@@ -238,6 +238,9 @@ func (c ClaudeCode) ChatStream(ctx context.Context, r ChatRequest, onReply func(
 	job := map[string]any{"system": ChatSystemFor(r), "prompt": ChatPrompt(r), "schema": chatSchema, "stream": true}
 	if c.Model != "" {
 		job["model"] = c.Model
+	}
+	if pictures := ChatPictures(r); len(pictures) > 0 {
+		job["images"] = runnerImages(pictures)
 	}
 	resp, err := streamRequest(ctx, c.HTTP, strings.TrimRight(c.BaseURL, "/")+"/run", c.Key, job)
 	if err != nil {

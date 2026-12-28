@@ -12,6 +12,12 @@ type Conversation struct {
 	Title      string    `json:"title"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
+	// WorkingSince is when the turn the agent is answering began; nil when none runs.
+	WorkingSince *time.Time `json:"working_since,omitempty"`
+	// Settled conversations leave the main list until the owner writes in them again.
+	Settled bool `json:"settled"`
+	// Unread is an answer the owner has not opened yet.
+	Unread bool `json:"unread"`
 }
 
 type Role string
@@ -47,12 +53,19 @@ type Message struct {
 	Role    Role     `json:"role"`
 	Text    string   `json:"text"`
 	Actions []Action `json:"actions,omitempty"`
+	// Images are the pictures the owner attached; each is served from the conversation's images.
+	Images []ImageRef `json:"images,omitempty"`
 	// Cards are the kept messages an agent reply cites as [m12], in the order it cites them. Only messages a read in
 	// the same conversation found, still kept and from the agent's own sources, become cards.
 	Cards []Card `json:"cards,omitempty"`
 	// Tasks are the tasks an agent reply cites as [t3], as they are now, only those in the agent's lane.
 	Tasks     []TaskCard `json:"tasks,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
+}
+
+type ImageRef struct {
+	ID   int64  `json:"id"`
+	MIME string `json:"mime"`
 }
 
 // TaskCard is a task an agent reply cites; it links to the task on the board.

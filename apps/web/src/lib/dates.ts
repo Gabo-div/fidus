@@ -45,3 +45,12 @@ export function toLocalInput(iso?: string | null) {
 export function fromLocalInput(value: string) {
   return value ? new Date(value).toISOString() : undefined
 }
+
+// elapsed is how long something has run, as a short label: 12s, 5m, 1h 37m.
+export function elapsed(since: string, now = new Date()) {
+  const seconds = Math.max(0, Math.floor((now.getTime() - new Date(since).getTime()) / 1000))
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m`
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+}

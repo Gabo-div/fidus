@@ -297,9 +297,8 @@ type call struct {
 	system string
 	prompt string
 	// schema asks for JSON of that shape; nil asks for plain text.
-	schema map[string]any
-	image  []byte
-	mime   string
+	schema   map[string]any
+	pictures []Picture
 }
 
 type completer interface {
@@ -316,7 +315,7 @@ func propose(ctx context.Context, c completer, r Request) (Proposal, error) {
 }
 
 func describe(ctx context.Context, c completer, image []byte, mime string) (string, error) {
-	out, err := c.complete(ctx, call{system: describeSystem, prompt: "Describe this picture.", image: image, mime: mime})
+	out, err := c.complete(ctx, call{system: describeSystem, prompt: "Describe this picture.", pictures: []Picture{{MIME: mime, Data: image}}})
 	if err != nil {
 		return "", err
 	}
@@ -384,11 +383,12 @@ type OpenAI struct {
 
 func (c OpenAI) body(k call) map[string]any {
 	var user any = k.prompt
-	if k.image != nil {
-		user = []map[string]any{
-			{"type": "text", "text": k.prompt},
-			{"type": "image_url", "image_url": map[string]string{"url": "data:" + k.mime + ";base64," + base64.StdEncoding.EncodeToString(k.image)}},
+	if len(k.pictures) > 0 {
+		parts := []map[string]any{{"type": "text", "text": k.prompt}}
+		for _, p := range k.pictures {
+			parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:" + p.MIME + ";base64," + base64.StdEncoding.EncodeToString(p.Data)}})
 		}
+		user = parts
 	}
 	body := map[string]any{
 		"model":       c.Model,
@@ -452,8 +452,8 @@ func (c ClaudeCode) complete(ctx context.Context, k call) (string, error) {
 	if k.schema != nil {
 		job["schema"] = k.schema
 	}
-	if k.image != nil {
-		job["images"] = []map[string]string{{"media_type": k.mime, "data": base64.StdEncoding.EncodeToString(k.image)}}
+	if len(k.pictures) > 0 {
+		job["images"] = runnerImages(k.pictures)
 	}
 	if err := post(ctx, c.HTTP, strings.TrimRight(c.BaseURL, "/")+"/run", c.Key, job, &out); err != nil {
 		return "", err
@@ -463,6 +463,14 @@ func (c ClaudeCode) complete(ctx context.Context, k call) (string, error) {
 		return text, nil
 	}
 	return string(out.Output), nil
+}
+
+func runnerImages(pictures []Picture) []map[string]string {
+	out := make([]map[string]string, len(pictures))
+	for i, p := range pictures {
+		out[i] = map[string]string{"media_type": p.MIME, "data": base64.StdEncoding.EncodeToString(p.Data)}
+	}
+	return out
 }
 
 func (c ClaudeCode) Propose(ctx context.Context, r Request) (Proposal, error) {

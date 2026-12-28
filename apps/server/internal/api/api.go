@@ -30,6 +30,11 @@ import (
 
 const maxBodyBytes = 1 << 20
 
+// maxChatBody fits a chat message with its pictures in base64.
+const maxChatBody = (chat.MaxImages*chat.MaxImageBytes)*4/3 + maxBodyBytes
+
+const chatMessagesPath = "/api/chats/:id/messages"
+
 // GoogleAuth starts and finishes the Google sign-in for a Gmail source. A sign-in belongs to the session that
 // started it (auth.SessionKey) and cannot be finished once that session ends.
 type GoogleAuth interface {
@@ -155,6 +160,9 @@ func NewHandler(d Deps) http.Handler {
 	private.DELETE("/chats/:id", h.deleteConversation)
 	private.GET("/chats/:id/context", h.conversationContext)
 	private.POST("/chats/:id/messages", h.sendChat)
+	private.GET("/chats/:id/images/:image", h.chatImage)
+	private.PUT("/chats/:id/settled", h.settleConversation)
+	private.PUT("/chats/:id/seen", h.seenConversation)
 	private.POST("/chats/:id/actions/:action/apply", h.applyChatAction)
 	private.POST("/chats/:id/actions/:action/dismiss", h.dismissChatAction)
 	private.GET("/providers", h.listProviders)
@@ -217,7 +225,11 @@ func NewHandler(d Deps) http.Handler {
 }
 
 func limitBody(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+	limit := int64(maxBodyBytes)
+	if c.FullPath() == chatMessagesPath {
+		limit = maxChatBody
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	c.Next()
 }
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,12 +27,16 @@ func chatFailed(c *gin.Context, err error) {
 		fail(c, http.StatusNotFound, "conversation or action not found")
 	case errors.Is(err, providers.ErrNotFound):
 		fail(c, http.StatusUnprocessableEntity, "that agent does not exist")
+	case errors.Is(err, chat.ErrBusy):
+		fail(c, http.StatusConflict, "the agent is still answering in this conversation")
 	case errors.Is(err, chat.ErrSettled):
 		fail(c, http.StatusConflict, "that action was already applied or dismissed")
 	case errors.Is(err, chat.ErrCannotChat):
 		fail(c, http.StatusUnprocessableEntity, "this agent cannot chat")
 	case errors.Is(err, chat.ErrEmpty):
 		fail(c, http.StatusUnprocessableEntity, "write a message")
+	case errors.Is(err, chat.ErrImage):
+		fail(c, http.StatusUnprocessableEntity, strings.TrimPrefix(err.Error(), "chat: "))
 	default:
 		internal(c, err)
 	}
@@ -140,19 +145,29 @@ func (h *handlers) sendChat(c *gin.Context) {
 		bindFailed(c, err)
 		return
 	}
+	images := make([]chat.Image, len(req.Images))
+	for i, raw := range req.Images {
+		data, err := base64.StdEncoding.DecodeString(raw)
+		if err != nil {
+			chatFailed(c, chat.ErrImage)
+			return
+		}
+		images[i] = chat.Image{Data: data}
+	}
 	// The server's write timeout is shorter than an agent that reads before it answers.
 	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(chatTurn + 10*time.Second))
-	ctx, cancel := context.WithTimeout(c.Request.Context(), chatTurn)
+	// The turn goes on if the owner leaves: their message is kept and the answer is there when they come back.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), chatTurn)
 	defer cancel()
 	if strings.Contains(c.GetHeader("Accept"), "text/event-stream") {
-		h.streamChat(c, ctx, id, req.Text)
+		h.streamChat(c, ctx, id, req.Text, images)
 		return
 	}
-	msgs, err := h.d.Chat.Send(ctx, id, req.Text)
+	msgs, err := h.d.Chat.Send(ctx, id, req.Text, images...)
 	switch {
 	case err == nil:
 		c.JSON(http.StatusOK, SendChatResponse{Messages: msgs})
-	case errors.Is(err, chat.ErrNotFound), errors.Is(err, chat.ErrEmpty), errors.Is(err, chat.ErrCannotChat), errors.Is(err, providers.ErrNotFound):
+	case errors.Is(err, chat.ErrNotFound), errors.Is(err, chat.ErrEmpty), errors.Is(err, chat.ErrImage), errors.Is(err, chat.ErrBusy), errors.Is(err, chat.ErrCannotChat), errors.Is(err, providers.ErrNotFound):
 		chatFailed(c, err)
 	default:
 		slog.Warn("an agent did not answer in a chat", "conversation", id, "err", err)
@@ -162,12 +177,20 @@ func (h *handlers) sendChat(c *gin.Context) {
 
 // streamChat sends the turn as server-sent events: each kept message, what the agent reads, the reply as it is
 // written, then done or error. What can be refused is checked before the stream starts, so it keeps its status.
-func (h *handlers) streamChat(c *gin.Context, ctx context.Context, id int64, text string) {
-	if strings.TrimSpace(text) == "" {
+func (h *handlers) streamChat(c *gin.Context, ctx context.Context, id int64, text string, images []chat.Image) {
+	if strings.TrimSpace(text) == "" && len(images) == 0 {
 		chatFailed(c, chat.ErrEmpty)
 		return
 	}
-	if _, _, err := h.d.Chat.Get(ctx, id); err != nil {
+	if err := chat.CheckImages(images); err != nil {
+		chatFailed(c, err)
+		return
+	}
+	conv, _, err := h.d.Chat.Get(ctx, id)
+	if err == nil && conv.WorkingSince != nil {
+		err = chat.ErrBusy
+	}
+	if err != nil {
 		chatFailed(c, err)
 		return
 	}
@@ -184,7 +207,7 @@ func (h *handlers) streamChat(c *gin.Context, ctx context.Context, id int64, tex
 		c.Writer.Flush()
 	}
 	c.Writer.Flush()
-	_, err := h.d.Chat.SendStream(ctx, id, text, func(e chat.Event) { send(string(e.Type), e) })
+	_, err = h.d.Chat.SendStream(ctx, id, text, func(e chat.Event) { send(string(e.Type), e) }, images...)
 	switch {
 	case err == nil:
 		send("done", map[string]any{})
@@ -194,6 +217,62 @@ func (h *handlers) streamChat(c *gin.Context, ctx context.Context, id int64, tex
 		slog.Warn("an agent did not answer in a chat", "conversation", id, "err", err)
 		send("error", map[string]string{"error": unanswered(err)})
 	}
+}
+
+func (h *handlers) settleConversation(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok || !h.chatReady(c) {
+		return
+	}
+	var req SettleChatRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		bindFailed(c, err)
+		return
+	}
+	conv, err := h.d.Chat.Settle(c.Request.Context(), id, req.Settled)
+	if err != nil {
+		chatFailed(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, conv)
+}
+
+func (h *handlers) seenConversation(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok || !h.chatReady(c) {
+		return
+	}
+	if err := h.d.Chat.Seen(c.Request.Context(), id); err != nil {
+		chatFailed(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *handlers) chatImage(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok || !h.chatReady(c) {
+		return
+	}
+	var p struct {
+		Image int64 `uri:"image" binding:"required,min=1"`
+	}
+	if err := c.ShouldBindUri(&p); err != nil {
+		fail(c, http.StatusNotFound, "picture not found")
+		return
+	}
+	mime, data, err := h.d.Chat.Image(c.Request.Context(), id, p.Image)
+	if errors.Is(err, chat.ErrNotFound) {
+		fail(c, http.StatusNotFound, "picture not found")
+		return
+	}
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	// A picture never changes once kept.
+	c.Header("Cache-Control", "private, max-age=31536000, immutable")
+	c.Data(http.StatusOK, mime, data)
 }
 
 func (h *handlers) settleChatAction(c *gin.Context, apply bool) {

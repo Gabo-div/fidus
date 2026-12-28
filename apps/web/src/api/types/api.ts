@@ -287,8 +287,15 @@ export interface CreateChatRequest {
 export interface RenameChatRequest {
   title: string
 }
+export interface SettleChatRequest {
+  settled: boolean
+}
+/**
+ * SendChatRequest is the owner's message: text, pictures (base64) or both.
+ */
 export interface SendChatRequest {
   text: string
+  images?: string[]
 }
 export interface ConversationList {
   conversations: chat.Conversation[]

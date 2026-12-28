@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Provider } from '@/api/client'
 import type { Message } from '@/api/types/chat'
@@ -99,5 +99,11 @@ describe('Messages an agent cites', () => {
     expect(card).toHaveTextContent('University')
     expect(screen.getByRole('link', { name: 'Task #3' })).toBeInTheDocument()
     expect(screen.queryByText(/\[t8\]/)).toBeNull()
+  })
+
+  it('keeps the markdown around a ref', async () => {
+    open([{ ...withTask, text: 'Pending: **[t3] Send the workbook**, and nothing else.' }])
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Task #3' }).closest('strong')).toHaveTextContent('#3 Send the workbook'))
+    expect(screen.queryByText(/\*\*/)).toBeNull()
   })
 })

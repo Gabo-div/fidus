@@ -52,13 +52,13 @@ const TURN_MS = 6 * 60_000
 
 // streamChat sends one message and reads the turn as server-sent events; an older server that answers JSON is read the
 // same way, all at once.
-async function streamChat(id: number, text: string, onEvent: (e: StreamEvent) => void): Promise<void> {
+async function streamChat(id: number, text: string, onEvent: (e: StreamEvent) => void, images: string[] = []): Promise<void> {
   const response = await fetch(
     new Request(new URL(`/api/chats/${id}/messages`, window.location.origin), {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(images.length ? { text, images } : { text }),
       signal: AbortSignal.timeout(TURN_MS),
     }),
   )
@@ -118,6 +118,8 @@ export const api = {
   createConversation: (providerID: number) => request<C.Conversation>('POST', '/api/chats', { provider_id: providerID }),
   renameConversation: (id: number, title: string) => request<C.Conversation>('PATCH', `/api/chats/${id}`, { title }),
   deleteConversation: (id: number) => request<void>('DELETE', `/api/chats/${id}`),
+  settleConversation: (id: number, settled: boolean) => request<C.Conversation>('PUT', `/api/chats/${id}/settled`, { settled }),
+  seenConversation: (id: number) => request<void>('PUT', `/api/chats/${id}/seen`),
   sendChat: (id: number, text: string) => request<T.SendChatResponse>('POST', `/api/chats/${id}/messages`, { text }),
   settleChatAction: (id: number, action: number, apply: boolean) =>
     request<C.Action>('POST', `/api/chats/${id}/actions/${action}/${apply ? 'apply' : 'dismiss'}`),

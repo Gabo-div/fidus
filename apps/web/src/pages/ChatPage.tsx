@@ -1,6 +1,31 @@
-import { ArrowLeft, ArrowUp, Check, ChevronDown, MessageSquarePlus, MessagesSquare, Search, Trash2, X } from 'lucide-react'
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { Link, NavLink, useNavigate, useParams } from 'react-router'
+import {
+  ArrowLeft,
+  ArrowUp,
+  Brain,
+  CalendarClock,
+  Check,
+  ChevronRight,
+  CircleCheck,
+  Clock,
+  ImagePlus,
+  Inbox,
+  Archive,
+  ArchiveRestore,
+  ListTodo,
+  MessageSquare,
+  MessageSquarePlus,
+  MessagesSquare,
+  PanelRight,
+  Search,
+  Settings2,
+  ShieldCheck,
+  ToggleRight,
+  Trash2,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError, type Provider, type Source } from '@/api/client'
 import type { Action, Message } from '@/api/types/chat'
 import {
@@ -11,19 +36,24 @@ import {
   useDeleteConversation,
   useProviders,
   useRenameConversation,
+  useSeenConversation,
   useSendChat,
+  useSettleConversation,
   useSettleChatAction,
 } from '@/api/queries'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
 import { CitedMessage } from '@/components/chat/CitedMessage'
 import { CitedTask } from '@/components/chat/CitedTask'
+import { ConversationList } from '@/components/chat/ConversationList'
+import { ComposerPictures, MessagePictures } from '@/components/chat/Pictures'
 import { MessageMarkdown, type Cite } from '@/components/tasks/MessageMarkdown'
 import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
 import { AreaTag } from '@/components/ui/Tag'
 import { useToast } from '@/components/ui/toast-context'
+import { useStoredState } from '@/hooks/useStoredState'
 import { agentBrand } from '@/lib/agents'
-import { timeAgo } from '@/lib/dates'
+import { MAX_PICTURES, PictureError, readPicture, type Picture } from '@/lib/pictures'
 import { cn } from '@/lib/utils'
 
 const TOOLS: Record<string, string> = {
@@ -69,14 +99,17 @@ function ActionCard({ conversation, action }: { conversation: number; action: Ac
   )
 }
 
+const OWNER =
+  'max-w-[80%] self-end rounded-2xl border border-line-2 bg-card px-4 py-2.5 text-[14px] leading-[22px] whitespace-pre-wrap text-ink [overflow-wrap:anywhere]'
+const REPLY = 'text-[14px] leading-6 text-ink-2 [overflow-wrap:anywhere]'
+
 function Bubble({ conversation, message, agent }: { conversation: number; message: Message; agent?: Provider }) {
   if (message.role === 'tool') {
     return (
-      <details className="group self-start text-[12.5px] text-muted">
-        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-full border border-line-2 bg-surface px-2.5 py-1 select-none hover:text-ink-2 [&::-webkit-details-marker]:hidden">
-          <Search aria-hidden className="size-3" />
+      <details className="group w-full border-b border-line pb-2.5 text-[13px] text-muted">
+        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 select-none hover:text-ink-2 [&::-webkit-details-marker]:hidden">
           Looked up in Fidus
-          <ChevronDown aria-hidden className="size-3 transition-transform group-open:rotate-180" />
+          <ChevronRight aria-hidden className="size-3.5 transition-transform group-open:rotate-90" />
         </summary>
         <pre className="mt-2 max-h-60 overflow-auto rounded-lg border border-line bg-well p-2.5 font-mono text-[12px] whitespace-pre-wrap [overflow-wrap:anywhere]">
           {message.text}
@@ -86,9 +119,10 @@ function Bubble({ conversation, message, agent }: { conversation: number; messag
   }
   if (message.role === 'owner') {
     return (
-      <p className="max-w-[80%] self-end rounded-[16px_16px_4px_16px] bg-owner px-3.5 py-2.5 text-[14px] leading-5 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
-        {message.text}
-      </p>
+      <>
+        {message.images && message.images.length > 0 && <MessagePictures conversation={conversation} images={message.images} />}
+        {message.text && <p className={OWNER}>{message.text}</p>}
+      </>
     )
   }
   const anchor = (ref: string) => `cite-${message.id}-${ref}`
@@ -97,13 +131,9 @@ function Bubble({ conversation, message, agent }: { conversation: number; messag
     ...(message.tasks ?? []).map((t): [string, Cite] => [t.ref, { anchor: anchor(t.ref), text: `#${t.id}`, label: `Task #${t.id}` }]),
   ])
   return (
-    <div className="flex w-full max-w-[92%] flex-col gap-2 self-start">
-      <span className="flex items-center gap-1.5 text-[12px] font-medium text-muted">
-        {agent && <BrandIcon brand={agentBrand(agent)} size={13} />}
-        {agent?.name ?? 'Agent'}
-      </span>
+    <div aria-label={agent?.name ?? 'Agent'} className="flex w-full flex-col gap-2.5">
       {message.text && (
-        <div className="rounded-[4px_16px_16px_16px] border border-line-2 bg-card px-4 py-3 text-[14px] leading-[21px] text-ink-2 [overflow-wrap:anywhere]">
+        <div className={REPLY}>
           <MessageMarkdown text={message.text} cites={cites} />
         </div>
       )}
@@ -124,11 +154,7 @@ const READS: Record<string, string> = { list_tasks: 'tasks', get_task: 'a task',
 
 function TypingDots({ name }: { name: string }) {
   return (
-    <span
-      role="status"
-      aria-label={`${name} is writing`}
-      className="flex items-center gap-1 rounded-[4px_16px_16px_16px] border border-line-2 bg-card px-3.5 py-3"
-    >
+    <span role="status" aria-label={`${name} is writing`} className="flex items-center gap-1 py-2">
       {['', '[animation-delay:150ms]', '[animation-delay:300ms]'].map((delay) => (
         <span key={delay} data-dot className={cn('size-1.5 animate-[dot_1.2s_ease-in-out_infinite] rounded-full bg-ink-3', delay)} />
       ))}
@@ -138,23 +164,30 @@ function TypingDots({ name }: { name: string }) {
 
 const DOT: Record<string, string> = { connected: 'bg-ok', error: 'bg-accent', disconnected: 'bg-faint' }
 
-function PanelSection({ title, children }: { title: string; children: ReactNode }) {
+function PanelSection({ title, children }: { title?: string; children: ReactNode }) {
   return (
-    <section className="flex flex-col gap-2">
-      <h3 className="text-[11.5px] font-medium tracking-wide text-muted uppercase">{title}</h3>
+    <section className="flex flex-col gap-0.5 px-4 py-3.5">
+      {title && <h3 className="mb-1.5 text-[12.5px] text-muted">{title}</h3>}
       {children}
     </section>
   )
 }
 
-function Stat({ to, children }: { to?: string; children: ReactNode }) {
-  const body = <span className="flex items-center justify-between gap-2 text-[13px] text-ink-2">{children}</span>
+function Row({ icon: Icon, to, children }: { icon: LucideIcon; to?: string; children: ReactNode }) {
+  const body = (
+    <>
+      <Icon aria-hidden className="size-4 shrink-0 text-muted" strokeWidth={1.8} />
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      {to && <ChevronRight aria-hidden className="size-3.5 shrink-0 text-faint group-hover:text-ink-3" />}
+    </>
+  )
+  const row = 'group -mx-2 flex items-center gap-3 rounded-lg px-2 py-1.5 text-[13.5px] text-ink-2'
   return to ? (
-    <Link to={to} className="rounded-lg px-2 py-1 -mx-2 hover:bg-hover">
+    <Link to={to} className={cn(row, 'hover:bg-hover hover:text-ink')}>
       {body}
     </Link>
   ) : (
-    <span className="px-0 py-1">{body}</span>
+    <span className={row}>{body}</span>
   )
 }
 
@@ -163,29 +196,38 @@ function ContextPanel({ id }: { id: number }) {
   const context = useConversationContext(id)
   const c = context.data
   return (
-    <aside aria-label="About this conversation" className="hidden w-80 shrink-0 flex-col gap-6 overflow-y-auto border-l border-line bg-surface p-5 xl:flex">
+    <aside
+      aria-label="About this conversation"
+      className="absolute top-14 right-4 z-10 hidden max-h-[calc(100%-4.5rem)] w-[328px] overflow-y-auto rounded-2xl xl:block"
+    >
       {c && (
-        <>
-          <PanelSection title="Agent">
+        <div className="flex flex-col divide-y divide-line-2 rounded-2xl border border-line-2 bg-card shadow-[0_20px_50px_rgba(0,0,0,0.45)]">
+          <PanelSection>
             <span className="flex items-center gap-3">
-              <BrandTile brand={c.agent.kind === 'claude_code' ? 'claude' : 'generic'} size={36} />
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate text-sm font-medium">{c.agent.name}</span>
-                <span className="truncate text-[12.5px] text-muted">{c.agent.model}</span>
+              <BrandTile brand={c.agent.kind === 'claude_code' ? 'claude' : 'generic'} size={34} />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-[14px] font-semibold text-ink">{c.agent.name}</span>
+                <span className="truncate font-mono text-[11.5px] text-muted">{c.agent.model}</span>
               </span>
+              <Link
+                to="/agents"
+                aria-label="Edit the agent"
+                className="flex size-8 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-ink"
+              >
+                <Settings2 aria-hidden className="size-4" strokeWidth={1.8} />
+              </Link>
             </span>
-            <span className="flex flex-wrap gap-1.5 text-[12px]">
-              <span className="rounded-full bg-hover px-2 py-0.5 text-ink-3">{c.agent.custom_prompt ? 'Custom prompt' : 'Default prompt'}</span>
-              {c.agent.has_instructions && <span className="rounded-full bg-hover px-2 py-0.5 text-ink-3">Own instructions</span>}
+            <span className="mt-2.5 flex flex-wrap gap-1.5 text-[12px]">
+              <span className="rounded-md border border-line-2 bg-surface px-2 py-0.5 text-ink-3">
+                {c.agent.custom_prompt ? 'Custom prompt' : 'Default prompt'}
+              </span>
+              {c.agent.has_instructions && <span className="rounded-md border border-line-2 bg-surface px-2 py-0.5 text-ink-3">Own instructions</span>}
             </span>
-            <Link to="/agents" className="text-[12.5px] text-muted underline underline-offset-2 hover:text-ink">
-              Edit the agent
-            </Link>
           </PanelSection>
           <PanelSection title="Sources it reads">
-            {c.sources.length === 0 && <p className="text-[13px] text-muted">None yet.</p>}
+            {c.sources.length === 0 && <p className="py-1 text-[13px] text-muted">None yet.</p>}
             {c.sources.map((s) => (
-              <span key={s.id} className="flex items-center gap-2.5 text-[13px]">
+              <span key={s.id} className="-mx-2 flex items-center gap-3 rounded-lg px-2 py-1.5 text-[13.5px] text-ink-2">
                 <BrandIcon brand={s.kind as Source['kind']} size={15} />
                 <span className="flex-1 truncate">{s.name}</span>
                 {!s.enabled && <span className="text-[12px] text-muted">off</span>}
@@ -197,7 +239,7 @@ function ContextPanel({ id }: { id: number }) {
             {c.areas.length === 0 ? (
               <p className="text-[13px] leading-[18px] text-muted">None: it sees what its sources bring and items with no area.</p>
             ) : (
-              <span className="flex flex-wrap gap-1.5">
+              <span className="flex flex-wrap gap-1.5 pt-0.5">
                 {c.areas.map((a) => (
                   <AreaTag key={a} area={a} />
                 ))}
@@ -207,67 +249,128 @@ function ContextPanel({ id }: { id: number }) {
           {c.modes.length > 0 && (
             <PanelSection title="Modes on">
               {c.modes.map((m) => (
-                <p key={m} className="text-[13px] leading-[18px] text-ink-2">
+                <Row key={m} icon={ToggleRight}>
                   {m}
-                </p>
+                </Row>
               ))}
             </PanelSection>
           )}
           <PanelSection title="In its lane">
-            <Stat to="/board">{c.lane.open} open tasks</Stat>
-            {c.lane.review > 0 && <Stat to="/board">{c.lane.review} to review</Stat>}
-            {c.lane.likely_done > 0 && <Stat to="/board">{c.lane.likely_done} probably done</Stat>}
-            {c.lane.proposed_dates > 0 && <Stat to="/board">{c.lane.proposed_dates} new dates proposed</Stat>}
-            {c.lane.messages > 0 && <Stat>{c.lane.messages} messages it can search</Stat>}
-            <Stat to="/memory">
+            <Row icon={ListTodo} to="/board">
+              {c.lane.open} open tasks
+            </Row>
+            {c.lane.review > 0 && (
+              <Row icon={Inbox} to="/board">
+                {c.lane.review} to review
+              </Row>
+            )}
+            {c.lane.likely_done > 0 && (
+              <Row icon={CircleCheck} to="/board">
+                {c.lane.likely_done} probably done
+              </Row>
+            )}
+            {c.lane.proposed_dates > 0 && (
+              <Row icon={CalendarClock} to="/board">
+                {c.lane.proposed_dates} new dates proposed
+              </Row>
+            )}
+            {c.lane.messages > 0 && <Row icon={Search}>{c.lane.messages} messages it can search</Row>}
+            <Row icon={Brain} to="/memory">
               {c.lane.facts} facts{c.lane.proposed_facts > 0 && `, ${c.lane.proposed_facts} to confirm`}
-            </Stat>
+            </Row>
           </PanelSection>
           <PanelSection title="This conversation">
-            <Stat>{c.talk.messages} messages</Stat>
-            {c.talk.pending > 0 && <Stat>{c.talk.pending} waiting for you</Stat>}
-            {c.talk.applied > 0 && <Stat>{c.talk.applied} applied</Stat>}
-            {c.talk.dismissed > 0 && <Stat>{c.talk.dismissed} dismissed</Stat>}
+            <Row icon={MessageSquare}>{c.talk.messages} messages</Row>
+            {c.talk.pending > 0 && <Row icon={Clock}>{c.talk.pending} waiting for you</Row>}
+            {c.talk.applied > 0 && <Row icon={Check}>{c.talk.applied} applied</Row>}
+            {c.talk.dismissed > 0 && <Row icon={X}>{c.talk.dismissed} dismissed</Row>}
           </PanelSection>
-          <p className="text-[12.5px] leading-[18px] text-muted">It only sees this lane, and nothing changes until you press Apply.</p>
-        </>
+          <p className="flex items-start gap-2 px-4 py-3.5 text-[12px] leading-[17px] text-muted">
+            <ShieldCheck aria-hidden className="mt-px size-3.5 shrink-0" />
+            It only sees this lane, and nothing changes until you press Apply.
+          </p>
+        </div>
       )}
     </aside>
   )
 }
 
 function Conversation({ id, agents }: { id: number; agents: Provider[] }) {
-  const detail = useConversation(id)
   const send = useSendChat()
+  const detail = useConversation(id, !send.isPending)
+  const settle = useSettleConversation()
+  const seen = useSeenConversation()
   const rename = useRenameConversation()
   const remove = useDeleteConversation()
   const navigate = useNavigate()
   const toast = useToast()
   const [text, setText] = useState('')
+  const [pictures, setPictures] = useState<Picture[]>([])
   const [pending, setPending] = useState('')
   const [draft, setDraft] = useState('')
   const [reading, setReading] = useState<string[]>([])
   const [error, setError] = useState('')
   const [title, setTitle] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [panel, setPanel] = useStoredState('fidus.chat.panel', true)
   const end = useRef<HTMLDivElement>(null)
   const conv = detail.data?.conversation
   const agent = agents.find((a) => a.id === conv?.provider_id)
   const messages = detail.data?.messages ?? []
   const name = agent?.name ?? 'the agent'
+  // The agent may still be answering a turn sent before this page opened: the server says so until it ends.
+  const answering = send.isPending || !!conv?.working_since
+  const unread = conv?.unread && !answering
+
+  const markSeen = seen.mutate
+  useEffect(() => {
+    if (unread) markSeen(id)
+  }, [unread, id, markSeen])
 
   useEffect(() => end.current?.scrollIntoView?.({ block: 'end' }), [messages.length, pending, draft])
 
+  async function attach(files: Iterable<File>) {
+    const list = [...files]
+    if (list.length === 0) return
+    const room = MAX_PICTURES - pictures.length
+    if (list.length > room) toast.show(`Attach up to ${MAX_PICTURES} pictures.`, { tone: 'error' })
+    const read: Picture[] = []
+    for (const file of list.slice(0, Math.max(0, room))) {
+      try {
+        read.push(await readPicture(file))
+      } catch (err) {
+        toast.show(err instanceof PictureError ? err.message : 'Could not read that picture.', { tone: 'error' })
+      }
+    }
+    if (read.length) setPictures((p) => [...p, ...read].slice(0, MAX_PICTURES))
+  }
+
+  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const files = [...e.clipboardData.files]
+    if (files.length === 0) return
+    e.preventDefault()
+    void attach(files)
+  }
+
+  function onDrop(e: DragEvent<HTMLDivElement>) {
+    if (e.dataTransfer.files.length === 0) return
+    e.preventDefault()
+    void attach(e.dataTransfer.files)
+  }
+
   function submit() {
     const value = text.trim()
-    if (!value || send.isPending) return
+    if ((!value && pictures.length === 0) || answering) return
+    const sending = pictures
     setError('')
     setPending(value)
     setText('')
+    setPictures([])
     send.mutate(
       {
         id,
         text: value,
+        images: sending.map((p) => p.data),
         onEvent: (e) => {
           if (e.type === 'message') {
             if (e.message.role === 'owner') setPending('')
@@ -280,8 +383,10 @@ function Conversation({ id, agents }: { id: number; agents: Provider[] }) {
         },
       },
       {
+        onSuccess: () => markSeen(id),
         onError: (err) => {
           setText(value)
+          setPictures(sending)
           setError(err instanceof ApiError ? err.message : 'Could not reach Fidus. Try again.')
         },
         onSettled: () => {
@@ -307,78 +412,142 @@ function Conversation({ id, agents }: { id: number; agents: Provider[] }) {
 
   return (
     <>
-      <section className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center gap-3 border-b border-line px-4 py-3 md:px-6">
+      <section className="relative flex min-w-0 flex-1 flex-col bg-canvas">
+        <header className="flex h-12 items-center gap-2.5 px-4 md:px-5">
           <Link to="/chat" aria-label="All conversations" className="text-muted hover:text-ink md:hidden">
             <ArrowLeft className="size-5" />
           </Link>
-          {agent && <BrandTile brand={agentBrand(agent)} size={34} />}
-          <span className="flex min-w-0 flex-1 flex-col">
-            {conv && (
-              <input
-                aria-label="Conversation title"
-                value={title ?? conv?.title ?? ''}
-                placeholder="New conversation"
-                maxLength={120}
-                onChange={(e) => setTitle(e.target.value)}
-                onBlur={saveTitle}
-                onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget.blur(), saveTitle())}
-                className="w-full truncate bg-transparent text-[15px] font-semibold outline-none placeholder:text-faint"
-              />
-            )}
-            <span className="text-[12.5px] text-muted">{name}</span>
+          {agent && <BrandIcon brand={agentBrand(agent)} size={15} />}
+          <span className="shrink-0 text-[13.5px] text-muted">{name}</span>
+          <span aria-hidden className="text-faint">
+            /
           </span>
+          {conv && (
+            <input
+              aria-label="Conversation title"
+              value={title ?? conv?.title ?? ''}
+              placeholder="New conversation"
+              maxLength={120}
+              onChange={(e) => setTitle(e.target.value)}
+              onBlur={saveTitle}
+              onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget.blur(), saveTitle())}
+              className="min-w-0 flex-1 truncate bg-transparent text-[13.5px] font-medium text-ink outline-none placeholder:text-faint"
+            />
+          )}
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label="Show what the agent works with"
+            aria-pressed={panel}
+            onClick={() => setPanel(!panel)}
+            className={cn('hidden xl:flex', panel && 'bg-hover text-ink')}
+          >
+            <PanelRight aria-hidden className="size-4" />
+          </Button>
+          {conv && (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={conv.settled ? 'Bring back' : 'Settle'}
+              title={conv.settled ? 'Bring back to the main list' : 'Settle: move to Settled'}
+              disabled={settle.isPending}
+              onClick={() => settle.mutate({ id, settled: !conv.settled })}
+            >
+              {conv.settled ? <ArchiveRestore aria-hidden className="size-4" /> : <Archive aria-hidden className="size-4" />}
+            </Button>
+          )}
           <Button size="icon-sm" variant="ghost" aria-label="Delete conversation" onClick={() => setDeleting(true)}>
             <Trash2 aria-hidden className="size-4" />
           </Button>
         </header>
-        <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-4 py-6 md:px-8">
-          {messages.length === 0 && !pending && (
-            <p className="m-auto max-w-sm text-center text-[13.5px] leading-5 text-muted">
-              Ask {name} about its tasks and memory. It only sees its own lane, and nothing changes until you press Apply.
-            </p>
-          )}
-          {messages.map((m) => (
-            <Bubble key={m.id} conversation={id} message={m} agent={agent} />
-          ))}
-          {pending && (
-            <p className="max-w-[80%] self-end rounded-[16px_16px_4px_16px] bg-owner px-3.5 py-2.5 text-[14px] leading-5 whitespace-pre-wrap text-ink opacity-70">
-              {pending}
-            </p>
-          )}
-          {send.isPending &&
-            (draft ? (
-              <div className="max-w-[92%] self-start rounded-[4px_16px_16px_16px] border border-line-2 bg-card px-4 py-3 text-[14px] leading-[21px] text-ink-2 [overflow-wrap:anywhere]">
-                <MessageMarkdown text={draft} />
-              </div>
-            ) : (
-              <span className="flex items-center gap-2.5 self-start">
-                <TypingDots name={name} />
-                {reading.length > 0 && <span className="text-[12.5px] text-muted">Looking up {reading.map((t) => READS[t] ?? t).join(', ')}…</span>}
-              </span>
-            ))}
-          <div ref={end} />
+        {panel && <ContextPanel id={id} />}
+        <div className="flex-1 overflow-y-auto">
+          <div className={cn('flex min-h-full flex-col px-4 md:px-8', panel && 'xl:pr-[360px]')}>
+            <div className="mx-auto flex w-full max-w-[760px] flex-1 flex-col gap-6 py-6">
+              {messages.length === 0 && !pending && (
+                <p className="m-auto max-w-sm text-center text-[13.5px] leading-5 text-muted">
+                  Ask {name} about its tasks and memory. It only sees its own lane, and nothing changes until you press Apply.
+                </p>
+              )}
+              {messages.map((m) => (
+                <Bubble key={m.id} conversation={id} message={m} agent={agent} />
+              ))}
+              {pending && <p className={cn(OWNER, 'opacity-70')}>{pending}</p>}
+              {answering &&
+                (draft ? (
+                  <div className={REPLY}>
+                    <MessageMarkdown text={draft} />
+                  </div>
+                ) : (
+                  <span className="flex items-center gap-2.5">
+                    <TypingDots name={name} />
+                    {reading.length > 0 && <span className="text-[13px] text-muted">Looking up {reading.map((t) => READS[t] ?? t).join(', ')}…</span>}
+                  </span>
+                ))}
+              <div ref={end} />
+            </div>
+          </div>
         </div>
-        <div className="border-t border-line px-4 py-3 md:px-6">
-          {error && (
-            <p role="alert" className="mb-2 rounded-xl bg-danger-soft px-3.5 py-2 text-[13px] text-accent-ink">
-              {error}
-            </p>
-          )}
-          <div className="flex items-end gap-2 rounded-2xl border border-line-2 bg-card p-2 focus-within:border-ink-3">
-            <textarea
-              aria-label={`Message ${name}`}
-              rows={1}
-              maxLength={8000}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={onKey}
-              placeholder={`Message ${name}`}
-              className="field-sizing-content max-h-48 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-[14px] leading-5 outline-none placeholder:text-faint"
-            />
-            <Button size="icon" variant="primary" aria-label="Send" disabled={!text.trim() || send.isPending} onClick={submit}>
-              <ArrowUp aria-hidden className="size-4" />
-            </Button>
+        <div className={cn('px-4 pb-4 md:px-8', panel && 'xl:pr-[360px]')}>
+          <div className="mx-auto w-full max-w-[760px]">
+            {error && (
+              <p role="alert" className="mb-2 rounded-xl bg-danger-soft px-3.5 py-2 text-[13px] text-accent-ink">
+                {error}
+              </p>
+            )}
+            <div
+              onDragOver={(e) => e.dataTransfer.types.includes('Files') && e.preventDefault()}
+              onDrop={onDrop}
+              className="flex flex-col rounded-[20px] border border-line-2 bg-card shadow-[0_12px_40px_rgba(0,0,0,0.35)] focus-within:border-ink-3/60"
+            >
+              <ComposerPictures pictures={pictures} onRemove={(i) => setPictures((p) => p.filter((_, j) => j !== i))} />
+              <textarea
+                aria-label={`Message ${name}`}
+                rows={1}
+                maxLength={8000}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={onKey}
+                onPaste={onPaste}
+                placeholder={`Message ${name}`}
+                className="field-sizing-content max-h-48 min-h-12 resize-none bg-transparent px-4 pt-3.5 pb-1 text-[14px] leading-[22px] outline-none placeholder:text-faint"
+              />
+              <div className="flex items-center gap-2 px-3 pb-3">
+                <label
+                  title="Attach pictures"
+                  className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted hover:bg-hover hover:text-ink has-focus-visible:outline-2 has-focus-visible:outline-ink"
+                >
+                  <ImagePlus aria-hidden className="size-4" />
+                  <input
+                    type="file"
+                    aria-label="Attach pictures"
+                    accept="image/png,image/jpeg,image/gif,image/webp"
+                    multiple
+                    className="sr-only"
+                    onChange={(e) => {
+                      void attach(e.target.files ?? [])
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
+                {agent && (
+                  <span className="flex min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1 text-[12.5px] text-muted">
+                    <BrandIcon brand={agentBrand(agent)} size={13} />
+                    <span className="truncate text-ink-3">{agent.name}</span>
+                    <span className="truncate font-mono text-[11.5px]">{agent.model}</span>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  aria-label="Send"
+                  disabled={(!text.trim() && pictures.length === 0) || answering}
+                  onClick={submit}
+                  className="ml-auto flex size-8 shrink-0 items-center justify-center rounded-full bg-ink text-canvas hover:bg-white disabled:bg-hover disabled:text-faint"
+                >
+                  <ArrowUp aria-hidden className="size-4" strokeWidth={2.2} />
+                </button>
+              </div>
+            </div>
           </div>
         </div>
         {deleting && (
@@ -408,7 +577,6 @@ function Conversation({ id, agents }: { id: number; agents: Provider[] }) {
           </Dialog>
         )}
       </section>
-      <ContextPanel id={id} />
     </>
   )
 }
@@ -422,7 +590,6 @@ export default function ChatPage() {
   const navigate = useNavigate()
   const toast = useToast()
   const agents = providers.data ?? []
-  const agentOf = (providerID?: number) => agents.find((a) => a.id === providerID)
 
   const start = (agent: Provider) =>
     create.mutate(agent.id, {
@@ -431,8 +598,8 @@ export default function ChatPage() {
     })
 
   return (
-    <div className="flex h-[calc(100svh-3.5rem)] md:h-svh">
-      <aside className={cn('w-full shrink-0 flex-col gap-4 border-r border-line bg-surface p-4 md:flex md:w-72', id ? 'hidden' : 'flex')}>
+    <div className="flex h-[calc(100svh-3.5rem)] overflow-hidden md:h-svh md:rounded-l-[20px]">
+      <aside className={cn('w-full shrink-0 flex-col gap-4 border-r border-line-2 bg-card p-4 md:flex md:w-72', id ? 'hidden' : 'flex')}>
         <h1 className="text-[22px] leading-7 font-semibold tracking-[-0.02em]">Chat</h1>
         <div className="flex flex-col gap-1.5">
           {agents.map((a) => (
@@ -450,36 +617,12 @@ export default function ChatPage() {
             </button>
           ))}
         </div>
-        <nav aria-label="Conversations" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
-          {conversations.data?.map((c) => {
-            const a = agentOf(c.provider_id)
-            return (
-              <NavLink
-                key={c.id}
-                to={`/chat/${c.id}`}
-                className={({ isActive }) =>
-                  cn(
-                    'flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13.5px] hover:bg-hover',
-                    isActive ? 'bg-raised text-ink shadow-[inset_2px_0_0_var(--color-accent)]' : 'text-ink-2',
-                  )
-                }
-              >
-                {a && <BrandIcon brand={agentBrand(a)} size={15} />}
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{c.title || 'New conversation'}</span>
-                  <span className="text-[12px] text-muted">
-                    {a?.name ?? 'Deleted agent'} · {timeAgo(c.updated_at)}
-                  </span>
-                </span>
-              </NavLink>
-            )
-          })}
-        </nav>
+        <ConversationList conversations={conversations.data ?? []} agents={agents} />
       </aside>
       {id ? (
         <Conversation key={id} id={id} agents={agents} />
       ) : (
-        <section aria-label="Start a conversation" className="hidden flex-1 flex-col items-center justify-center gap-6 p-8 md:flex">
+        <section aria-label="Start a conversation" className="hidden flex-1 flex-col items-center justify-center gap-6 bg-canvas p-8 md:flex">
           <span className="flex size-12 items-center justify-center rounded-2xl bg-card text-ink-2">
             <MessagesSquare aria-hidden className="size-6" />
           </span>
