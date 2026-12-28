@@ -136,3 +136,16 @@ func TestWhisperURL(t *testing.T) {
 		t.Fatal("a URL without a scheme is rejected")
 	}
 }
+
+func TestIntegrationsSwitch(t *testing.T) {
+	for value, on := range map[string]bool{"": false, "true": true} {
+		c, err := Load(env(map[string]string{"ASSISTANT_SECRET_KEY": validKey, "ASSISTANT_INTEGRATIONS": value}))
+		if err != nil || c.Integrations != on {
+			t.Errorf("%q: %v %v", value, c.Integrations, err)
+		}
+	}
+	_, err := Load(env(map[string]string{"ASSISTANT_SECRET_KEY": validKey, "ASSISTANT_INTEGRATIONS": "maybe"}))
+	if err == nil || !strings.Contains(err.Error(), "ASSISTANT_INTEGRATIONS") {
+		t.Errorf("maybe: %v", err)
+	}
+}

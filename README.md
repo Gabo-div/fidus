@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="docs/cover.svg" alt="Fidus: reads your messages, suggests what to do, never sends a thing" width="100%">
+  <img src="docs/cover.svg" alt="Fidus: reads your messages, suggests what to do, and its agents never send" width="100%">
 </p>
 
 <p align="center">
   <b>A self-hosted personal assistant</b> that reads your chats, email and work tools, turns what matters into tasks and memory facts, and waits for you to review them.<br>
-  It only reads: it never sends, deletes or marks anything as read in your accounts.
+  Fidus and its agents only read: they never send, delete or mark anything as read in your accounts. Only an integration you create can send, within what you allow, and integrations are off by default.
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
   <a href="#developing-fidus">Develop</a>
 </p>
 
-Everything runs in Docker on your own machine: one Go service with its web app, a local `whisper` service for voice notes, and a runner for Claude Code. The only data that leaves it goes to the model providers you configure as agents (for example OpenRouter for personal sources and Claude for work ones).
+Everything runs in Docker on your own machine: one Go service with its web app, a local `whisper` service for voice notes, and a runner for Claude Code. The only data that leaves it goes to the model providers you configure as agents (for example OpenRouter for personal sources and Claude for work ones) and to the integrations you create, which receive the messages you granted them.
 
 ## How it works
 
@@ -75,7 +75,9 @@ Each source has its own agent, read interval, chat filter and instructions. Area
 
 ## Running it with Docker Compose
 
-1. Copy `.env.example` to `.env` and set `ASSISTANT_SECRET_KEY` (`openssl rand -base64 32`). Keep a copy somewhere safe: without it, stored secrets can't be read. For Gmail also set `ASSISTANT_PUBLIC_URL`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (redirect URI `<ASSISTANT_PUBLIC_URL>/api/oauth/google/callback`); for Telegram sources, `TELEGRAM_APP_ID` and `TELEGRAM_APP_HASH` from my.telegram.org.
+1. Copy `.env.example` to `.env` and set `ASSISTANT_SECRET_KEY` (`openssl rand -base64 32`). Keep a copy somewhere safe: without it, stored secrets can't be read. For Gmail also set `ASSISTANT_PUBLIC_URL`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (redirect URI `<ASSISTANT_PUBLIC_URL>/api/oauth/google/callback`); for Telegram sources, `TELEGRAM_APP_ID` and `TELEGRAM_APP_HASH` from my.telegram.org. `ASSISTANT_INTEGRATIONS=true` turns on `/integrations/v1` for outside programs (off by default). You create each one on the Integrations page, where you choose its account, chats and permissions and get its key once; creating it or giving it more access than it had asks for a code from your authenticator app. With that key a program receives the messages you allowed it, and their files if you allowed that. Where you allowed it to write, it can reply, start conversations, send files (the kinds `/me` lists), react, and edit or delete what it sent, only in the chats you chose and within its limits. While it has to ask you before starting a conversation, which is the default, such a message waits on the Integrations page, with its full text and file, until you send or refuse it there, for up to 10 minutes. With the permission to reply, an answer to a message from the last 10 minutes does not wait. At most five requests of one program wait at a time, the files Fidus holds for it add up to 32 MiB at most, and three refusals in a row pause it. While it has to ask first, it cannot edit a message you approved, and can edit a reply only for 10 minutes. A program allowed to read history can read the recent messages of a chat it may read, without marking anything as read; a message on your side that Fidus cannot tell from one of its sends is marked `unknown` there. A program that acts outside Fidus can also ask for a confirmation: you read what it says it will do and approve or refuse it in the app, never from a chat. To write a program of your own, read [the reference](docs/integrations.md) and [the small example](examples/integration/README.md).
+
+   An integration may also have a Telegram bot of its own, so that it speaks as itself instead of as you. Make one with @BotFather, give its token to the integration in the app and enter a code, then open *Connect yourself* and press Start from your own Telegram account: that account is who the bot takes as you, and until then it answers no one. People and groups that write to the bot, or add it, are listed under the integration's permissions and get nothing, and nothing they write is kept, until you choose them. A bot has no *every chat* choice and reads no older messages. A group that Telegram turns into a supergroup counts as a new one, so choose it again. Telegram shows a bot almost nothing of a group until its privacy is off: send @BotFather `/setprivacy`, choose the bot and *Disable* before adding it to the group, or remove it and add it again. With *Ask me before it starts a conversation* on, a message the bot starts to you does not wait. A bot serves one integration and nothing else: not an output, and not a second integration. It is not one of your sources, your agents never read it, and removing it makes Fidus forget its token, its chats and the access on it.
 2. For voice notes, put the whisper model in its volume once:
    ```sh
    docker volume create n8n_whisper-models
@@ -84,7 +86,7 @@ Each source has its own agent, read interval, chat filter and instructions. Area
    ```
    The volume name starts with the Compose project name (the folder's name).
 3. Run `docker compose up -d --build`. The whisper image is tuned for the CPU that builds it; if you build on one machine and run on another, build it with `docker compose build --build-arg GGML_NATIVE=OFF whisper` or it may crash with illegal instructions.
-4. Run `docker compose run --rm -it assistant owner` to create the owner. It asks for a username and a password (at least 12 characters, checked before you repeat it), draws a QR code for your authenticator app and saves the account only once you type a valid code from the app. If an owner already exists it warns you and changes nothing unless you type `yes`; replacing it signs out every session, unlinks every output and revokes every MCP token.
+4. Run `docker compose run --rm -it assistant owner` to create the owner. It asks for a username and a password (at least 12 characters, checked before you repeat it), draws a QR code for your authenticator app and saves the account only once you type a valid code from the app. If an owner already exists it warns you and changes nothing unless you type `yes`; replacing it signs out every session, unlinks every output and revokes every MCP token and integration key.
 5. Open `http://127.0.0.1:8090`, or publish it on the tailnet with `tailscale serve --bg 8090`. Session cookies are `Secure`, so outside `localhost` use HTTPS.
 6. In the app, add your agents (an OpenAI-compatible API such as OpenRouter, and the `claude` service with a token from `claude setup-token` pasted in its form), give each its areas, add your sources and route each to its agent, then add your bot under Outputs and press Start.
 
@@ -145,7 +147,7 @@ npm run owner      # creates the local owner in apps/server/.dev
 | --- | --- |
 | `npm run dev` | The web app on `http://localhost:5173` (Vite) and the server on `:8080` with live reload (Air). Vite proxies `/api` to the server. |
 | `npm run build` | Builds the web app, then the server binary with it embedded (`apps/server/bin/assistant`). |
-| `npm test` | Go tests with the race detector, Vitest and the runner's tests. |
+| `npm test` | Go tests with the race detector, Vitest, the runner's tests and the example integration's. |
 | `npm run coverage` | Tests with coverage. Fails below the minimum: Go 70% of statements, web 70% of lines (and 68% statements, 62% branches, 60% functions), runner 70% of lines. Reports go to each package's `coverage/`. |
 | `npm run lint` | `go vet` and golangci-lint for Go, oxlint and `tsc` for the web. Warnings fail. |
 | `npm run format` / `npm run format:check` | Prettier for TypeScript, JSON, CSS and YAML; golangci-lint `fmt` (gofmt, goimports) for Go. |

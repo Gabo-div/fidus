@@ -4,7 +4,7 @@ import { Outlet, useNavigate } from 'react-router'
 import { Logo } from '@/components/brand/Logo'
 import { Skeleton } from '@/components/ui/Empty'
 import { useHotkeys } from '@/hooks/useHotkeys'
-import { useTaskAlerts } from '@/hooks/useTaskAlerts'
+import { useApprovalAlerts, useTaskAlerts } from '@/hooks/useTaskAlerts'
 import { useStoredState } from '@/hooks/useStoredState'
 import { CommandPalette } from './CommandPalette'
 import { Sidebar } from './Sidebar'
@@ -28,6 +28,7 @@ export function AppShell() {
   const menu = useRef<HTMLDivElement>(null)
   const open = narrow && drawer
   useTaskAlerts()
+  useApprovalAlerts()
 
   useHotkeys({
     'mod+b': () => (narrow ? setDrawer((d) => !d) : setCollapsed((c) => !c)),

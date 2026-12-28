@@ -16,6 +16,8 @@ const (
 	KindDiscord   Kind = "discord"
 	// KindFeed reads any address: an API answering JSON, or an RSS or Atom feed.
 	KindFeed Kind = "feed"
+	// KindTelegramBot is the bot account of one integration. It is kept with the sources but is not one: see Bots.
+	KindTelegramBot Kind = "telegram_bot"
 )
 
 type FilterMode string

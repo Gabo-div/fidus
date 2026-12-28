@@ -118,6 +118,17 @@ describe('Sources that sign in with a token', () => {
     }
   })
 
+  it.each(['WhatsApp', 'Telegram'])('says who can send from %s while adding it', async (kind) => {
+    mockApi({ 'GET /api/sources': { sources: [] }, 'GET /api/providers': { providers: [claude] } })
+    renderAt('/sources', '/sources', <SourcesPage />)
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Add source' }))[0])
+    const dialog = await screen.findByRole('dialog', { name: 'New source' })
+    await userEvent.click(within(dialog).getByRole('radio', { name: new RegExp(kind) }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    expect(within(dialog).getByText('Fidus and its agents only read; only an integration you create can send, within what you allow.')).toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent('never sends')
+  })
+
   it('offers a source that reads any address', async () => {
     mockApi({ 'GET /api/sources': { sources: [] }, 'GET /api/providers': { providers: [claude] } })
     renderAt('/sources', '/sources', <SourcesPage />)

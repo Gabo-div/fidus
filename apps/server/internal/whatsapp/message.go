@@ -1,5 +1,5 @@
 // Package whatsapp links WhatsApp accounts as an extra device and copies incoming messages to the inbox.
-// It never sends messages, read receipts or presence.
+// It sends only what an integration was allowed to, and never sends read receipts or presence.
 package whatsapp
 
 import (

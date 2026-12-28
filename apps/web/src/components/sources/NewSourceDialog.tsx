@@ -16,7 +16,10 @@ import { redirect } from '@/lib/redirect'
 import { ApiError } from '@/api/client'
 import { cn } from '@/lib/utils'
 
-type Kind = keyof typeof SOURCE_KINDS
+type Kind = Exclude<keyof typeof SOURCE_KINDS, 'telegram_bot'>
+
+// A bot is set on its integration, never added as a source.
+const KINDS = (Object.keys(SOURCE_KINDS) as (keyof typeof SOURCE_KINDS)[]).filter((k): k is Kind => k !== 'telegram_bot')
 
 export function Steps({ current }: { current: number }) {
   const steps = ['Type', 'Details', 'Connect']
@@ -137,7 +140,7 @@ export function NewSourceDialog({ providers, onClose, onLink }: { providers: Pro
         {step === 1 && (
           <fieldset className="grid gap-2.5 sm:grid-cols-3">
             <legend className="sr-only">Source type</legend>
-            {(Object.keys(SOURCE_KINDS) as Kind[]).map((k) => (
+            {KINDS.map((k) => (
               <label
                 key={k}
                 className={cn(
@@ -202,9 +205,13 @@ export function NewSourceDialog({ providers, onClose, onLink }: { providers: Pro
             </Field>
             <p className="flex gap-2.5 rounded-xl border border-hover bg-surface px-3.5 py-3 text-[13px] leading-[18px] text-ink-3">
               <Eye aria-hidden className="mt-px size-4 shrink-0" />
-              <span>
-                Fidus asks for <b className="font-medium text-ink">read-only</b> access. It never sends, deletes or marks messages.
-              </span>
+              {kind === 'whatsapp' || kind === 'telegram' ? (
+                <span>Fidus and its agents only read; only an integration you create can send, within what you allow.</span>
+              ) : (
+                <span>
+                  Fidus asks for <b className="font-medium text-ink">read-only</b> access. It never sends, deletes or marks messages.
+                </span>
+              )}
             </p>
           </>
         )}

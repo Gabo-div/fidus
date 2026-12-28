@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/outputs"
+	"github.com/Gabo-div/n8n-assistant/server/internal/telegrambot"
 )
 
 func outputFailed(c *gin.Context, err error) {
@@ -46,8 +47,21 @@ func (h *handlers) createOutput(c *gin.Context) {
 		bindFailed(c, err)
 		return
 	}
+	h.oneReader.Lock()
+	defer h.oneReader.Unlock()
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
+	// An integration's bot is refused here; the service refuses one that already has an output.
+	botID, _ := telegrambot.TokenID(req.Token)
+	used, err := h.isIntegrationBot(ctx, botID)
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	if used {
+		fail(c, http.StatusConflict, botTaken)
+		return
+	}
 	out, err := h.d.Outputs.Create(ctx, outputs.Create{Name: req.Name, Token: req.Token, Times: req.Times, Days: req.Days})
 	if err != nil {
 		outputFailed(c, err)

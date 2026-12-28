@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -27,9 +29,45 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
+	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 )
 
 var ErrConnected = errors.New("whatsapp: source is already linked")
+
+var (
+	webAddress = regexp.MustCompile(`(?i)\b(?:https?|wss?)://[^\s"']+`)
+	// longNumber finds phone numbers, LIDs and group ids.
+	longNumber = regexp.MustCompile(`[0-9]{7,}`)
+	// nodeStart is where the library begins to print an XML node, and nodeTag one of its tags with its attributes.
+	nodeStart = regexp.MustCompile(`</?[a-z]`)
+	nodeTag   = regexp.MustCompile(`<(/?[a-z][a-z0-9_:.-]*)(?:\s+[a-z0-9_:.-]+="[^"]*")*\s*(/?)>`)
+)
+
+// redacted drops from the library's words what names a person, a chat or the address of a file.
+func redacted(s string) string {
+	return longNumber.ReplaceAllString(webAddress.ReplaceAllString(withoutNodes(s), "[address]"), "[number]")
+}
+
+// withoutNodes keeps only the tags of the nodes a line prints: their attributes and content hold names and words.
+func withoutNodes(s string) string {
+	start := nodeStart.FindStringIndex(s)
+	if start == nil {
+		return s
+	}
+	nodes := s[start[0]:]
+	var out strings.Builder
+	out.WriteString(s[:start[0]])
+	end := 0
+	for _, t := range nodeTag.FindAllStringSubmatchIndex(nodes, -1) {
+		out.WriteString("<" + nodes[t[2]:t[3]] + nodes[t[4]:t[5]] + ">")
+		end = t[1]
+	}
+	// What follows the last tag is kept unless it may be the rest of a tag that could not be read.
+	if rest := nodes[end:]; !strings.ContainsAny(rest, `<>="`) {
+		out.WriteString(rest)
+	}
+	return out.String()
+}
 
 const loggedOut = "WhatsApp logged this device out; reconnect the source"
 
@@ -63,6 +101,14 @@ type Manager struct {
 	syncs map[int64]*chatSync
 	// download fetches a message's media; tests swap it so nothing reaches WhatsApp.
 	download func(context.Context, *whatsmeow.Client, whatsmeow.DownloadableMessage) ([]byte, error)
+	// publisher is nil unless integrations are on.
+	publisher transport.Publisher
+	// kept is what arrived while there is a publisher, the oldest first; guarded by mu.
+	kept []heard
+	// online gives what a connected client sends through.
+	online func(*whatsmeow.Client) (wire, bool)
+	// patience is how long handling one event may take; tests shorten it.
+	patience time.Duration
 }
 
 func NewManager(path string, s *sources.Store, box *secretbox.Box, in *inbox.Store) (*Manager, error) {
@@ -88,7 +134,7 @@ func NewManager(path string, s *sources.Store, box *secretbox.Box, in *inbox.Sto
 	return &Manager{
 		db: conn, container: container, sources: s, box: box, inbox: in, log: log, base: base, stop: stop,
 		clients: map[int64]*whatsmeow.Client{}, pairing: map[int64]*pairSession{}, groups: map[types.JID]string{},
-		following: map[*whatsmeow.Client]bool{}, syncs: map[int64]*chatSync{},
+		following: map[*whatsmeow.Client]bool{}, syncs: map[int64]*chatSync{}, patience: 10 * time.Second, online: online,
 		download: func(ctx context.Context, cli *whatsmeow.Client, file whatsmeow.DownloadableMessage) ([]byte, error) {
 			return cli.Download(ctx, file)
 		},
@@ -173,6 +219,9 @@ func (m *Manager) connect(id int64, cli *whatsmeow.Client) {
 func (m *Manager) client(id int64, dev *store.Device) *whatsmeow.Client {
 	cli := whatsmeow.NewClient(dev, m.log)
 	cli.SynchronousAck = true
+	if m.publisher != nil {
+		cli.SetMediaHTTPClient(mediaClient)
+	}
 	cli.AddEventHandlerWithSuccessStatus(m.handler(id, cli))
 	return cli
 }
@@ -306,6 +355,7 @@ func (m *Manager) Disconnect(ctx context.Context, id int64) error {
 	m.mu.Lock()
 	cli := m.clients[id]
 	delete(m.clients, id)
+	m.forget(id)
 	if sess := m.pairing[id]; sess != nil {
 		sess.cancel()
 		sess.client.Disconnect()
@@ -347,32 +397,60 @@ func (m *Manager) Stop() {
 
 func (m *Manager) handler(id int64, cli *whatsmeow.Client) whatsmeow.EventHandlerWithSuccessStatus {
 	return func(e any) bool {
-		ctx, cancel := context.WithTimeout(m.base, 10*time.Second)
+		ctx, cancel := context.WithTimeout(m.base, m.patience)
 		defer cancel()
 		switch evt := e.(type) {
 		case *events.Message:
-			msg, ok := toMessage(evt, m.chatName(ctx, cli, evt))
-			if !ok {
+			name := m.chatName(ctx, cli, evt)
+			msg, keep := toMessage(evt, name)
+			var pub transport.Message
+			var publishable bool
+			if m.publisher != nil {
+				pub, publishable = describe(evt, own(cli))
+				m.amend(ctx, id, cli, evt)
+			}
+			if !keep && !publishable {
 				return true
 			}
-			// The push name is whatever the sender chose; the saved contact or the number tells who it really is.
-			if !msg.FromOwner && msg.ChatKind != sources.ChatChannel {
-				msg.Author = personName(ctx, cli, evt.Info.Sender.ToNonAD(), evt.Info.PushName)
-			}
-			if chat := evt.Info.Chat.ToNonAD(); chat.Server == types.HiddenUserServer && cli.Store.LIDs != nil {
-				if pn, err := cli.Store.LIDs.GetPNForLID(ctx, chat); err == nil {
-					msg = onPhone(msg, pn)
+			chat := phoneOf(ctx, cli, evt.Info.Chat.ToNonAD())
+			if keep {
+				// The push name is whatever the sender chose; the saved contact or the number tells who it really is.
+				if !msg.FromOwner && msg.ChatKind != sources.ChatChannel {
+					msg.Author = personName(ctx, cli, evt.Info.Sender.ToNonAD(), evt.Info.PushName)
 				}
+				msg = onPhone(msg, chat)
+				msg.ReplyTo = quote(evt.Message, own(cli), func(j types.JID) string { return personName(ctx, cli, j, "") })
 			}
-			msg.ReplyTo = quote(evt.Message, own(cli), func(j types.JID) string { return personName(ctx, cli, j, "") })
-			if on, err := m.sources.Enabled(ctx, id); err != nil {
+			on, err := m.sources.Enabled(ctx, id)
+			if err != nil {
 				slog.Warn("whatsapp: read source state", "source", id, "err", err)
-			} else if on {
+			}
+			var claimed bool
+			if on && publishable {
+				pub.SourceID, pub.ChatRef, pub.ChatName = id, chat.String(), name
+				pub.SenderRef, pub.SenderName, pub.SenderPhone = sender(ctx, cli, evt)
+				if pub.SenderPhone == "" {
+					pub.SenderPhone = m.linkedPhone(pub.SenderRef)
+				}
+				// Before publishing, so that a program woken by the event can read it back.
+				m.remember(cli, evt, pub)
+				claimed = m.publish(pub)
+			}
+			if !keep {
+				return true
+			}
+			if on && !claimed {
 				msg = m.attach(id, cli, evt, msg)
 			}
-			if _, err := m.inbox.AddIfEnabled(ctx, id, msg); err != nil {
-				slog.Error("whatsapp: buffer message", "source", id, "err", err)
-				return false
+			// Publishing and downloading may have used up the time of the first context.
+			ctx, done := context.WithTimeout(m.base, m.patience)
+			defer done()
+			// A claimed command is the integration's, not news for the agent.
+			if !claimed {
+				if _, err := m.inbox.AddIfEnabled(ctx, id, msg); err != nil {
+					slog.Error("whatsapp: buffer message", "source", id, "err", err)
+					return false
+				}
 			}
 			recordActivity(ctx, m.sources, id, msg)
 		case *events.Connected:
@@ -398,10 +476,24 @@ func (m *Manager) handler(id int64, cli *whatsmeow.Client) whatsmeow.EventHandle
 			if cli != nil {
 				go m.loadChats(id, cli)
 			}
+		case *events.DeleteForMe:
+			if m.publisher != nil && cli != nil {
+				m.unhear(ctx, id, cli, evt.ChatJID, func(old transport.Message) bool { return old.ID == evt.MessageID })
+			}
+		// A clearing may be replayed long after, so it takes only what was there then.
+		case *events.ClearChat:
+			if m.publisher != nil && cli != nil {
+				m.unhear(ctx, id, cli, evt.JID, func(old transport.Message) bool { return !old.SentAt.After(evt.Timestamp) })
+			}
+		case *events.DeleteChat:
+			if m.publisher != nil && cli != nil {
+				m.unhear(ctx, id, cli, evt.JID, func(old transport.Message) bool { return !old.SentAt.After(evt.Timestamp) })
+			}
 		case *events.LoggedOut:
 			m.mu.Lock()
 			if m.clients[id] == cli {
 				delete(m.clients, id)
+				m.forget(id)
 			}
 			m.mu.Unlock()
 			m.fail(ctx, id, loggedOut)
@@ -473,6 +565,23 @@ func personName(ctx context.Context, cli *whatsmeow.Client, jid types.JID, push 
 	return fallbackName(contact, push)
 }
 
+// linkedPhone is the number of the account linked here whose LID ref is, so the owner's other account is
+// recognised before WhatsApp has said which number is behind it.
+func (m *Manager) linkedPhone(ref string) string {
+	jid, err := types.ParseJID(ref)
+	if err != nil || jid.Server != types.HiddenUserServer {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cli := range m.clients {
+		if id := cli.Store.ID; id != nil && cli.Store.GetLID().User == jid.User {
+			return "+" + id.User
+		}
+	}
+	return ""
+}
+
 // own tells whether a sender is this linked account, by phone number or by LID.
 func own(cli *whatsmeow.Client) func(types.JID) bool {
 	return func(j types.JID) bool {
@@ -496,11 +605,13 @@ func (m *Manager) attach(id int64, cli *whatsmeow.Client, evt *events.Message, m
 		return msg
 	}
 	data, err := m.download(ctx, cli, file)
-	if err != nil {
-		slog.Warn("whatsapp: media not downloaded", "source", id, "err", err)
+	// A body over the media client's cap is oversize, not a failed download.
+	var tooBig *http.MaxBytesError
+	if err != nil && !errors.As(err, &tooBig) {
+		slog.Warn("whatsapp: media not downloaded", "source", id, "err", redacted(err.Error()))
 		return msg
 	}
-	if !fits(f.Kind, data) {
+	if err != nil || !fits(f.Kind, data) {
 		slog.Warn("whatsapp: media larger than declared", "source", id, "kind", f.Kind, "bytes", len(data))
 		msg.Body = strings.TrimSpace(msg.Body + "\n" + media.NotRead(1))
 		return msg
@@ -512,8 +623,8 @@ func (m *Manager) attach(id int64, cli *whatsmeow.Client, evt *events.Message, m
 
 type slogLogger struct{ l *slog.Logger }
 
-func (s slogLogger) Warnf(msg string, args ...any)  { s.l.Warn(fmt.Sprintf(msg, args...)) }
-func (s slogLogger) Errorf(msg string, args ...any) { s.l.Error(fmt.Sprintf(msg, args...)) }
+func (s slogLogger) Warnf(msg string, args ...any)  { s.l.Warn(redacted(fmt.Sprintf(msg, args...))) }
+func (s slogLogger) Errorf(msg string, args ...any) { s.l.Error(redacted(fmt.Sprintf(msg, args...))) }
 func (s slogLogger) Infof(string, ...any)           {}
 func (s slogLogger) Debugf(string, ...any)          {}
 func (s slogLogger) Sub(module string) waLog.Logger { return slogLogger{s.l.With("module", module)} }

@@ -19,6 +19,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
+	"github.com/Gabo-div/n8n-assistant/server/internal/telegrambot"
 )
 
 type Create struct {
@@ -78,6 +79,36 @@ func (s *Service) open(ctx context.Context, id int64) (credentials, error) {
 	return c, json.Unmarshal(raw, &c)
 }
 
+// UsesBot reports whether an output reads the bot with this Telegram id. A token that cannot be opened is one
+// Fidus cannot read with either.
+func (s *Service) UsesBot(ctx context.Context, botID int64) (bool, error) {
+	list, err := s.store.List(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, out := range list {
+		sealed, err := s.store.credentials(ctx, out.ID)
+		if errors.Is(err, ErrNotFound) {
+			continue // deleted since the list was read
+		}
+		if err != nil {
+			return false, err
+		}
+		raw, err := s.box.Open(sealed, sealContext(out.ID))
+		if err != nil {
+			continue
+		}
+		var c credentials
+		if json.Unmarshal(raw, &c) != nil {
+			continue
+		}
+		if id, ok := telegrambot.TokenID(c.Token); ok && id == botID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func startCode() string {
 	b := make([]byte, 10)
 	rand.Read(b)
@@ -113,6 +144,10 @@ func OpenStartCode(box *secretbox.Box, id int64, stored string) (string, error) 
 func (s *Service) Create(ctx context.Context, c Create) (Output, error) {
 	if err := validSchedule(c.Times, c.Days); err != nil {
 		return Output{}, err
+	}
+	// Only a token in its one form says whose it is, which is what keeps a bot to one reader.
+	if _, ok := telegrambot.TokenID(c.Token); !ok {
+		return Output{}, ErrBadToken
 	}
 	username, err := s.bot.Username(ctx, c.Token)
 	if err != nil {

@@ -18,6 +18,10 @@ export const KindDiscord = 'discord'
  * KindFeed reads any address: an API answering JSON, or an RSS or Atom feed.
  */
 export const KindFeed = 'feed'
+/**
+ * KindTelegramBot is the bot account of one integration. It is kept with the sources but is not one: see Bots.
+ */
+export const KindTelegramBot = 'telegram_bot'
 export type Kind =
   | typeof KindGmail
   | typeof KindTelegram
@@ -28,6 +32,7 @@ export type Kind =
   | typeof KindSlack
   | typeof KindDiscord
   | typeof KindFeed
+  | typeof KindTelegramBot
 export type FilterMode = string
 export const FilterAll: FilterMode = 'all'
 export const FilterAllow: FilterMode = 'allow'

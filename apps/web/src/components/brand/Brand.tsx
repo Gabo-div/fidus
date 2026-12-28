@@ -9,6 +9,7 @@ export type Brand = Source['kind'] | AgentBrand
 const ICONS = {
   gmail: siGmail,
   telegram: siTelegram,
+  telegram_bot: siTelegram,
   whatsapp: siWhatsapp,
   github: { ...siGithub, hex: 'F2F2F2' },
   jira: siJira,

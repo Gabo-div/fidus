@@ -7,6 +7,7 @@ import { Dialog } from '@/components/ui/Dialog'
 import { Field } from '@/components/ui/Field'
 import { Input, Textarea } from '@/components/ui/Input'
 import { useToast } from '@/components/ui/toast-context'
+import { fileSize } from '@/lib/utils'
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'QUERY']
 // Methods that only read; any other needs the owner's consent, which the server checks too.
@@ -24,12 +25,6 @@ const SCRIPT_HINT = `function transform(response, context) {
 }`
 
 const mono = 'font-mono text-[12.5px] leading-5'
-
-function size(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-}
 
 // FeedDialog connects a source whose request the owner writes in full; the server sends it once to check it.
 export function FeedDialog({ source, onClose }: { source: Source; onClose: () => void }) {
@@ -210,7 +205,7 @@ function TestOutput({ result, pending }: { result: TestResponse | null; pending:
           <span className={ok ? 'text-ok' : 'text-accent-ink'}>{result.status || '—'}</span>
         </Stat>
         <Stat label="Time">{`${result.duration_ms} ms`}</Stat>
-        <Stat label="Size">{size(result.size)}</Stat>
+        <Stat label="Size">{fileSize(result.size)}</Stat>
         {result.content_type && <Stat label="Type">{result.content_type}</Stat>}
       </dl>
       {unanswered(result) && result.error && (

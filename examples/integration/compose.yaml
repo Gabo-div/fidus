@@ -1,0 +1,38 @@
+# The example integration beside Fidus. It shares one network with Fidus, to reach its port, and nothing else.
+# Give each integration a network of its own: programs that share one can reach each other, and their keys cross it
+# in plain HTTP. README.md here says how to make the network and the key file.
+services:
+  integration:
+    image: node:26.11.1-bookworm-slim
+    command: ["node", "/app/integration.mjs"]
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      FIDUS_URL: http://assistant:8080
+      # A path, never the key itself: `docker inspect` shows the environment.
+      FIDUS_KEY_FILE: /run/secrets/fidus_key
+    secrets: [fidus_key]
+    volumes:
+      - ./integration.mjs:/app/integration.mjs:ro
+      - ./manifest.json:/app/manifest.json:ro
+    networks: [fidus]
+
+secrets:
+  fidus_key:
+    file: ./secrets/fidus_key
+
+networks:
+  fidus:
+    name: fidus-example
+    external: true

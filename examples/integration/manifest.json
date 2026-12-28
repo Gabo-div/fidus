@@ -1,0 +1,9 @@
+{
+  "name": "Example",
+  "description": "Greets you, and counts the characters of a message you quote.",
+  "commands": [
+    { "name": "!hello", "help": "Say hello" },
+    { "name": "!count", "help": "Count the characters of the message you quote" }
+  ],
+  "capabilities": ["events.commands", "send.reply"]
+}

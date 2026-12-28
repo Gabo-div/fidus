@@ -2,7 +2,17 @@ import { Eye, Link2, MessagesSquare, Pencil, Plus, RefreshCw, Trash2, Unplug } f
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { ApiError, type Source } from '@/api/client'
-import { useConnectSource, useDefaultSync, useDeleteSource, useDisconnectSource, useProviders, useSources, useSyncSource, useUpdateSource } from '@/api/queries'
+import {
+  useConnectSource,
+  useDefaultSync,
+  useDeleteSource,
+  useDisconnectSource,
+  useIntegrations,
+  useProviders,
+  useSources,
+  useSyncSource,
+  useUpdateSource,
+} from '@/api/queries'
 import { BrandIcon, BrandTile } from '@/components/brand/Brand'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { ChatsDialog } from '@/components/sources/ChatsDialog'
@@ -19,6 +29,7 @@ import { Empty, Skeleton } from '@/components/ui/Empty'
 import { Switch } from '@/components/ui/Switch'
 import { useToast } from '@/components/ui/toast-context'
 import { agentBrand } from '@/lib/agents'
+import { canWrite } from '@/lib/integrations'
 import { minutesLabel } from '@/lib/intervals'
 import { redirect } from '@/lib/redirect'
 
@@ -170,6 +181,9 @@ export default function SourcesPage() {
   const [deleting, setDeleting] = useState<Source | null>(null)
   const [params, setParams] = useSearchParams()
   const connect = useConnectSource()
+  const integrations = useIntegrations()
+  // Not said while an integration can send, nor when there is no telling.
+  const readOnly = !!integrations.data && !(integrations.data.enabled && integrations.data.integrations.some(canWrite))
   const list = sources.data ?? []
 
   useEffect(() => {
@@ -215,11 +229,14 @@ export default function SourcesPage() {
         }
       />
       <p className="flex items-center gap-2.5 text-[13px] text-ink-3">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-line-2 px-2.5 py-1 text-xs text-ink">
-          <Eye aria-hidden className="size-3" />
-          Read-only
-        </span>
-        Fidus never sends, deletes or marks messages as read.
+        {readOnly && (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-line-2 px-2.5 py-1 text-xs text-ink">
+            <Eye aria-hidden className="size-3" />
+            Read-only
+          </span>
+        )}
+        Fidus and its agents only read, and never mark messages as read. Only an integration you create can send, within what you allow; integrations are off by
+        default.
       </p>
       {sources.isPending ? (
         <Skeleton className="h-60" />

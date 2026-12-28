@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/telegram"
@@ -27,6 +28,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/secretbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/sources"
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
+	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 )
 
 var (
@@ -62,9 +64,15 @@ type conn struct {
 	inputs chan input
 	mu     sync.Mutex
 	login  Login
+	// files is what the integrations download through while a run is signed in.
+	files *tg.Client
 	// api and photos are set once the chats are listed, for downloading chat pictures.
 	api    *tg.Client
 	photos map[string]tg.InputFileLocationClass
+	// peers is how each chat seen so far is written to.
+	peers map[string]tg.InputPeerClass
+	// drops counts the times the connection was lost, after each of which the library asks again.
+	drops atomic.Int64
 }
 
 func (c *conn) state() Login {
@@ -76,6 +84,18 @@ func (c *conn) state() Login {
 func (c *conn) set(l Login) {
 	c.mu.Lock()
 	c.login = l
+	c.mu.Unlock()
+}
+
+func (c *conn) noteState(s telegram.ConnectionState) {
+	if s == telegram.ConnectionStateDisconnected {
+		c.drops.Add(1)
+	}
+}
+
+func (c *conn) serve(files *tg.Client) {
+	c.mu.Lock()
+	c.files = files
 	c.mu.Unlock()
 }
 
@@ -95,6 +115,9 @@ type Manager struct {
 
 	mu    sync.Mutex
 	conns map[int64]*conn
+	// publisher and resolver are nil unless integrations are on.
+	publisher transport.Publisher
+	resolver  transport.Resolver
 }
 
 func NewManager(appID int, appHash, dir string, s *sources.Store, box *secretbox.Box, in *inbox.Store, now func() time.Time) *Manager {
@@ -227,24 +250,13 @@ func (m *Manager) keep(ctx context.Context, id int64, c *conn, st *storage, sign
 }
 
 func (m *Manager) run(ctx context.Context, id int64, c *conn, st *storage, signIn bool) error {
-	d := tg.NewUpdateDispatcher()
 	var api *tg.Client
-	d.OnNewMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
-		return m.receive(ctx, id, api, e, u.Message)
-	})
-	d.OnNewChannelMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewChannelMessage) error {
-		return m.receive(ctx, id, api, e, u.Message)
-	})
+	d, selfID := m.dispatcher(ctx, id, signIn, &api)
 	state := updates.NewFileStorage(m.statePath(id))
 	// A message the inbox could not take stops the run before its position is saved, so the reconnect fetches it again.
 	gaps := updates.New(updates.Config{Handler: d, Storage: state, AccessHasher: state, StopOnApplyError: true})
 	watch := newLoginWatch(gaps)
-	client := m.client(telegram.Options{
-		SessionStorage: st,
-		UpdateHandler:  watch,
-		Middlewares:    []telegram.Middleware{hook.UpdateHook(gaps.Handle)},
-		Device:         telegram.DeviceConfig{DeviceModel: "Fidus", SystemVersion: "server", AppVersion: "1.0"},
-	})
+	client := m.client(m.clientOptions(id, c, st, watch, gaps.Handle))
 	api = client.API()
 	return client.Run(ctx, func(ctx context.Context) error {
 		if signIn {
@@ -260,6 +272,9 @@ func (m *Manager) run(ctx context.Context, id int64, c *conn, st *storage, signI
 		if err != nil {
 			return err
 		}
+		selfID.Store(self.ID)
+		m.signedIn(c, self.ID, client.API())
+		defer c.serve(nil)
 		c.set(Login{Step: StepConnected})
 		if err := m.sources.ClearError(ctx, id, errRevoked.Error()); err != nil {
 			slog.Warn("telegram: clear error", "source", id, "err", err)
@@ -269,6 +284,52 @@ func (m *Manager) run(ctx context.Context, id int64, c *conn, st *storage, signI
 		}
 		return gaps.Run(ctx, client.API(), self.ID, updates.AuthOptions{})
 	})
+}
+
+// clientOptions are the options of a source's run.
+func (m *Manager) clientOptions(id int64, c *conn, st telegram.SessionStorage, handler telegram.UpdateHandler, updates hook.UpdateHook) telegram.Options {
+	return telegram.Options{
+		SessionStorage:    st,
+		UpdateHandler:     handler,
+		Middlewares:       m.middlewares(id, updates),
+		OnConnectionState: c.noteState,
+		Device:            telegram.DeviceConfig{DeviceModel: "Fidus", SystemVersion: "server", AppVersion: "1.0"},
+	}
+}
+
+// signedIn makes a signed-in connection ready to send and to download files.
+func (m *Manager) signedIn(c *conn, self int64, api *tg.Client) {
+	c.learn(map[string]tg.InputPeerClass{"user:" + strconv.FormatInt(self, 10): &tg.InputPeerSelf{}})
+	c.serve(api)
+}
+
+// dispatcher hands new messages to receive, as the account whose id is in the value it returns. Updates can arrive
+// before Telegram has said who that is, so a stored session starts from the id it was linked with; a sign-in may
+// be for another account, and starts from none.
+func (m *Manager) dispatcher(ctx context.Context, id int64, signIn bool, api **tg.Client) (tg.UpdateDispatcher, *atomic.Int64) {
+	d := tg.NewUpdateDispatcher()
+	selfID := &atomic.Int64{}
+	if !signIn {
+		identity, err := m.sources.Identity(ctx, id)
+		if err != nil {
+			slog.Warn("telegram: read the account", "source", id, "err", err)
+		}
+		if self, err := strconv.ParseInt(identity, 10, 64); err == nil {
+			selfID.Store(self)
+		}
+	}
+	d.OnNewMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
+		return m.receive(ctx, id, selfID.Load(), *api, e, u.Message)
+	})
+	d.OnNewChannelMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewChannelMessage) error {
+		return m.receive(ctx, id, selfID.Load(), *api, e, u.Message)
+	})
+	// A send whose answer was lost is named here, ahead of its message, among the updates fetched afterwards.
+	d.OnMessageID(func(ctx context.Context, _ tg.Entities, u *tg.UpdateMessageID) error {
+		m.tell(ctx, id, u.RandomID, strconv.Itoa(u.ID))
+		return nil
+	})
+	return d, selfID
 }
 
 func (m *Manager) signIn(ctx context.Context, id int64, c *conn, client *telegram.Client, st *storage, accepted chan struct{}) error {
@@ -381,26 +442,56 @@ func (m *Manager) link(ctx context.Context, id int64, client *telegram.Client, s
 	return nil
 }
 
-func (m *Manager) receive(ctx context.Context, id int64, api *tg.Client, e tg.Entities, class tg.MessageClass) error {
+func (m *Manager) receive(ctx context.Context, id, self int64, api *tg.Client, e tg.Entities, class tg.MessageClass) error {
 	msg, ok := class.(*tg.Message)
 	if !ok {
 		return nil
 	}
-	out, ok := toMessage(e, msg)
-	if !ok {
+	if c := m.conn(id); c != nil {
+		c.learn(seenPeer(e, msg.PeerID))
+	}
+	out, keep := toMessage(e, msg)
+	if keep && ownChat(msg.PeerID, self) {
+		out.ChatName = savedMessages
+	}
+	var pub transport.Message
+	var publishable bool
+	if m.publisher != nil {
+		pub, publishable = describe(e, msg, self)
+	}
+	if !keep && !publishable {
 		return nil
 	}
 	on, err := m.sources.Enabled(ctx, id)
 	if err != nil {
 		slog.Warn("telegram: read source state", "source", id, "err", err)
 	}
+	// The replied message is fetched once, for ingest's quote and for the integrations'.
+	var known tg.Entities
+	var old *tg.Message
 	if api != nil && on {
-		out.ReplyTo = m.replied(ctx, api, e, msg)
-		out = m.attach(ctx, id, api, msg, out)
+		known, old = m.replied(ctx, api, e, msg)
 	}
-	if _, err := m.inbox.AddIfEnabled(ctx, id, out); err != nil {
-		slog.Error("telegram: buffer message", "source", id, "err", err)
-		return err
+	var claimed bool
+	if on && publishable {
+		pub.SourceID, pub.Quoted = id, quotedFrom(known, msg, old, self)
+		claimed = m.publish(ctx, pub)
+	}
+	if !keep {
+		return nil
+	}
+	// A claimed command is the integration's, not news for the agent.
+	if !claimed {
+		if api != nil && on {
+			if old != nil {
+				out.ReplyTo = quoteOf(known, old)
+			}
+			out = m.attach(ctx, id, api, msg, out)
+		}
+		if _, err := m.inbox.AddIfEnabled(ctx, id, out); err != nil {
+			slog.Error("telegram: buffer message", "source", id, "err", err)
+			return err
+		}
 	}
 	if err := m.sources.TouchChat(ctx, id, sources.Chat{Ref: out.ChatRef, Name: out.ChatName, Kind: out.ChatKind, LastMessageAt: &out.SentAt}); err != nil {
 		slog.Warn("telegram: record chat activity", "source", id, "err", err)
@@ -408,49 +499,37 @@ func (m *Manager) receive(ctx context.Context, id int64, api *tg.Client, e tg.En
 	return nil
 }
 
-// replied fetches the message a reply answers. Reading it by id marks nothing as read.
-func (m *Manager) replied(ctx context.Context, api *tg.Client, e tg.Entities, msg *tg.Message) *ingest.Reply {
+// replied fetches the message a reply answers, with the entities that name its author.
+func (m *Manager) replied(ctx context.Context, api *tg.Client, e tg.Entities, msg *tg.Message) (tg.Entities, *tg.Message) {
 	replyID, ok := repliesTo(msg)
 	if !ok {
-		return nil
+		return e, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	ids := []tg.InputMessageClass{&tg.InputMessageID{ID: replyID}}
-	var res tg.MessagesMessagesClass
-	var err error
+	var channel tg.InputChannelClass
 	if peer, ok := msg.PeerID.(*tg.PeerChannel); ok {
 		c, known := e.Channels[peer.ChannelID]
 		if !known {
-			return nil
+			return e, nil
 		}
-		res, err = api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{Channel: c.AsInput(), ID: ids})
-	} else {
-		res, err = api.MessagesGetMessages(ctx, ids)
+		channel = c.AsInput()
 	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	old, users, err := fetch(ctx, api, channel, replyID)
 	if err != nil {
 		slog.Warn("telegram: replied message not read", "err", err)
-		return nil
-	}
-	list, ok := res.AsModified()
-	if !ok {
-		return nil
+		return e, nil
 	}
 	known := tg.Entities{Users: map[int64]*tg.User{}, Chats: e.Chats, Channels: e.Channels}
 	for k, u := range e.Users {
 		known.Users[k] = u
 	}
-	for _, u := range list.GetUsers() {
+	for _, u := range users {
 		if user, ok := u.(*tg.User); ok {
 			known.Users[user.ID] = user
 		}
 	}
-	for _, class := range list.GetMessages() {
-		if old, ok := class.(*tg.Message); ok && old.ID == replyID {
-			return quoteOf(known, old)
-		}
-	}
-	return nil
+	return known, old
 }
 
 // attach downloads the message's photo, voice note or PDF, only for chats the source reads.

@@ -36,7 +36,17 @@ type Checker struct {
 	Ping func(ctx context.Context, url string) error
 	// Areas lists the areas the tasks and facts use.
 	Areas func(ctx context.Context) ([]string, error)
-	Now   func() time.Time
+	// Integrations lists what outside programs need from the owner; nil while the feature is off.
+	Integrations func(ctx context.Context) ([]Attention, error)
+	// WrongCodes counts the wrong authenticator codes of the last day.
+	WrongCodes func() (count int, last time.Time)
+	Now        func() time.Time
+}
+
+// Attention is something about an integration for the report, told by whoever knows integrations.
+type Attention struct {
+	Subject, Message, Fix string
+	Severity              Severity
 }
 
 type report struct{ issues []Issue }
@@ -72,6 +82,9 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 	}
 	c.sources(r, srcs, agents)
 	c.outputs(r, outs)
+	if err := c.integrations(ctx, r); err != nil {
+		return Report{}, err
+	}
 	out := Report{Issues: r.issues, CheckedAt: c.Now()}
 	if out.Issues == nil {
 		out.Issues = []Issue{}
@@ -115,6 +128,13 @@ func list(names []string) string {
 
 func (c *Checker) settings(ctx context.Context, r *report, srcs []sources.Source) {
 	cfg := c.Config
+	if c.WrongCodes != nil {
+		if n, _ := c.WrongCodes(); n >= manyWrongCodes {
+			r.add(AreaSettings, SeverityError, "Authenticator codes",
+				fmt.Sprintf("%d wrong authenticator codes were entered in the last day.", n),
+				"If it was not you, run `assistant owner` again: it replaces the owner account, signs out every session, and revokes every integration key and MCP token.", "")
+		}
+	}
 	if names := missing([2]string{"GOOGLE_CLIENT_ID", cfg.GoogleClientID}, [2]string{"GOOGLE_CLIENT_SECRET", cfg.GoogleClientSecret}, [2]string{"ASSISTANT_PUBLIC_URL", cfg.PublicURL}); len(names) > 0 {
 		fix := "Create an OAuth client (Web application) in Google Cloud with the redirect URI <ASSISTANT_PUBLIC_URL>/api/oauth/google/callback and set " + list(names) + "."
 		if uses(srcs, sources.KindGmail) {
@@ -146,6 +166,23 @@ func (c *Checker) settings(ctx context.Context, r *report, srcs []sources.Source
 		r.add(AreaSettings, SeverityWarning, "ASSISTANT_PUBLIC_URL", "Fidus is reached over plain HTTP at "+cfg.PublicURL+"; Google sign-in and secure cookies need HTTPS.", "Publish it with tailscale serve, which gives it HTTPS, and use that address.", "")
 	}
 }
+
+func (c *Checker) integrations(ctx context.Context, r *report) error {
+	if c.Integrations == nil {
+		return nil
+	}
+	list, err := c.Integrations(ctx)
+	if err != nil {
+		return err
+	}
+	for _, a := range list {
+		r.add(AreaIntegrations, a.Severity, a.Subject, a.Message, a.Fix, "/integrations")
+	}
+	return nil
+}
+
+// manyWrongCodes is how many in a day are no longer a slip of the owner's fingers.
+const manyWrongCodes = 3
 
 // areas reports the areas nobody's lane covers: one that open tasks or facts use but no agent that reads a source
 // owns, and an agent that reads sources but owns no area.

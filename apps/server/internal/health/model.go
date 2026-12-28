@@ -9,6 +9,8 @@ const (
 	AreaAgents   Area = "agents"
 	AreaSources  Area = "sources"
 	AreaOutputs  Area = "outputs"
+
+	AreaIntegrations Area = "integrations"
 )
 
 type Severity string
@@ -22,7 +24,8 @@ const (
 	SeverityInfo Severity = "info"
 )
 
-// Issue is one problem, with what to do about it. Subject is the setting or the name of the agent, source or output.
+// Issue is one problem, with what to do about it. Subject is the setting or the name of the agent, source, output or
+// integration.
 type Issue struct {
 	Area     Area     `json:"area"`
 	Severity Severity `json:"severity"`

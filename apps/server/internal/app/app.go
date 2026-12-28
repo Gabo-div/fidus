@@ -36,6 +36,8 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/health"
 	"github.com/Gabo-div/n8n-assistant/server/internal/inbox"
 	"github.com/Gabo-div/n8n-assistant/server/internal/ingest"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations"
+	"github.com/Gabo-div/n8n-assistant/server/internal/integrations/gateway"
 	"github.com/Gabo-div/n8n-assistant/server/internal/mcpserver"
 	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
@@ -49,6 +51,8 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/syncer"
 	"github.com/Gabo-div/n8n-assistant/server/internal/tasks"
 	"github.com/Gabo-div/n8n-assistant/server/internal/telegram"
+	"github.com/Gabo-div/n8n-assistant/server/internal/telegrambot"
+	"github.com/Gabo-div/n8n-assistant/server/internal/transport"
 	"github.com/Gabo-div/n8n-assistant/server/internal/web"
 	"github.com/Gabo-div/n8n-assistant/server/internal/whatsapp"
 )
@@ -69,6 +73,7 @@ func Core() fx.Option {
 			memory.NewStore,
 			providers.NewStore,
 			sources.NewStore,
+			integrations.NewStore,
 			activity.NewStore,
 			inbox.NewStore,
 			outputs.NewStore,
@@ -104,7 +109,25 @@ func Serve() fx.Option {
 					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(120, time.Minute, now) },
 					fx.ResultTags(`name:"mcp_calls"`),
 				),
+				fx.Annotate(
+					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(10, time.Minute, now) },
+					fx.ResultTags(`name:"integration_failures"`),
+				),
+				fx.Annotate(
+					func(now func() time.Time) *auth.Limiter { return auth.NewLimiter(120, time.Minute, now) },
+					fx.ResultTags(`name:"integration_calls"`),
+				),
+				auth.NewCodeLimiter,
 				newMCP,
+				integrations.NewGate,
+				newHub,
+				func() botAPI { return botAPI(outputs.BotAPI) },
+				newBots,
+				newSenders,
+				newOutbox,
+				newHistoryReaders,
+				newHistory,
+				newGateway,
 				func(p *providers.Store) *providers.Checker {
 					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second})
 				},
@@ -115,7 +138,7 @@ func Serve() fx.Option {
 				newHandler,
 				listen,
 			),
-			fx.Invoke(runServer, runSyncer, runOutputs, runCompaction),
+			fx.Invoke(tidyIntegrations, runServer, runSyncer, runOutputs, runCompaction),
 		),
 	)
 }
@@ -140,6 +163,9 @@ func openDB(lc fx.Lifecycle, cfg config.Config) (*sql.DB, error) {
 	return conn, nil
 }
 
+// botAPI is where the integrations' bots are read and written. It is a type so that a test can stand for Telegram.
+type botAPI string
+
 type handlerDeps struct {
 	fx.In
 	Config       config.Config
@@ -158,6 +184,7 @@ type handlerDeps struct {
 	Syncer       *syncer.Syncer
 	WhatsApp     *whatsapp.Manager
 	Telegram     *telegram.Manager
+	Bots         *telegrambot.Manager
 	Outputs      *outputs.Service
 	Health       *health.Checker
 	Connectors   map[sources.Kind]connect.Connector
@@ -166,6 +193,13 @@ type handlerDeps struct {
 	MCP          *mcpserver.Server
 	MCPFailures  *auth.Limiter `name:"mcp_failures"`
 	MCPCalls     *auth.Limiter `name:"mcp_calls"`
+
+	Integrations        *integrations.Store
+	Gateway             *gateway.Server
+	IntegrationFailures *auth.Limiter `name:"integration_failures"`
+	IntegrationCalls    *auth.Limiter `name:"integration_calls"`
+	CodeLimiter         *auth.CodeLimiter
+	Outbox              *integrations.Outbox
 }
 
 // newMCP builds the read-only MCP server over the same stores the app uses.
@@ -174,6 +208,133 @@ func newMCP(cfg config.Config, t *tasks.Store, m *memory.Store, s *sources.Store
 		Tasks: t, Facts: m, Sources: s, Agents: p, Modes: md, Activity: a,
 		Health: h.Run, Location: cfg.Location, Now: now,
 	})
+}
+
+// newHub returns nil when integrations are off, so that no connection reports to anyone.
+func newHub(cfg config.Config, s *integrations.Store, g *integrations.Gate, box *secretbox.Box, now func() time.Time) *integrations.Hub {
+	if !cfg.Integrations {
+		return nil
+	}
+	return integrations.NewHub(s, g, box, now)
+}
+
+// newSenders is what writes from each kind of account. Only the outbox may be given it.
+func newSenders(wa *whatsapp.Manager, tg *telegram.Manager, bots *telegrambot.Manager) map[sources.Kind]transport.Sender {
+	senders := map[sources.Kind]transport.Sender{sources.KindWhatsApp: wa}
+	if tg != nil {
+		senders[sources.KindTelegram] = tg
+	}
+	if bots != nil {
+		senders[sources.KindTelegramBot] = bots
+	}
+	return senders
+}
+
+// botOwners is what the bots' transport asks of the integrations.
+type botOwners struct{ store *integrations.Store }
+
+func (o botOwners) Link(ctx context.Context, sourceID int64, code string, userID int64, name string) (bool, error) {
+	return o.store.LinkBotOwner(ctx, sourceID, code, userID, name)
+}
+
+func (o botOwners) Hears(ctx context.Context, sourceID int64) (bool, error) {
+	return o.store.BotHearsOwner(ctx, sourceID)
+}
+
+func (o botOwners) Owner(ctx context.Context, sourceID int64) (int64, error) {
+	return o.store.BotOwner(ctx, sourceID)
+}
+
+func (o botOwners) Meet(ctx context.Context, sourceID int64, c sources.Chat) (bool, error) {
+	return o.store.MeetBotChat(ctx, sourceID, c)
+}
+
+// newBots reads and writes as the integrations' own bots. It returns nil when integrations are off, so that no
+// bot is read. What it publishes goes to the hub alone, never to the inbox.
+func newBots(lc fx.Lifecycle, base botAPI, s *sources.Store, box *secretbox.Box, store *integrations.Store,
+	hub *integrations.Hub) *telegrambot.Manager {
+	if hub == nil {
+		return nil
+	}
+	m := telegrambot.NewManager(&http.Client{}, string(base), s, box, botOwners{store}, hub)
+	lc.Append(fx.Hook{
+		OnStart: m.Start,
+		OnStop: func(context.Context) error {
+			m.Stop()
+			return nil
+		},
+	})
+	return m
+}
+
+// newOutbox returns nil when integrations are off. It is built after the connections it sends through, so that
+// it stops before they do.
+func newOutbox(lc fx.Lifecycle, s *integrations.Store, g *integrations.Gate, hub *integrations.Hub, box *secretbox.Box,
+	senders map[sources.Kind]transport.Sender, accounts *sources.Store, now func() time.Time) *integrations.Outbox {
+	if hub == nil {
+		return nil
+	}
+	o := integrations.NewOutbox(s, g, hub, box, senders, accounts, now)
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	lc.Append(fx.Hook{
+		// The server starts after this returns, so nothing is asked of the outbox until it has settled what an
+		// earlier run left behind.
+		OnStart: func(start context.Context) error {
+			go func() { ended <- o.Start(ctx) }()
+			select {
+			case <-o.Ready():
+				return nil
+			case err := <-ended:
+				return err
+			case <-start.Done():
+				cancel()
+				return start.Err()
+			}
+		},
+		OnStop: func(stop context.Context) error {
+			cancel()
+			select {
+			case err := <-ended:
+				return err
+			case <-stop.Done():
+				return nil
+			}
+		},
+	})
+	return o
+}
+
+// newHistoryReaders is what reads a chat back from each kind of account.
+func newHistoryReaders(wa *whatsapp.Manager, tg *telegram.Manager) map[sources.Kind]transport.Historian {
+	readers := map[sources.Kind]transport.Historian{sources.KindWhatsApp: wa}
+	if tg != nil {
+		readers[sources.KindTelegram] = tg
+	}
+	return readers
+}
+
+// newHistory returns nil when integrations are off.
+func newHistory(s *integrations.Store, g *integrations.Gate, hub *integrations.Hub,
+	readers map[sources.Kind]transport.Historian, now func() time.Time) *integrations.History {
+	if hub == nil {
+		return nil
+	}
+	return integrations.NewHistory(s, g, hub, readers, now)
+}
+
+func newGateway(s *integrations.Store, g *integrations.Gate, hub *integrations.Hub, src *sources.Store,
+	wa *whatsapp.Manager, tg *telegram.Manager, bots *telegrambot.Manager, outbox *integrations.Outbox,
+	history *integrations.History) *gateway.Server {
+	files := map[sources.Kind]transport.Downloader{sources.KindWhatsApp: wa}
+	if tg != nil {
+		files[sources.KindTelegram] = tg
+	}
+	if bots != nil {
+		files[sources.KindTelegramBot] = bots
+	}
+	return gateway.New(gateway.Deps{Store: s, Gate: g, Hub: hub, Sources: src, Files: files, Outbox: outbox,
+		History: history})
 }
 
 // newConnectors reads the sources that sign in with a token or key the owner pastes.
@@ -193,6 +354,11 @@ func newHandler(d handlerDeps) http.Handler {
 	pics := map[sources.Kind]api.ChatPictures{sources.KindWhatsApp: d.WhatsApp}
 	if d.Telegram != nil {
 		pics[sources.KindTelegram] = d.Telegram
+	}
+	// Left nil when the feature is off, so the routes are not there at all.
+	var programs http.Handler
+	if d.Config.Integrations {
+		programs = d.Gateway.Handler()
 	}
 	return api.NewHandler(api.Deps{
 		Pictures:      pics,
@@ -225,6 +391,14 @@ func newHandler(d handlerDeps) http.Handler {
 		MCP:           d.MCP.Handler(),
 		MCPFailures:   d.MCPFailures,
 		MCPCalls:      d.MCPCalls,
+
+		Integrations:        d.Integrations,
+		IntegrationsAPI:     programs,
+		IntegrationFailures: d.IntegrationFailures,
+		IntegrationCalls:    d.IntegrationCalls,
+		CodeLimiter:         d.CodeLimiter,
+		Outbox:              d.Outbox,
+		Bots:                botAccounts(d.Bots),
 	})
 }
 
@@ -232,7 +406,34 @@ func listen(cfg config.Config) (net.Listener, error) {
 	return net.Listen("tcp", cfg.Addr)
 }
 
-func runServer(lc fx.Lifecycle, sd fx.Shutdowner, ln net.Listener, handler http.Handler) {
+// tidyIntegrations runs every hour whether integrations are on or off: messages kept for programs must not stay
+// after the owner turns the feature off.
+func tidyIntegrations(lc fx.Lifecycle, s *integrations.Store) {
+	tidy := func(ctx context.Context) {
+		if err := s.Tidy(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("integrations: tidy", "err", err)
+		}
+	}
+	// The first time before anything starts, so that nothing expired is left once the app answers.
+	lc.Append(fx.StartHook(tidy))
+	background(lc, func(ctx context.Context) {
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				tidy(ctx)
+			}
+		}
+	})
+}
+
+// shutdownGrace is how long answers still being sent may take before their connections are closed.
+const shutdownGrace = 5 * time.Second
+
+func runServer(lc fx.Lifecycle, sd fx.Shutdowner, ln net.Listener, handler http.Handler, hub *integrations.Hub) {
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -240,6 +441,10 @@ func runServer(lc fx.Lifecycle, sd fx.Shutdowner, ln net.Listener, handler http.
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
+	}
+	if hub != nil {
+		// A program waiting for events must not hold up the shutdown.
+		srv.RegisterOnShutdown(hub.Close)
 	}
 	lc.Append(fx.Hook{
 		OnStart: func(context.Context) error {
@@ -254,7 +459,16 @@ func runServer(lc fx.Lifecycle, sd fx.Shutdowner, ln net.Listener, handler http.
 			slog.Info("listening", "addr", ln.Addr().String(), "web", web.Files() != nil)
 			return nil
 		},
-		OnStop: srv.Shutdown,
+		OnStop: func(ctx context.Context) error {
+			grace, cancel := context.WithTimeout(ctx, shutdownGrace)
+			defer cancel()
+			if err := srv.Shutdown(grace); !errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			// A file on its way to a slow program, or anything else still being sent, must not use up the time
+			// the rest has to close.
+			return srv.Close()
+		},
 	})
 }
 
@@ -318,10 +532,15 @@ func newPipeline(cfg config.Config, conn *sql.DB, s *sources.Store, t *tasks.Sto
 }
 
 // newWhatsApp runs only with the HTTP server so a one-off command never opens a second session for the same device.
-func newWhatsApp(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secretbox.Box, in *inbox.Store) (*whatsapp.Manager, error) {
+func newWhatsApp(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secretbox.Box, in *inbox.Store,
+	hub *integrations.Hub) (*whatsapp.Manager, error) {
 	m, err := whatsapp.NewManager(filepath.Join(cfg.DataDir, "whatsapp.db"), s, box, in)
 	if err != nil {
 		return nil, err
+	}
+	// A nil hub inside the interface would not compare as nil.
+	if hub != nil {
+		m.PublishTo(hub)
 	}
 	lc.Append(fx.Hook{
 		OnStart: func(context.Context) error {
@@ -337,11 +556,17 @@ func newWhatsApp(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secr
 }
 
 // newTelegram returns nil when the app credentials are not set, which turns Telegram connections off.
-func newTelegram(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secretbox.Box, in *inbox.Store, now func() time.Time) *telegram.Manager {
+func newTelegram(lc fx.Lifecycle, cfg config.Config, s *sources.Store, box *secretbox.Box, in *inbox.Store,
+	hub *integrations.Hub, now func() time.Time) *telegram.Manager {
 	if !cfg.TelegramEnabled() {
 		return nil
 	}
 	m := telegram.NewManager(cfg.TelegramAppID, cfg.TelegramAppHash, filepath.Join(cfg.DataDir, "telegram"), s, box, in, now)
+	if hub != nil {
+		m.PublishTo(hub)
+		// Telegram gives a sent message its id apart from the answer to the call.
+		m.ResolveTo(hub)
+	}
 	lc.Append(fx.Hook{
 		OnStart: func(context.Context) error {
 			go m.Start(context.Background()) //nolint:gosec // the session outlives the start hook's context
@@ -370,10 +595,34 @@ func newOutputs(cfg config.Config, s *outputs.Store, box *secretbox.Box, t *task
 	})
 }
 
-func newHealth(cfg config.Config, conn *sql.DB, s *sources.Store, p *providers.Store, checker *providers.Checker, out *outputs.Service, now func() time.Time) *health.Checker {
-	return &health.Checker{
+func newHealth(cfg config.Config, conn *sql.DB, s *sources.Store, p *providers.Store, checker *providers.Checker,
+	out *outputs.Service, integrated *integrations.Store, codes *auth.CodeLimiter, now func() time.Time) *health.Checker {
+	c := &health.Checker{
 		Config: cfg, Sources: s, Providers: p, Outputs: out.List, Reach: checker.Check,
-		Ping: health.PingHTTP(&http.Client{}), Areas: health.HandMadeAreas(conn), Now: now,
+		Ping: health.PingHTTP(&http.Client{}), Areas: health.HandMadeAreas(conn), WrongCodes: codes.Wrong, Now: now,
+	}
+	if cfg.Integrations {
+		c.Integrations = attention(integrated, cfg.Location)
+	}
+	return c
+}
+
+// attention tells the health report about integrations, which it knows nothing of.
+func attention(s *integrations.Store, zone *time.Location) func(context.Context) ([]health.Attention, error) {
+	return func(ctx context.Context) ([]health.Attention, error) {
+		list, err := s.Attention(ctx, zone)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]health.Attention, 0, len(list))
+		for _, a := range list {
+			severity := health.SeverityInfo
+			if a.Warning {
+				severity = health.SeverityWarning
+			}
+			out = append(out, health.Attention{Subject: a.Subject, Message: a.Message, Fix: a.Fix, Severity: severity})
+		}
+		return out, nil
 	}
 }
 
@@ -423,6 +672,13 @@ func runCompaction(lc fx.Lifecycle, c *compaction.Compactor) {
 }
 
 func telegramLink(m *telegram.Manager) api.TelegramLink {
+	if m == nil {
+		return nil
+	}
+	return m
+}
+
+func botAccounts(m *telegrambot.Manager) api.BotAccounts {
 	if m == nil {
 		return nil
 	}

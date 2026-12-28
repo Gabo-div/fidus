@@ -124,6 +124,17 @@ func setup(t *testing.T) *rig {
 
 var daily = []int{0, 1, 2, 3, 4, 5, 6}
 
+// A token has one form, so that the number before its ":" says whose it is. "%31" is "1" in an address: Telegram
+// would know these two as the token, and Fidus would not know whose they are.
+func TestATokenHasOneForm(t *testing.T) {
+	r := setup(t)
+	for _, odd := range []string{"%3123456:ABCdef", "123456:ABC%64ef"} {
+		if _, err := r.svc.Create(context.Background(), Create{Name: "Phone", Token: odd, Times: []string{"08:00"}, Days: daily}); !errors.Is(err, ErrBadToken) {
+			t.Errorf("%s: %v", odd, err)
+		}
+	}
+}
+
 func TestCreateChecksTheTokenAndLinksWithTheStartCode(t *testing.T) {
 	r := setup(t)
 	ctx := context.Background()
