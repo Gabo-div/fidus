@@ -23,6 +23,7 @@ type Props = {
   onDiscard: (id: number) => void
   onClose: (id: number) => void
   onReopen: (id: number) => void
+  onMenu: (id: number, at: { x: number; y: number }, opener: HTMLElement | null) => void
 }
 
 function dueTone(due: string, now: Date) {
@@ -43,7 +44,7 @@ export const TaskCard = memo(function TaskCard({ draggable, ...props }: Props) {
   return draggable ? <SortableCard {...props} /> : <CardBody {...props} />
 })
 
-function CardBody({ task, status, source, now, onOpen, onAccept, onDiscard, onClose, onReopen, cardRef, dragging }: BodyProps) {
+function CardBody({ task, status, source, now, onOpen, onAccept, onDiscard, onClose, onReopen, onMenu, cardRef, dragging }: BodyProps) {
   const style = STATUS_STYLE[status]
   const done = status === 'done'
   return (
@@ -56,6 +57,13 @@ function CardBody({ task, status, source, now, onOpen, onAccept, onDiscard, onCl
         const hit = (e.target as Element).closest('button, a, input, textarea')
         if ((hit && !hit.hasAttribute('data-open')) || window.getSelection()?.toString()) return
         onOpen(task.id)
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        const opener = e.currentTarget.querySelector<HTMLElement>('[data-open]')
+        // A menu opened from the keyboard has no pointer position, so it opens under the card's title.
+        const r = (opener ?? e.currentTarget).getBoundingClientRect()
+        onMenu(task.id, e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: r.left, y: r.bottom + 4 }, opener)
       }}
       className={cn(
         'group relative flex cursor-pointer flex-col gap-2.5 rounded-xl border p-3 transition-[opacity,box-shadow,filter,translate] duration-150',

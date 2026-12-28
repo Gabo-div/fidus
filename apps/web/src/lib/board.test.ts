@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { afterId, dropPosition, groupByStatus, type Task } from './board'
+import { afterId, blocksDrag, dropPosition, groupByStatus, type Task } from './board'
 
 const task = (id: number, status: Task['status'], position: number): Task => ({
   id,
@@ -51,5 +51,26 @@ describe('dropPosition', () => {
 
   it('ignores the moved task itself', () => {
     expect(dropPosition(column, 'todo', 2, 1)).toBe(2)
+  })
+})
+
+describe('blocksDrag', () => {
+  const card = () => {
+    const article = document.createElement('article')
+    article.innerHTML = `<span id="meta">Gmail</span><button data-open><b id="title">Pay rent</b></button><button id="accept">Accept</button><a id="link" href="https://example.com">link</a><input id="field" />`
+    return article
+  }
+
+  it('lets a press on the card or its title start a drag', () => {
+    const c = card()
+    expect(blocksDrag(c)).toBe(false)
+    expect(blocksDrag(c.querySelector('#meta')!)).toBe(false)
+    expect(blocksDrag(c.querySelector('[data-open]')!)).toBe(false)
+    expect(blocksDrag(c.querySelector('#title')!)).toBe(false)
+  })
+
+  it('keeps the other controls clickable', () => {
+    const c = card()
+    for (const id of ['accept', 'link', 'field']) expect(blocksDrag(c.querySelector(`#${id}`)!)).toBe(true)
   })
 })

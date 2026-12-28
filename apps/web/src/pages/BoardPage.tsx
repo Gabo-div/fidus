@@ -1,10 +1,28 @@
 import { move } from '@dnd-kit/helpers'
 import { KeyboardSensor, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import { DragDropProvider } from '@dnd-kit/react'
-import { CalendarDays, CalendarRange, Clock, Hourglass, Moon, Plus, Search, SquareKanban, Tag, type LucideIcon } from 'lucide-react'
+import {
+  CalendarDays,
+  CalendarRange,
+  Check,
+  Circle,
+  CircleCheck,
+  CircleDashed,
+  Clock,
+  Hourglass,
+  Moon,
+  Plus,
+  Search,
+  SquareArrowOutUpRight,
+  SquareKanban,
+  Tag,
+  Undo2,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { useAcceptTask, useAreas, useDiscardTask, useMoveTask, useReopenTask, useSources, useTasks } from '@/api/queries'
+import { useAcceptTask, useAreas, useDiscardTask, useMoveTask, useReopenTask, useSnoozeTask, useSources, useTasks } from '@/api/queries'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Column } from '@/components/tasks/Column'
 import { FilterMenu } from '@/components/tasks/FilterMenu'
@@ -13,17 +31,21 @@ import { TaskCard } from '@/components/tasks/TaskCard'
 import { ExplainDiscardDialog } from '@/components/tasks/ExplainDiscardDialog'
 import { TaskSheet } from '@/components/tasks/TaskSheet'
 import { Button } from '@/components/ui/Button'
+import { ContextMenu, type MenuItem } from '@/components/ui/ContextMenu'
 import { Empty, Skeleton } from '@/components/ui/Empty'
 import { PriorityIcon } from '@/components/ui/Icons'
 import { Select } from '@/components/ui/Select'
 import { AreaTag, Count } from '@/components/ui/Tag'
 import { useToast } from '@/components/ui/toast-context'
-import { afterId, dropPosition, groupByStatus, STATUSES, type Sort, type Status, type Task } from '@/lib/board'
+import { afterId, blocksDrag, dropPosition, groupByStatus, STATUS_LABELS, STATUSES, type Sort, type Status, type Task } from '@/lib/board'
+import { dueLabel } from '@/lib/dates'
 import { areasOf, filterTasks, overdueCount, type View } from '@/lib/views'
-import { isSnoozed } from '@/lib/snooze'
+import { isSnoozed, snoozeOptions } from '@/lib/snooze'
 import { cn } from '@/lib/utils'
 
 type Columns = Record<Status, number[]>
+
+const MOVE_ICON: Partial<Record<Status, LucideIcon>> = { todo: Circle, doing: CircleDashed, waiting: Hourglass, done: CircleCheck }
 
 const VIEWS: { id: View; label: string; icon: LucideIcon }[] = [
   { id: 'board', label: 'Board', icon: SquareKanban },
@@ -54,6 +76,7 @@ const sensors = [
       event.pointerType === 'touch'
         ? [new PointerActivationConstraints.Delay({ value: 250, tolerance: 5 })]
         : [new PointerActivationConstraints.Distance({ value: 5 })],
+    preventActivation: (event) => event.target instanceof Element && blocksDrag(event.target),
   }),
   KeyboardSensor,
 ]
@@ -71,6 +94,7 @@ export default function BoardPage() {
   const accept = useAcceptTask()
   const discard = useDiscardTask()
   const reopen = useReopenTask()
+  const snooze = useSnoozeTask()
   const toast = useToast()
   const [params, setParams] = useSearchParams()
   const [dragging, setDragging] = useState<Columns | null>(null)
@@ -155,6 +179,51 @@ export default function BoardPage() {
     (id: number) => reopen.mutate(id, { onSuccess: () => toast.show('Back on the board'), onError: failed }),
     [reopen, toast, failed],
   )
+  const onMove = useCallback(
+    (id: number, status: Status) => {
+      const top = Math.min(0, ...all.filter((t) => t.status === status).map((t) => t.position)) - 1
+      moveTask.mutate({ id, body: { status }, position: top }, { onSuccess: () => toast.show(`Moved to ${STATUS_LABELS[status]}`), onError: failed })
+    },
+    [all, moveTask, toast, failed],
+  )
+  const onSnooze = useCallback(
+    (id: number, until: Date) =>
+      snooze.mutate(
+        { id, until: until.toISOString() },
+        { onSuccess: () => toast.show(`Snoozed until ${dueLabel(until.toISOString(), new Date())}`), onError: failed },
+      ),
+    [snooze, toast, failed],
+  )
+  const [menu, setMenu] = useState<{ id: number; at: { x: number; y: number }; opener: HTMLElement | null } | null>(null)
+  const onMenu = useCallback((id: number, at: { x: number; y: number }, opener: HTMLElement | null) => setMenu({ id, at, opener }), [])
+  const closeMenu = useCallback(() => setMenu(null), [])
+  const menuTask = menu ? byId.get(menu.id) : undefined
+
+  function menuGroups(t: Task): MenuItem[][] {
+    const moves: Status[] = t.status === 'done' ? ['todo', 'doing', 'waiting'] : ['todo', 'doing', 'waiting', 'done']
+    const settle: MenuItem[] =
+      t.status === 'review'
+        ? [
+            { label: 'Accept', icon: Check, run: () => onAccept(t.id) },
+            { label: 'Dismiss', icon: X, danger: true, run: () => onDiscard(t.id) },
+          ]
+        : t.status === 'likely_done'
+          ? [
+              { label: 'Mark as done', icon: Check, run: () => onClose(t.id) },
+              { label: 'Not done yet', icon: Undo2, run: () => onReopen(t.id) },
+            ]
+          : moves.filter((s) => s !== t.status).map((s) => ({ label: `Move to ${STATUS_LABELS[s]}`, icon: MOVE_ICON[s], run: () => onMove(t.id, s) }))
+    const later =
+      t.status === 'done'
+        ? []
+        : snoozeOptions(new Date()).map((o) => ({
+            label: `Snooze: ${o.label}`,
+            icon: Moon,
+            hint: dueLabel(o.at.toISOString(), new Date()),
+            run: () => onSnooze(t.id, o.at),
+          }))
+    return [[{ label: 'Open', icon: SquareArrowOutUpRight, run: () => open(t.id) }], settle, later]
+  }
 
   const filtersActive = !!(areaFilter || priorityFilter || sourceFilter || query)
   const count = (keep: (t: Task) => boolean) => all.filter(keep).length
@@ -341,6 +410,7 @@ export default function BoardPage() {
                           onDiscard={onDiscard}
                           onClose={onClose}
                           onReopen={onReopen}
+                          onMenu={onMenu}
                         />
                       )
                     )
@@ -351,6 +421,8 @@ export default function BoardPage() {
           </div>
         </DragDropProvider>
       )}
+
+      {menu && menuTask && <ContextMenu label={menuTask.title} at={menu.at} groups={menuGroups(menuTask)} onClose={closeMenu} returnFocus={menu.opener} />}
 
       {openId && (
         <TaskSheet key={openId} id={openId} sources={sources.data ?? []} areas={knownAreas} onClose={() => setParam({ task: null })} onDismissed={dismissed} />

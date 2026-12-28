@@ -76,3 +76,10 @@ export const STATUS_STYLE: Record<Status, { column: string; card: string; border
 // new date it read. A snoozed one waits until it wakes.
 export const waitsForOwner = (t: Task) =>
   !isSnoozed(t, new Date()) && (t.status === 'review' || t.status === 'likely_done' || (!!t.proposed_due && t.status !== 'done'))
+
+// The title is the button that opens a card, and it covers most of the card, so a press on it may still drag;
+// other controls keep their clicks.
+export function blocksDrag(target: Element): boolean {
+  const control = target.closest('button, a[href], input, select, textarea, [contenteditable]:not([contenteditable="false"])')
+  return control !== null && !control.hasAttribute('data-open')
+}
