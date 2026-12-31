@@ -37,7 +37,7 @@ The example needs one network shared with Fidus. In Fidus's folder, create `comp
 
 ```yaml
 services:
-  assistant:
+  fidus:
     networks: [default, example]
 
 networks:
@@ -52,7 +52,7 @@ docker compose up -d
 docker compose logs
 ```
 
-The example reaches Fidus at `http://assistant:8080`. On that network it sees that one port, and no other part of Fidus.
+The example reaches Fidus at `http://fidus:8080`. On that network it sees that one port, and no other part of Fidus.
 
 Give each integration a network of its own, as this one has, or share one only among programs you trust: on a shared network they can reach each other, and their keys cross it in plain HTTP.
 

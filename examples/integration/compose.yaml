@@ -19,7 +19,7 @@ services:
         max-size: 10m
         max-file: "3"
     environment:
-      FIDUS_URL: http://assistant:8080
+      FIDUS_URL: http://fidus:8080
       # A path, never the key itself: `docker inspect` shows the environment.
       FIDUS_KEY_FILE: /run/secrets/fidus_key
     secrets: [fidus_key]

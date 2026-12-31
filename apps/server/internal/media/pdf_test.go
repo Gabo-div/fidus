@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -18,6 +19,13 @@ func TestMain(m *testing.M) {
 		switch os.Args[1] {
 		case PDFCommand:
 			os.Exit(ServePDF(os.Stdin, os.Stdout))
+		case "transcribe":
+			b, _ := io.ReadAll(os.Stdin)
+			fmt.Printf(" heard %s\n", b)
+			os.Exit(0)
+		case "unreadable":
+			fmt.Fprintln(os.Stderr, "no audio track")
+			os.Exit(1)
 		case "hang":
 			select {}
 		case "overflow":

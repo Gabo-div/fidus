@@ -1,0 +1,15 @@
+[package]
+name = "fidus-voice"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+symphonia = { version = "=0.6.1", default-features = false, features = ["ogg", "isomp4", "mkv", "wav", "mp3", "aac", "pcm", "vorbis"] }
+symphonia-opus = "=0.1.3"
+tinyasr = "=0.1.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

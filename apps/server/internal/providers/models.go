@@ -98,7 +98,7 @@ func claudeModels(ctx context.Context, client *http.Client, baseURL, token strin
 	}
 	health, err := get("/health")
 	if err != nil {
-		return ModelList{Error: "Could not reach the claude service; start it with docker compose up -d claude.", Models: []Model{}}
+		return ModelList{Error: "Could not reach the claude service; the log (docker logs fidus) says why it does not start.", Models: []Model{}}
 	}
 	var state struct {
 		LoggedIn bool `json:"logged_in"`

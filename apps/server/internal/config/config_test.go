@@ -123,17 +123,16 @@ func TestTelegramSettings(t *testing.T) {
 	}
 }
 
-func TestWhisperURL(t *testing.T) {
-	c, _ := Load(env(map[string]string{"ASSISTANT_SECRET_KEY": validKey}))
-	if c.WhisperURL != "" {
-		t.Fatalf("voice notes are off by default: %q", c.WhisperURL)
+func TestTheImageSaysWhereItsProgramsAre(t *testing.T) {
+	c, err := Load(env(map[string]string{"ASSISTANT_SECRET_KEY": validKey}))
+	if err != nil || c.VoiceDir != "" || c.ClaudeRunner != "" || c.ClaudeModel != "haiku" {
+		t.Fatalf("both are off outside the image: %+v %v", c, err)
 	}
-	c, err := Load(env(map[string]string{"ASSISTANT_SECRET_KEY": validKey, "ASSISTANT_WHISPER_URL": "http://whisper:8080/"}))
-	if err != nil || c.WhisperURL != "http://whisper:8080" {
-		t.Fatalf("%q %v", c.WhisperURL, err)
-	}
-	if _, err := Load(env(map[string]string{"ASSISTANT_SECRET_KEY": validKey, "ASSISTANT_WHISPER_URL": "whisper:8080"})); err == nil {
-		t.Fatal("a URL without a scheme is rejected")
+	c, err = Load(env(map[string]string{
+		"ASSISTANT_SECRET_KEY": validKey, "ASSISTANT_VOICE_DIR": "/voice", "ASSISTANT_CLAUDE_RUNNER": "/claude/server.mjs", "CLAUDE_MODEL": "sonnet",
+	}))
+	if err != nil || c.VoiceDir != "/voice" || c.ClaudeRunner != "/claude/server.mjs" || c.ClaudeModel != "sonnet" {
+		t.Fatalf("%+v %v", c, err)
 	}
 }
 

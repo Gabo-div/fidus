@@ -16,6 +16,7 @@ import (
 
 	"github.com/Gabo-div/n8n-assistant/server/internal/app"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
+	"github.com/Gabo-div/n8n-assistant/server/internal/confine"
 	"github.com/Gabo-div/n8n-assistant/server/internal/feed"
 	"github.com/Gabo-div/n8n-assistant/server/internal/media"
 	"github.com/Gabo-div/n8n-assistant/server/internal/memory"
@@ -47,6 +48,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			os.Exit(1)
 		}
+	case confine.Command:
+		os.Exit(confine.Main(os.Args[2:]))
 	case media.PDFCommand:
 		os.Exit(media.ServePDF(os.Stdin, os.Stdout))
 	case feed.RunScriptCommand:

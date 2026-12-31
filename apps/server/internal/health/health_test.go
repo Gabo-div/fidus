@@ -24,7 +24,7 @@ type world struct {
 	outputs   []outputs.Output
 	clock     *testutil.Clock
 	reach     map[int64]providers.CheckResult
-	whisper   error
+	voice     error
 }
 
 func setup(t *testing.T, cfg config.Config) *world {
@@ -53,14 +53,14 @@ func setup(t *testing.T, cfg config.Config) *world {
 			}
 			return providers.CheckResult{OK: true, Status: 200}, nil
 		},
-		Ping: func(context.Context, string) error { return w.whisper },
+		Voice: func() error { return w.voice },
 	}
 	return w
 }
 
 var ready = config.Config{
 	SecureCookies: true, PublicURL: "https://fidus.example", GoogleClientID: "id", GoogleClientSecret: "secret",
-	TelegramAppID: 1, TelegramAppHash: "hash", WhisperURL: "http://whisper:8080", Location: time.FixedZone("Caracas", -4*3600),
+	TelegramAppID: 1, TelegramAppHash: "hash", VoiceDir: "/voice", Location: time.FixedZone("Caracas", -4*3600),
 }
 
 func find(r Report, area Area, subject string) *Issue {
@@ -104,8 +104,8 @@ func TestMissingSettingsMatterOnlyWhenSomethingNeedsThem(t *testing.T) {
 	if i := find(r, AreaSettings, "GOOGLE_CLIENT_ID"); i == nil || i.Severity != SeverityInfo {
 		t.Fatalf("google off without gmail sources is only information: %+v", r.Issues)
 	}
-	if i := find(r, AreaSettings, "ASSISTANT_WHISPER_URL"); i == nil || i.Severity != SeverityInfo {
-		t.Fatalf("whisper: %+v", r.Issues)
+	if i := find(r, AreaSettings, "ASSISTANT_VOICE_DIR"); i == nil || i.Severity != SeverityInfo {
+		t.Fatalf("voice notes: %+v", r.Issues)
 	}
 	if i := find(r, AreaSettings, "ASSISTANT_TIMEZONE"); i == nil || i.Severity != SeverityWarning {
 		t.Fatalf("utc: %+v", r.Issues)
@@ -130,9 +130,9 @@ func TestSettingsThatAreSetAreQuiet(t *testing.T) {
 			t.Fatalf("unexpected %+v", i)
 		}
 	}
-	w.whisper = errors.New("connection refused")
-	if i := find(run(t, w), AreaSettings, "ASSISTANT_WHISPER_URL"); i == nil || i.Severity != SeverityWarning {
-		t.Fatal("an unreachable whisper service is reported")
+	w.voice = errors.New("no such file")
+	if i := find(run(t, w), AreaSettings, "ASSISTANT_VOICE_DIR"); i == nil || i.Severity != SeverityWarning {
+		t.Fatal("missing models are reported")
 	}
 }
 

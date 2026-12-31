@@ -1,5 +1,5 @@
 // Package health tells the owner what is missing or misconfigured: settings in the environment, and agents,
-// sources and outputs set up in the app. It only reads; agents and the whisper service are asked whether they answer.
+// sources and outputs set up in the app. It only reads; agents are asked whether they answer.
 package health
 
 import (
@@ -32,8 +32,8 @@ type Checker struct {
 	Outputs   func(context.Context) ([]outputs.Output, error)
 	// Reach makes one cheap call to an agent with its key.
 	Reach func(ctx context.Context, providerID int64) (providers.CheckResult, error)
-	// Ping tells whether the whisper service answers.
-	Ping func(ctx context.Context, url string) error
+	// Voice tells whether voice notes can be transcribed.
+	Voice func() error
 	// Areas lists the areas the tasks and facts use.
 	Areas func(ctx context.Context) ([]string, error)
 	// Integrations lists what outside programs need from the owner; nil while the feature is off.
@@ -151,10 +151,10 @@ func (c *Checker) settings(ctx context.Context, r *report, srcs []sources.Source
 			r.add(AreaSettings, SeverityInfo, "TELEGRAM_APP_ID", "Telegram is off: TELEGRAM_APP_ID and TELEGRAM_APP_HASH are not set.", fix, "")
 		}
 	}
-	if cfg.WhisperURL == "" {
-		r.add(AreaSettings, SeverityInfo, "ASSISTANT_WHISPER_URL", "Voice notes are not transcribed.", "Start the whisper service and set ASSISTANT_WHISPER_URL, for example http://whisper:8080.", "")
-	} else if err := c.Ping(ctx, cfg.WhisperURL); err != nil {
-		r.add(AreaSettings, SeverityWarning, "ASSISTANT_WHISPER_URL", "The whisper service does not answer at "+cfg.WhisperURL+", so voice notes are not transcribed.", "Start it with docker compose up -d whisper and check that its model file exists.", "")
+	if cfg.VoiceDir == "" {
+		r.add(AreaSettings, SeverityInfo, "ASSISTANT_VOICE_DIR", "Voice notes are not transcribed.", "Run Fidus from its Docker image, which brings the transcriber and sets this.", "")
+	} else if err := c.Voice(); err != nil {
+		r.add(AreaSettings, SeverityWarning, "ASSISTANT_VOICE_DIR", "The transcriber or its models are missing from "+cfg.VoiceDir+", so voice notes are not transcribed.", "Build the image again, and remove ASSISTANT_VOICE_DIR from your settings if you set it.", "")
 	}
 	if cfg.Location == nil || cfg.Location.String() == "UTC" {
 		r.add(AreaSettings, SeverityWarning, "ASSISTANT_TIMEZONE", "Fidus uses UTC: summaries, reminders and \"today\" follow UTC, not your clock.", "Set ASSISTANT_TIMEZONE to your zone, for example America/Caracas.", "")
@@ -317,7 +317,7 @@ func failureFix(status int) string {
 
 func reachFix(a providers.Provider) string {
 	if a.Kind == providers.KindClaudeCode {
-		return "Start the claude service (docker compose up -d claude). In development it is not reachable from outside compose."
+		return "Fidus runs it itself and starts it again when it ends; its log (docker logs fidus) says why it does not. In development, start apps/claude and use its address."
 	}
 	return "Check the agent's address and your connection."
 }
@@ -385,22 +385,5 @@ func (c *Checker) outputs(r *report, outs []outputs.Output) {
 		case !o.Enabled:
 			r.add(AreaOutputs, SeverityInfo, o.Name, "It is paused.", "Turn it on in Outputs.", "/outputs")
 		}
-	}
-}
-
-// PingHTTP reports whether anything answers at url.
-func PingHTTP(client *http.Client) func(ctx context.Context, url string) error {
-	return func(ctx context.Context, url string) error {
-		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(url, "/")+"/", nil)
-		if err != nil {
-			return err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		return resp.Body.Close()
 	}
 }

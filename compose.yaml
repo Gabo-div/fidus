@@ -1,26 +1,8 @@
 services:
-  claude:
-    build: ./apps/claude
-    image: claude-runner:local
-    container_name: claude
-    restart: unless-stopped
-    # Reachable only from this compose network; no host port. Runs Claude Code headless for the
-    # work sources (see apps/claude/runner.mjs). It holds no token: Fidus sends each agent's token
-    # with its jobs, and a request without one gets 401.
-    logging:
-      driver: json-file
-      options:
-        max-size: 10m
-        max-file: "3"
-    environment:
-      - CLAUDE_MODEL=${CLAUDE_MODEL:-haiku}
-    tmpfs:
-      - /home/node:uid=1000,gid=1000
-
-  assistant:
+  fidus:
     build: .
-    image: assistant:local
-    container_name: assistant
+    image: fidus:local
+    container_name: fidus
     restart: unless-stopped
     # One port serves the web app and the API. Expose it to the tailnet with `tailscale serve`.
     ports:
@@ -42,32 +24,17 @@ services:
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
       - TELEGRAM_APP_ID=${TELEGRAM_APP_ID:-}
       - TELEGRAM_APP_HASH=${TELEGRAM_APP_HASH:-}
-      - ASSISTANT_WHISPER_URL=${ASSISTANT_WHISPER_URL:-http://whisper:8080}
+      # Model of a Claude Code agent that names none.
+      - CLAUDE_MODEL=${CLAUDE_MODEL:-haiku}
       - ASSISTANT_INTEGRATIONS=${ASSISTANT_INTEGRATIONS:-false}
       - TZ=${ASSISTANT_TIMEZONE:-UTC}
     # SQLite needs a writable temp directory for large writes, and the root filesystem is read-only.
     tmpfs:
       - /tmp:size=64m,mode=1777
+      # All that the Claude Code runner can write.
+      - /home/fidus:size=256m,uid=65532,gid=65532,mode=700
     volumes:
       - assistant-data:/data
 
-  # Transcribes voice notes for Fidus with whisper.cpp; reachable only on this compose network.
-  whisper:
-    build: ./whisper
-    image: whisper-server:local
-    container_name: whisper
-    restart: unless-stopped
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    logging:
-      driver: json-file
-      options:
-        max-size: 10m
-        max-file: "3"
-    volumes:
-      # ggml-small.bin from https://huggingface.co/ggerganov/whisper.cpp (see README).
-      - whisper-models:/models:ro
-
 volumes:
   assistant-data:
-  whisper-models:

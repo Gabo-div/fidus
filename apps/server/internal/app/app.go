@@ -29,6 +29,7 @@ import (
 	"github.com/Gabo-div/n8n-assistant/server/internal/archive"
 	"github.com/Gabo-div/n8n-assistant/server/internal/auth"
 	"github.com/Gabo-div/n8n-assistant/server/internal/chat"
+	"github.com/Gabo-div/n8n-assistant/server/internal/clauderunner"
 	"github.com/Gabo-div/n8n-assistant/server/internal/compaction"
 	"github.com/Gabo-div/n8n-assistant/server/internal/config"
 	"github.com/Gabo-div/n8n-assistant/server/internal/db"
@@ -80,6 +81,7 @@ func Core() fx.Option {
 			modes.NewStore,
 			newGoogle,
 			newConnectors,
+			newRunner,
 			newClients,
 			newPipeline,
 			archive.New,
@@ -128,8 +130,8 @@ func Serve() fx.Option {
 				newHistoryReaders,
 				newHistory,
 				newGateway,
-				func(p *providers.Store) *providers.Checker {
-					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second})
+				func(p *providers.Store, r *clauderunner.Runner) *providers.Checker {
+					return providers.NewChecker(p, &http.Client{Timeout: 15 * time.Second, Transport: agentTransport(r)})
 				},
 				newWhatsApp,
 				newTelegram,
@@ -138,7 +140,7 @@ func Serve() fx.Option {
 				newHandler,
 				listen,
 			),
-			fx.Invoke(tidyIntegrations, runServer, runSyncer, runOutputs, runCompaction),
+			fx.Invoke(tidyIntegrations, startRunner, runServer, runSyncer, runOutputs, runCompaction),
 		),
 	)
 }
@@ -505,8 +507,33 @@ func (g googleAdapter) Finish(ctx context.Context, state, code string) (int64, [
 	return id, creds, account, err
 }
 
-func newClients() ingest.ClientFor {
-	client := &http.Client{Timeout: 10 * time.Minute}
+// newRunner is nil when Claude Code runs elsewhere. Only the server starts it.
+func newRunner(cfg config.Config) (*clauderunner.Runner, error) {
+	if cfg.ClaudeRunner == "" {
+		return nil, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	return clauderunner.New(cfg.ClaudeRunner, home, cfg.ClaudeModel), nil
+}
+
+func startRunner(lc fx.Lifecycle, r *clauderunner.Runner) {
+	if r != nil {
+		lc.Append(fx.StartStopHook(r.Start, r.Stop))
+	}
+}
+
+func agentTransport(r *clauderunner.Runner) http.RoundTripper {
+	if r == nil {
+		return http.DefaultTransport
+	}
+	return r.Transport()
+}
+
+func newClients(r *clauderunner.Runner) ingest.ClientFor {
+	client := &http.Client{Timeout: 10 * time.Minute, Transport: agentTransport(r)}
 	return func(prov providers.Provider, key string) agents.Client {
 		if prov.Kind == providers.KindClaudeCode {
 			return agents.ClaudeCode{BaseURL: prov.BaseURL, Model: prov.Model, Key: key, HTTP: client}
@@ -523,8 +550,8 @@ func newChat(conn *sql.DB, t *tasks.Store, m *memory.Store, s *sources.Store, p 
 
 func newPipeline(cfg config.Config, conn *sql.DB, s *sources.Store, t *tasks.Store, m *memory.Store, p *providers.Store, md *modes.Store, clients ingest.ClientFor, a *archive.Store, now func() time.Time) *ingest.Pipeline {
 	var reader media.Reader
-	if cfg.WhisperURL != "" {
-		reader.Transcriber = media.Whisper{URL: cfg.WhisperURL, HTTP: &http.Client{Timeout: 6 * time.Minute}}
+	if cfg.VoiceDir != "" {
+		reader.Transcriber = media.NewTinyASR(cfg.VoiceDir)
 	}
 	pipeline := ingest.New(conn, s, t, m, p, clients, now).WithModes(md).WithMedia(reader)
 	pipeline.Archive = a
@@ -599,7 +626,7 @@ func newHealth(cfg config.Config, conn *sql.DB, s *sources.Store, p *providers.S
 	out *outputs.Service, integrated *integrations.Store, codes *auth.CodeLimiter, now func() time.Time) *health.Checker {
 	c := &health.Checker{
 		Config: cfg, Sources: s, Providers: p, Outputs: out.List, Reach: checker.Check,
-		Ping: health.PingHTTP(&http.Client{}), Areas: health.HandMadeAreas(conn), WrongCodes: codes.Wrong, Now: now,
+		Voice: media.NewTinyASR(cfg.VoiceDir).Ready, Areas: health.HandMadeAreas(conn), WrongCodes: codes.Wrong, Now: now,
 	}
 	if cfg.Integrations {
 		c.Integrations = attention(integrated, cfg.Location)

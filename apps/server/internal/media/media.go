@@ -3,14 +3,9 @@
 package media
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"mime/multipart"
-	"net/http"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -58,8 +53,8 @@ type File struct {
 	Data []byte
 }
 
-// Transcriber turns a voice note into text. Whisper talks to a local whisper.cpp server; an external
-// speech-to-text API can implement it too.
+// Transcriber turns a voice note into text. TinyASR does it on this machine; an external speech-to-text API can
+// implement it too.
 type Transcriber interface {
 	Transcribe(ctx context.Context, audio []byte, mime string) (string, error)
 }
@@ -118,68 +113,4 @@ func (r Reader) pdfText(ctx context.Context, f File) (string, error) {
 		p = Self()
 	}
 	return p.Parse(ctx, f.Data)
-}
-
-// Whisper calls the /inference endpoint of a whisper.cpp server started with --convert, so any audio format works.
-type Whisper struct {
-	URL  string
-	HTTP *http.Client
-}
-
-func (w Whisper) Transcribe(ctx context.Context, audio []byte, mime string) (string, error) {
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
-	part, err := form.CreateFormFile("file", "voice"+extension(mime))
-	if err != nil {
-		return "", err
-	}
-	if _, err := part.Write(audio); err != nil {
-		return "", err
-	}
-	for k, v := range map[string]string{"response_format": "json", "temperature": "0.0"} {
-		if err := form.WriteField(k, v); err != nil {
-			return "", err
-		}
-	}
-	if err := form.Close(); err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(w.URL, "/")+"/inference", &body)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", form.FormDataContentType())
-	resp, err := w.HTTP.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode/100 != 2 {
-		return "", fmt.Errorf("whisper answered %d", resp.StatusCode)
-	}
-	var out struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(out.Text), nil
-}
-
-func extension(mime string) string {
-	switch {
-	case strings.Contains(mime, "ogg"), strings.Contains(mime, "opus"):
-		return ".ogg"
-	case strings.Contains(mime, "mpeg"):
-		return ".mp3"
-	case strings.Contains(mime, "mp4"), strings.Contains(mime, "m4a"):
-		return ".m4a"
-	case strings.Contains(mime, "wav"):
-		return ".wav"
-	}
-	return ".audio"
 }

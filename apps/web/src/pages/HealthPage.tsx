@@ -72,8 +72,8 @@ export default function HealthPage() {
         }
       />
       <p className="max-w-[680px] text-[13px] leading-5 text-ink-3">
-        What is missing or set up wrong: settings in the server&apos;s environment, and the agents, sources, outputs and integrations in Fidus. Agents and the
-        whisper service are contacted to see if they answer.
+        What is missing or set up wrong: settings in the server&apos;s environment, and the agents, sources, outputs and integrations in Fidus. Agents are
+        contacted to see if they answer.
       </p>
       {health.isPending ? (
         <Skeleton className="h-60" />

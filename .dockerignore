@@ -15,3 +15,4 @@ apps/server/internal/web/dist/app
 apps/server/bin
 apps/server/tmp
 apps/server/.dev
+apps/voice/target

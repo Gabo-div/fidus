@@ -3,14 +3,13 @@ package media
 import (
 	"context"
 	"errors"
-	"io"
-	"mime"
-	"mime/multipart"
-	"net/http"
-	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 type describer struct {
@@ -73,45 +72,58 @@ func TestLongTextIsClipped(t *testing.T) {
 	}
 }
 
-func TestWhisperPostsTheAudioToTheInferenceEndpoint(t *testing.T) {
-	var fields map[string]string
-	var audio string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/inference" {
-			t.Errorf("path %s", r.URL.Path)
-		}
-		_, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		mr := multipart.NewReader(r.Body, params["boundary"])
-		fields = map[string]string{}
-		for {
-			p, err := mr.NextPart()
-			if err != nil {
-				break
-			}
-			b, _ := io.ReadAll(p)
-			if p.FormName() == "file" {
-				audio = string(b)
-			} else {
-				fields[p.FormName()] = string(b)
-			}
-		}
-		w.Write([]byte(`{"text":" hola, llego tarde\n"}`))
-	}))
-	defer srv.Close()
-	text, err := Whisper{URL: srv.URL, HTTP: srv.Client()}.Transcribe(context.Background(), []byte("ogg-bytes"), "audio/ogg")
-	if err != nil || text != "hola, llego tarde" {
+func voice(cmd string, timeout time.Duration) TinyASR {
+	return TinyASR{Timeout: timeout, command: func(ctx context.Context) *exec.Cmd {
+		return exec.CommandContext(ctx, os.Args[0], cmd) //nolint:gosec // this test binary
+	}}
+}
+
+func TestAVoiceNoteGoesToTheProgramAndItsWordsComeBack(t *testing.T) {
+	text, err := voice("transcribe", 10*time.Second).Transcribe(context.Background(), []byte("ogg-bytes"), "audio/ogg")
+	if err != nil || text != "heard ogg-bytes" {
 		t.Fatalf("%q %v", text, err)
-	}
-	if audio != "ogg-bytes" || fields["response_format"] != "json" {
-		t.Fatalf("audio %q fields %v", audio, fields)
 	}
 }
 
-func TestWhisperErrorsAreErrors(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
-	defer srv.Close()
-	if _, err := (Whisper{URL: srv.URL, HTTP: srv.Client()}).Transcribe(context.Background(), []byte("x"), "audio/ogg"); err == nil {
-		t.Fatal("expected an error")
+func TestAVoiceNoteThatCannotBeReadIsAnError(t *testing.T) {
+	_, err := voice("unreadable", 10*time.Second).Transcribe(context.Background(), []byte("x"), "audio/ogg")
+	if err == nil || !strings.Contains(err.Error(), "no audio track") {
+		t.Fatalf("the reason is kept: %v", err)
+	}
+	if _, err := voice("hang", 300*time.Millisecond).Transcribe(context.Background(), []byte("x"), "audio/ogg"); err == nil {
+		t.Fatal("a program that hangs is killed")
+	}
+}
+
+func TestVoiceNotesAreTranscribedOneAtATime(t *testing.T) {
+	v := voice("hang", time.Minute)
+	v.turn = make(chan struct{}, 1)
+	v.turn <- struct{}{}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := v.Transcribe(ctx, []byte("x"), "audio/ogg"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("it did not wait for its turn: %v", err)
+	}
+}
+
+func TestVoiceIsReadyOnlyWithItsProgramAndModels(t *testing.T) {
+	dir := t.TempDir()
+	if err := NewTinyASR(dir).Ready(); err == nil {
+		t.Fatal("nothing is there")
+	}
+	if err := os.Mkdir(filepath.Join(dir, "models"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"fidus-voice", "models/en-es-it-pt.tzf", "models/silero_vad.onnx", "models/tinylid.bin"} {
+		if err := NewTinyASR(dir).Ready(); err == nil {
+			t.Fatalf("%s is missing", name)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := NewTinyASR(dir).Ready(); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -25,8 +25,8 @@ func TestHealthChecksNeedASessionAndListIssues(t *testing.T) {
 			Reach: func(context.Context, int64) (providers.CheckResult, error) {
 				return providers.CheckResult{OK: true}, nil
 			},
-			Ping: func(context.Context, string) error { return nil },
-			Now:  clock.Now,
+			Voice: func() error { return nil },
+			Now:   clock.Now,
 		}
 	})
 	if rec := h.do("GET", "/api/health/checks", nil); rec.Code != http.StatusUnauthorized {
